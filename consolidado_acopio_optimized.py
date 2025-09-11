@@ -3,11 +3,11 @@ SISTEMA DE PROCESAMIENTO INDIVIDUAL DE DATOS DE ACOPIO LÁCTEO - VERSIÓN SIMPLI
 ====================================================================
 
 Módulo simplificado para procesamiento y normalización individual de datos de acopio de leche cruda.
-Solo aplica normalizaciones a departamento, municipio y tipo proveedor.
-Sobrescribe archivos originales, elimina columnas especificadas, y corrige aumento de filas.
+Aplica normalizaciones a departamento, municipio y tipo proveedor, conservando columnas originales.
+Mantiene todas las columnas generadas y sobrescribe archivos originales.
 
 Autor: Sistema Simplificado
-Versión: 8.5 (Procesamiento Individual con Corrección de Filas Duplicadas)
+Versión: 8.6 (Procesamiento Individual sin Reemplazo de Columnas)
 Fecha: 2025
 """
 
@@ -209,10 +209,8 @@ class TransformadorArchivos:
         filas_despues = len(df_merged)
         
         if filas_antes != filas_despues:
-            # Identificar claves que generan múltiples coincidencias
             claves_multiples = df_merged[df_merged.duplicated(subset=df.columns, keep=False)]["DEPARTAMENTO PREDIO/ MUNICIPIO PREDIO"].unique()
             self.logger.warning(f"Aumento de filas en normalización departamental: {filas_antes} -> {filas_despues}. Claves problemáticas: {claves_multiples}")
-            # Mantener solo la primera coincidencia para cada fila original
             df_merged = df_merged.drop_duplicates(subset=df.columns, keep='first')
             self.logger.info(f"Filas restauradas a {len(df_merged)} después de eliminar duplicados post-merge")
         
@@ -230,10 +228,8 @@ class TransformadorArchivos:
         filas_despues = len(df_merged)
         
         if filas_antes != filas_despues:
-            # Identificar claves que generan múltiples coincidencias
             claves_multiples = df_merged[df_merged.duplicated(subset=df.columns, keep=False)][col_tipo].unique()
             self.logger.warning(f"Aumento de filas en normalización tipo proveedor: {filas_antes} -> {filas_despues}. Claves problemáticas: {claves_multiples}")
-            # Mantener solo la primera coincidencia para cada fila original
             df_merged = df_merged.drop_duplicates(subset=df.columns, keep='first')
             self.logger.info(f"Filas restauradas a {len(df_merged)} después de eliminar duplicados post-merge")
         
@@ -253,30 +249,6 @@ class TransformadorArchivos:
             df = self.crear_clave_geografica(df)
             df = self.aplicar_normalizacion_departamentos(df, norm_dept_df)
             df = self.aplicar_normalizacion_tipo_proveedor(df, norm_tipo_df)
-            
-            # Reemplazar columnas originales por normalizadas
-            campos_reemplazo = [
-                ("DEPARTAMENTO DEL PREDIO", "DEPARTAMENTO_predio_norm"),
-                ("MUNICIPIO DEL PREDIO", "MUNICIPIO_predio_norm"),
-                ("TIPO DE PROVEEDOR", "TIPO DE PROVEEDOR_norm")
-            ]
-            for original, normalizado in campos_reemplazo:
-                if normalizado in df.columns:
-                    df[original] = df[normalizado]
-            
-            # Eliminar columnas especificadas
-            columnas_eliminar = [
-                "Source.Name",
-                "DEPARTAMENTO PREDIO/ MUNICIPIO PREDIO",
-                "DEPARTAMEN_PREDIO/MUNICIPIO_PREDIO",
-                "Códdvpola DEPARTAMENTO",
-                "DEPARTAMENTO_predio_norm",
-                "Códdvpola MUNICIPIO",
-                "MUNICIPIO_predio_norm",
-                "Tipo_municipio",
-                "CORECCION TIPO DE PROVEEDOR"
-            ]
-            df = df.drop(columns=columnas_eliminar, errors='ignore')
             
             return df
         except Exception as e:
@@ -379,7 +351,6 @@ def main():
         if not ruta_norm_dept:
             return
         norm_dept_df = pd.read_excel(ruta_norm_dept)
-        # Validar y eliminar duplicados en la base de normalización de departamentos
         if "DEPARTAMEN_PREDIO/MUNICIPIO_PREDIO" in norm_dept_df.columns:
             value_counts = norm_dept_df["DEPARTAMEN_PREDIO/MUNICIPIO_PREDIO"].value_counts()
             duplicados = value_counts[value_counts > 1]
@@ -392,7 +363,6 @@ def main():
         if not ruta_norm_tipo:
             return
         norm_tipo_df = pd.read_excel(ruta_norm_tipo)
-        # Validar y eliminar duplicados en la base de normalización de tipo proveedor
         if "TIPO DE PROVEEDOR" in norm_tipo_df.columns:
             value_counts = norm_tipo_df["TIPO DE PROVEEDOR"].value_counts()
             duplicados = value_counts[value_counts > 1]
