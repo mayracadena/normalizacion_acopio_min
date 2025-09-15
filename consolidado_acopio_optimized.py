@@ -6,18 +6,20 @@ Módulo mejorado para procesamiento y normalización individual de datos de acop
 Aplica normalizaciones a departamento, municipio y tipo proveedor, conservando columnas originales.
 Genera un archivo Excel consolidado con logs detallados de errores y procesos en un archivo .log separado.
 Formatea la columna 'FECHA DE LIQUIDACIÓN' al formato DD/MM/YYYY.
+Registra errores de normalización de departamentos/municipios y archivos con columnas faltantes en hojas separadas.
 
 MEJORAS EN ESTA VERSIÓN:
 - Sistema de logs robusto con diferentes niveles
 - Registro detallado de errores y procesos
-- Logs y estadísticas guardados en archivo .log en lugar de Excel
+- Logs y estadísticas guardados en archivo .log
 - Métricas de procesamiento y estadísticas
 - Mejor manejo de excepciones
-- Formateo de 'FECHA DE LIQUIDACIÓN' a DD/MM/YYYY, incluyendo conversión de fechas numéricas de Excel
-- Normalización de tipo de proveedor basada en tipo de planta (mapeado por NIT)
+- Formateo de 'FECHA DE LIQUIDACIÓN' a DD/MM/YYYY
+- Normalización de tipo de proveedor basada en tipo de planta
+- Hojas de errores: 'error departamento/municipio' y 'Errores_archivos'
 
-Autor: Sistema Mejorado con Logs y Formateo de Fecha
-Versión: 9.3 (Logs en .log, Formateo de Fecha, Normalización por Planta)
+Autor: Sistema Mejorado con Logs, Formateo de Fecha y Hojas de Errores
+Versión: 9.4
 Fecha: 2025
 """
 
@@ -241,11 +243,20 @@ class ValidadorEsquema:
         self.gestor_logs = gestor_logs
         self.logger = logging.getLogger(self.__class__.__name__)
     
-    def validar_columnas_requeridas(self, df: pd.DataFrame, archivo: str) -> List[str]:
+    def validar_columnas_requeridas(self, df: pd.DataFrame, archivo: str) -> Dict[str, any]:
         columnas_faltantes = [col for col in self.config.REQUIRED_HEADERS if col not in df.columns]
+        resultado = {
+            'columnas_faltantes': columnas_faltantes,
+            'error_info': None
+        }
         if columnas_faltantes:
             mensaje = f"Faltan {len(columnas_faltantes)} columnas requeridas"
-            detalles = f"Faltantes: {columnas_faltantes[:5]}..."
+            detalles = f"Faltantes: {columnas_faltantes}"
+            resultado['error_info'] = {
+                'Archivo': os.path.basename(archivo),
+                'Cantidad Columnas Faltantes': len(columnas_faltantes),
+                'Columnas Faltantes': ', '.join(columnas_faltantes)
+            }
             self.gestor_logs.registrar_evento(
                 "ERROR_VALIDACION", 
                 archivo, 
@@ -261,7 +272,7 @@ class ValidadorEsquema:
                 "Todas las columnas requeridas están presentes", 
                 "INFO"
             )
-        return columnas_faltantes
+        return resultado
 
 class GestorArchivos:
     def __init__(self, gestor_logs: GestorLogs):
@@ -413,33 +424,19 @@ class TransformadorArchivos:
             return df
 
         try:
-            # Copia de trabajo (evita SettingWithCopy)
             col = df[col_fecha]
-
-            # 1) Normalizar valores vacíos / espacios
             col = col.replace(r"^\s*$", np.nan, regex=True)
-
-            # 2) Detectar y convertir números de Excel
-            #    Rango plausible: 1 .. 2,958,465 (~31/12/9999 en Excel 1900)
-            #    origin='1899-12-30' corrige el bug del año bisiesto de Excel.
             as_num = pd.to_numeric(col, errors='coerce')
             mask_excel_num = as_num.notna() & (as_num > 0) & (as_num <= 2_958_465)
-
             fechas_desde_excel = pd.to_datetime(
                 as_num.where(mask_excel_num),
                 unit='d',
                 origin='1899-12-30',
                 errors='coerce'
             )
-
-            # 3) Intentar parseo de texto para los que NO fueron números de Excel
             mask_pending = ~mask_excel_num
             texto = col.where(mask_pending)
-
-            # 3a) Intento amplio con dayfirst=True
             fechas_texto = pd.to_datetime(texto, errors='coerce', dayfirst=True, cache=True)
-
-            # 3b) Para los aún NaT, probar algunos formatos comunes adicionales
             still_nat = fechas_texto.isna() & texto.notna()
             if still_nat.any():
                 formatos_extra = ['%Y-%m-%d', '%d-%m-%Y', '%Y/%m/%d', '%d/%m/%Y']
@@ -452,17 +449,10 @@ class TransformadorArchivos:
                     if pendientes.empty:
                         break
                 fechas_texto = aux
-
-            # 4) Unir resultados (prioriza número de Excel cuando aplique)
             fechas_final = fechas_desde_excel.combine_first(fechas_texto)
-
-            # 5) Formatear a 'DD/MM/YYYY' (conservar NaT como NaN)
             formateada = fechas_final.dt.strftime('%d/%m/%Y')
             formateada = formateada.where(fechas_final.notna(), other=pd.NA)
-
-            # 6) Asignar y loguear
             df[col_fecha] = formateada
-
             nulos_despues = df[col_fecha].isna().sum()
             if nulos_despues > 0:
                 self.gestor_logs.registrar_evento(
@@ -472,14 +462,12 @@ class TransformadorArchivos:
                     "WARNING"
                 )
                 self.gestor_logs.incrementar_contador_error('errores_fecha')
-
             self.gestor_logs.registrar_evento(
                 "FORMATO_FECHA",
                 archivo,
                 f"Columna {col_fecha} formateada a 'DD/MM/YYYY' (números Excel y texto)",
                 "INFO"
             )
-
         except Exception as e:
             self.gestor_logs.registrar_evento(
                 "ERROR_FORMATO_FECHA",
@@ -489,7 +477,6 @@ class TransformadorArchivos:
                 traceback.format_exc()
             )
             self.gestor_logs.incrementar_contador_error('errores_fecha')
-
         return df
     
     def crear_clave_geografica(self, df: pd.DataFrame, archivo: str) -> pd.DataFrame:
@@ -521,7 +508,7 @@ class TransformadorArchivos:
             )
             raise
     
-    def aplicar_normalizacion_departamentos(self, df: pd.DataFrame, norm_dept_df: pd.DataFrame, archivo: str) -> pd.DataFrame:
+    def aplicar_normalizacion_departamentos(self, df: pd.DataFrame, norm_dept_df: pd.DataFrame, archivo: str) -> Tuple[pd.DataFrame, pd.DataFrame]:
         if norm_dept_df.empty:
             raise Exception("Base de normalización departamental vacía")
         try:
@@ -530,7 +517,23 @@ class TransformadorArchivos:
             filas_antes = len(df)
             df_merged = df.merge(norm_dept_df, left_on="DEPARTAMENTO PREDIO/ MUNICIPIO PREDIO", right_on="DEPARTAMEN_PREDIO/MUNICIPIO_PREDIO", how="left")
             filas_despues = len(df_merged)
-            coincidencias = df_merged["DEPARTAMEN_PREDIO/MUNICIPIO_PREDIO"].notna().sum()
+            no_coincidencias = df_merged["DEPARTAMEN_PREDIO/MUNICIPIO_PREDIO"].isna()
+            errores_dept_mun = pd.DataFrame({
+                'Archivo': os.path.basename(archivo),
+                'Fila en DataFrame': df_merged[no_coincidencias].index,
+                'Fila en Archivo Original': df_merged[no_coincidencias].index + 2,
+                'DEPARTAMENTO DEL PREDIO': df_merged[no_coincidencias]["DEPARTAMENTO DEL PREDIO"],
+                'MUNICIPIO DEL PREDIO': df_merged[no_coincidencias]["MUNICIPIO DEL PREDIO"]
+            })
+            if not errores_dept_mun.empty:
+                self.gestor_logs.registrar_evento(
+                    "ERROR_NORM_DEPT_MUN",
+                    archivo,
+                    f"{len(errores_dept_mun)} filas sin coincidencia en normalización departamental",
+                    "WARNING",
+                    f"Detalles registrados en hoja 'error departamento/municipio'"
+                )
+            coincidencias = len(df_merged) - len(errores_dept_mun)
             if filas_antes != filas_despues:
                 self.gestor_logs.registrar_evento(
                     "WARNING_NORMALIZACION", 
@@ -551,54 +554,32 @@ class TransformadorArchivos:
                 f"Normalización departamental: {coincidencias}/{filas_antes} coincidencias", 
                 "INFO"
             )
-            return df_merged
+            return df_merged, errores_dept_mun
         except Exception as e:
             self.gestor_logs.registrar_evento(
                 "ERROR_NORM_DEPT", 
                 archivo, 
                 f"Error en normalización departamental: {str(e)}", 
-                "ERROR"
+                "ERROR",
+                traceback.format_exc()
             )
             self.gestor_logs.incrementar_contador_error('errores_normalizacion')
             raise
     
     def aplicar_normalizacion_planta(self, df: pd.DataFrame, norm_planta_df: pd.DataFrame, archivo: str) -> pd.DataFrame:
-        """
-        Aplica normalización para crear la columna 'Tipo de planta' basada en el NIT del comprador.
-        
-        Args:
-            df: DataFrame principal
-            norm_planta_df: DataFrame de normalización de tipo de planta
-            archivo: Nombre del archivo para logs
-            
-        Returns:
-            DataFrame con la nueva columna 'Tipo de planta'
-        """
         if norm_planta_df.empty:
             raise Exception("Base de normalización de plantas vacía")
-        
         try:
-            # Validar columnas requeridas
             cols_requeridas = ['NIT', 'TIPO DE PLANTA']
             for col in cols_requeridas:
                 if col not in norm_planta_df.columns:
                     raise Exception(f"Columna '{col}' faltante en normalización de plantas")
-            
-            # Normalizar NITs
             norm_planta_df = norm_planta_df.copy()
             norm_planta_df['NIT'] = norm_planta_df['NIT'].apply(self.procesador_ids.limpiar_identificador)
-            
-            # Normalizar TIPO DE PLANTA
             norm_planta_df['TIPO DE PLANTA'] = norm_planta_df['TIPO DE PLANTA'].apply(self.normalizador.normalizar_texto_completo)
-            
-            # Crear mapeo
             mapeo_planta = norm_planta_df.set_index('NIT')['TIPO DE PLANTA']
-            
-            # Mapear NIT del comprador a Tipo de planta
-            col_nit = "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA"
+            col_nit = "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA"
             df['Tipo de planta'] = df[col_nit].map(mapeo_planta).fillna("DESCONOCIDO")
-            
-            # Registrar no coincidencias
             no_coincidencias = df['Tipo de planta'].eq("DESCONOCIDO").sum()
             if no_coincidencias > 0:
                 self.gestor_logs.registrar_evento(
@@ -607,7 +588,6 @@ class TransformadorArchivos:
                     f"{no_coincidencias}/{len(df)} NITs sin coincidencia en normalización de planta",
                     "WARNING"
                 )
-            
             self.gestor_logs.registrar_evento(
                 "NORMALIZACION_PLANTA",
                 archivo,
@@ -627,36 +607,17 @@ class TransformadorArchivos:
             raise
     
     def aplicar_normalizacion_tipo_proveedor(self, df: pd.DataFrame, norm_tipo_df: pd.DataFrame, archivo: str) -> pd.DataFrame:
-        """
-        Aplica normalización de tipo de proveedor basada en 'Tipo de planta'.
-        Crea la columna 'CORECCION TIPO DE PROVEEDOR' con valores 'DIRECTO', 'INDIRECTO' o 'SIN IDENTIFICAR'.
-        
-        Args:
-            df: DataFrame principal con la columna 'Tipo de planta'
-            norm_tipo_df: DataFrame de normalización de tipo de proveedor
-            archivo: Nombre del archivo para logs
-            
-        Returns:
-            DataFrame con la nueva columna 'CORECCION TIPO DE PROVEEDOR'
-        """
         if norm_tipo_df.empty:
             raise Exception("Base de normalización de tipos vacía")
-        
         try:
             col_planta = "Tipo de planta"
             if col_planta not in df.columns:
                 raise Exception(f"Columna '{col_planta}' no encontrada. Debe aplicarse normalización de planta primero.")
-            
-            # Normalizar valores de TIPO DE PROVEEDOR DE LECHE CRUDA en norm_tipo_df
             norm_tipo_df = norm_tipo_df.copy()
             norm_tipo_df["TIPO DE PROVEEDOR DE LECHE CRUDA"] = norm_tipo_df["TIPO DE PROVEEDOR DE LECHE CRUDA"].apply(
                 self.normalizador.normalizar_texto_completo
             )
-            
-            # Normalizar valores de Tipo de planta en df
             df[col_planta] = df[col_planta].apply(self.normalizador.normalizar_texto_completo)
-            
-            # Realizar merge
             filas_antes = len(df)
             df_merged = df.merge(
                 norm_tipo_df,
@@ -665,14 +626,11 @@ class TransformadorArchivos:
                 how="left"
             )
             filas_despues = len(df_merged)
-            
-            # Verificar coincidencias
             if 'CORECCION TIPO DE PROVEEDOR' in norm_tipo_df.columns:
                 coincidencias = df_merged['CORECCION TIPO DE PROVEEDOR'].notna().sum()
                 df_merged['CORECCION TIPO DE PROVEEDOR'] = df_merged['CORECCION TIPO DE PROVEEDOR'].fillna("SIN IDENTIFICAR")
             else:
                 raise Exception("Columna 'CORECCION TIPO DE PROVEEDOR' no encontrada en base de normalización")
-            
             if filas_antes != filas_despues:
                 self.gestor_logs.registrar_evento(
                     "WARNING_NORMALIZACION",
@@ -687,7 +645,6 @@ class TransformadorArchivos:
                     f"Filas restauradas a {len(df_merged)} después de eliminar duplicados",
                     "INFO"
                 )
-            
             self.gestor_logs.registrar_evento(
                 "NORMALIZACION_TIPO",
                 archivo,
@@ -706,7 +663,7 @@ class TransformadorArchivos:
             self.gestor_logs.incrementar_contador_error('errores_normalizacion')
             raise
     
-    def transformar_archivo(self, ruta_archivo: str, norm_dept_df: pd.DataFrame, norm_tipo_df: pd.DataFrame, norm_planta_df: pd.DataFrame) -> pd.DataFrame:
+    def transformar_archivo(self, ruta_archivo: str, norm_dept_df: pd.DataFrame, norm_tipo_df: pd.DataFrame, norm_planta_df: pd.DataFrame) -> Tuple[Optional[pd.DataFrame], Optional[pd.DataFrame], Optional[Dict]]:
         nombre_archivo = os.path.basename(ruta_archivo)
         self.gestor_logs.registrar_evento(
             "INICIO_PROCESAMIENTO", 
@@ -716,9 +673,9 @@ class TransformadorArchivos:
         )
         try:
             df = self.cargar_archivo_excel(ruta_archivo)
-            columnas_faltantes = self.validador.validar_columnas_requeridas(df, nombre_archivo)
-            if columnas_faltantes:
-                raise Exception(f"Faltan columnas requeridas: {columnas_faltantes}")
+            validacion = self.validador.validar_columnas_requeridas(df, nombre_archivo)
+            if validacion['columnas_faltantes']:
+                return None, None, validacion['error_info']
             df['Source.Name'] = nombre_archivo
             df = self.procesador_ids.procesar_columnas_identificador(df, nombre_archivo)
             filas_antes = len(df)
@@ -731,9 +688,9 @@ class TransformadorArchivos:
                     f"Eliminadas {filas_antes - filas_despues} filas vacías", 
                     "INFO"
                 )
-            # df = self.formatear_fecha_liquidacion(df, nombre_archivo)
+            df = self.formatear_fecha_liquidacion(df, nombre_archivo)
             df = self.crear_clave_geografica(df, nombre_archivo)
-            df = self.aplicar_normalizacion_departamentos(df, norm_dept_df, nombre_archivo)
+            df, errores_dept_mun = self.aplicar_normalizacion_departamentos(df, norm_dept_df, nombre_archivo)
             df = self.aplicar_normalizacion_planta(df, norm_planta_df, nombre_archivo)
             df = self.aplicar_normalizacion_tipo_proveedor(df, norm_tipo_df, nombre_archivo)
             self.gestor_logs.actualizar_estadistica('archivos_procesados', 
@@ -746,7 +703,7 @@ class TransformadorArchivos:
                 f"Archivo procesado exitosamente: {len(df)} registros finales", 
                 "INFO"
             )
-            return df
+            return df, errores_dept_mun, None
         except Exception as e:
             self.gestor_logs.registrar_evento(
                 "ERROR_PROCESAMIENTO", 
@@ -755,7 +712,7 @@ class TransformadorArchivos:
                 "ERROR",
                 traceback.format_exc()
             )
-            raise
+            return None, None, None
 
 # ============================================================================
 # PROCESADOR DE DATOS MEJORADO
@@ -769,7 +726,7 @@ class ProcesadorDatos:
         self.transformador = TransformadorArchivos(config, gestor_logs)
         self.gestor_archivos = GestorArchivos(gestor_logs)
     
-    def procesar_archivos_paralelo(self, archivos: List[str], norm_dept_df: pd.DataFrame, norm_tipo_df: pd.DataFrame, norm_planta_df: pd.DataFrame) -> List[Tuple[str, pd.DataFrame]]:
+    def procesar_archivos_paralelo(self, archivos: List[str], norm_dept_df: pd.DataFrame, norm_tipo_df: pd.DataFrame, norm_planta_df: pd.DataFrame) -> Tuple[List[Tuple[str, pd.DataFrame]], List[pd.DataFrame], List[Dict]]:
         self.gestor_logs.registrar_evento(
             "INICIO_PROCESAMIENTO_PARALELO", 
             "SISTEMA", 
@@ -777,6 +734,8 @@ class ProcesadorDatos:
             "INFO"
         )
         resultados = []
+        errores_dept_mun = []
+        errores_archivos = []
         archivos_exitosos = 0
         archivos_con_error = 0
         with ThreadPoolExecutor(max_workers=self.config.MAX_WORKERS) as executor:
@@ -788,9 +747,11 @@ class ProcesadorDatos:
                 archivo = future_to_archivo[future]
                 nombre_archivo = os.path.basename(archivo)
                 try:
-                    df = future.result()
+                    df, error_dept_mun, error_archivo = future.result()
                     if df is not None and not df.empty:
                         resultados.append((archivo, df))
+                        if not error_dept_mun.empty:
+                            errores_dept_mun.append(error_dept_mun)
                         archivos_exitosos += 1
                         self.gestor_logs.registrar_evento(
                             "ARCHIVO_COMPLETADO", 
@@ -800,12 +761,21 @@ class ProcesadorDatos:
                         )
                     else:
                         archivos_con_error += 1
-                        self.gestor_logs.registrar_evento(
-                            "ARCHIVO_VACIO", 
-                            nombre_archivo, 
-                            "El archivo resultó vacío después del procesamiento", 
-                            "WARNING"
-                        )
+                        if error_archivo:
+                            errores_archivos.append(error_archivo)
+                            self.gestor_logs.registrar_evento(
+                                "ARCHIVO_NO_PROCESADO", 
+                                nombre_archivo, 
+                                "Archivo no procesado por columnas faltantes", 
+                                "ERROR"
+                            )
+                        else:
+                            self.gestor_logs.registrar_evento(
+                                "ARCHIVO_VACIO", 
+                                nombre_archivo, 
+                                "El archivo resultó vacío o falló el procesamiento", 
+                                "WARNING"
+                            )
                 except Exception as e:
                     archivos_con_error += 1
                     self.gestor_logs.registrar_evento(
@@ -820,7 +790,7 @@ class ProcesadorDatos:
             f"Procesamiento paralelo completado: {archivos_exitosos} exitosos, {archivos_con_error} con errores", 
             "INFO"
         )
-        return resultados
+        return resultados, errores_dept_mun, errores_archivos
 
 # ============================================================================
 # GESTOR DE SALIDA MEJORADO
@@ -832,12 +802,12 @@ class GestorSalida:
         self.gestor_logs = gestor_logs
         self.logger = logging.getLogger(self.__class__.__name__)
     
-    def guardar_consolidado(self, dfs: List[pd.DataFrame], directorio: str):
-        if not dfs:
+    def guardar_consolidado(self, dfs: List[pd.DataFrame], errores_dept_mun: List[pd.DataFrame], errores_archivos: List[Dict], directorio: str):
+        if not dfs and not errores_dept_mun and not errores_archivos:
             self.gestor_logs.registrar_evento(
                 "ERROR_CONSOLIDADO", 
                 "SISTEMA", 
-                "No hay datos para consolidar", 
+                "No hay datos ni errores para consolidar", 
                 "WARNING"
             )
             return
@@ -845,22 +815,49 @@ class GestorSalida:
             self.gestor_logs.registrar_evento(
                 "INICIO_CONSOLIDACION", 
                 "SISTEMA", 
-                f"Iniciando consolidación de {len(dfs)} DataFrames", 
+                f"Iniciando consolidación de {len(dfs)} DataFrames, {len(errores_dept_mun)} errores dept/mun, {len(errores_archivos)} errores archivos", 
                 "INFO"
             )
-            df_consolidado = pd.concat(dfs, ignore_index=True)
             ruta_consolidado = os.path.join(directorio, self.config.ARCHIVO_CONSOLIDADO)
             with pd.ExcelWriter(ruta_consolidado, engine="openpyxl") as writer:
-                df_consolidado.to_excel(writer, sheet_name=self.config.HOJA_OBJETIVO, index=False)
+                if dfs:
+                    df_consolidado = pd.concat(dfs, ignore_index=True)
+                    df_consolidado.to_excel(writer, sheet_name=self.config.HOJA_OBJETIVO, index=False)
+                    self.gestor_logs.registrar_evento(
+                        "CONSOLIDACION_DATOS", 
+                        "SISTEMA", 
+                        f"Datos principales consolidados: {len(df_consolidado)} registros", 
+                        "INFO"
+                    )
+                if errores_dept_mun:
+                    df_errores_dept_mun = pd.concat(errores_dept_mun, ignore_index=True)
+                    df_errores_dept_mun.to_excel(writer, sheet_name="error departamento_municipio", index=False)
+                    self.gestor_logs.registrar_evento(
+                        "CONSOLIDACION_ERRORES_DEPT", 
+                        "SISTEMA", 
+                        f"Errores departamento/municipio registrados: {len(df_errores_dept_mun)} filas", 
+                        "INFO"
+                    )
+                if errores_archivos:
+                    df_errores_archivos = pd.DataFrame(errores_archivos)
+                    df_errores_archivos.to_excel(writer, sheet_name="Errores_archivos", index=False)
+                    self.gestor_logs.registrar_evento(
+                        "CONSOLIDACION_ERRORES_ARCHIVOS", 
+                        "SISTEMA", 
+                        f"Errores de archivos registrados: {len(df_errores_archivos)} archivos", 
+                        "INFO"
+                    )
             self.gestor_logs.registrar_evento(
                 "CONSOLIDACION_EXITOSA", 
                 "SISTEMA", 
                 f"Archivo consolidado generado exitosamente: {ruta_consolidado}", 
                 "INFO",
-                f"Total registros: {len(df_consolidado)}"
+                f"Total registros: {len(df_consolidado) if dfs else 0}"
             )
             self.logger.info(f"Archivo consolidado generado: {ruta_consolidado}")
-            self.logger.info(f"  - Datos principales: {len(df_consolidado)} registros")
+            self.logger.info(f"  - Datos principales: {len(df_consolidado) if dfs else 0} registros")
+            self.logger.info(f"  - Errores dept/mun: {len(pd.concat(errores_dept_mun, ignore_index=True)) if errores_dept_mun else 0} filas")
+            self.logger.info(f"  - Errores archivos: {len(errores_archivos)} archivos")
         except Exception as e:
             self.gestor_logs.registrar_evento(
                 "ERROR_GUARDADO", 
@@ -948,7 +945,7 @@ def main():
     gestor_logs.registrar_evento(
         "INICIO_SISTEMA", 
         "SISTEMA", 
-        "Iniciando Sistema de Procesamiento de Acopio Lácteo v9.3", 
+        "Iniciando Sistema de Procesamiento de Acopio Lácteo v9.4", 
         "INFO"
     )
     try:
@@ -1054,11 +1051,11 @@ def main():
                 f"Iniciando procesamiento de {len(archivos_excel)} archivos", 
                 "INFO"
             )
-            resultados = procesador.procesar_archivos_paralelo(archivos_excel, norm_dept_df, norm_tipo_df, norm_planta_df)
+            resultados, errores_dept_mun, errores_archivos = procesador.procesar_archivos_paralelo(archivos_excel, norm_dept_df, norm_tipo_df, norm_planta_df)
             dfs_procesados = [df for _, df in resultados]
             interfaz.actualizar_progreso(barra, label_detalle, ventana, len(resultados), len(archivos_excel), "Finalizando...")
-            if dfs_procesados:
-                gestor_salida.guardar_consolidado(dfs_procesados, directorio_archivos)
+            if dfs_procesados or errores_dept_mun or errores_archivos:
+                gestor_salida.guardar_consolidado(dfs_procesados, errores_dept_mun, errores_archivos, directorio_archivos)
                 gestor_logs.finalizar_procesamiento()
                 ruta_logs = os.path.join(directorio_archivos, config.ARCHIVO_LOGS)
                 gestor_logs.guardar_logs_a_archivo(ruta_logs)
@@ -1070,19 +1067,20 @@ def main():
 📈 Total registros: {gestor_logs.estadisticas['total_registros_procesados']}
 ⚠️ Archivos con errores: {gestor_logs.estadisticas['archivos_con_errores']}
 📅 Errores en formato de fecha: {gestor_logs.estadisticas['errores_fecha']}
-⏱️ Tiempo total: {gestor_logs.estadisticas.get('duracion_total', 'N/A')}
+📍 Errores dept/mun: {len(pd.concat(errores_dept_mun, ignore_index=True)) if errores_dept_mun else 0}
+📂 Archivos no procesados: {len(errores_archivos)}
 
-El archivo Excel incluye solo los datos consolidados en la pestaña '{config.HOJA_OBJETIVO}'.
+El archivo Excel incluye datos consolidados en '{config.HOJA_OBJETIVO}', errores en 'error departamento/municipio' y 'Errores_archivos'.
 Los logs y estadísticas están en el archivo .log."""
                 interfaz.mostrar_mensaje("¡Proceso Completado!", mensaje_exito, "info")
             else:
                 gestor_logs.registrar_evento(
                     "SIN_DATOS_PROCESADOS", 
                     "SISTEMA", 
-                    "No se pudieron procesar datos válidos", 
+                    "No se pudieron procesar datos válidos ni registrar errores", 
                     "WARNING"
                 )
-                interfaz.mostrar_mensaje("Advertencia", "No se pudieron procesar archivos válidos. Revise los logs para más detalles.", "warning")
+                interfaz.mostrar_mensaje("Advertencia", "No se pudieron procesar archivos válidos ni registrar errores. Revise los logs.", "warning")
         finally:
             ventana.destroy()
     except Exception as e:
