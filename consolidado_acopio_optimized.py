@@ -38,6 +38,7 @@ from typing import List, Tuple, Dict, Optional
 from datetime import datetime
 import traceback
 import numpy as np
+import threading  
 
 
 # ============================================================================
@@ -575,7 +576,7 @@ class TransformadorArchivos:
             norm_planta_df['NIT'] = norm_planta_df['NIT'].apply(self.procesador_ids.limpiar_identificador)
             norm_planta_df['TIPO DE PLANTA'] = norm_planta_df['TIPO DE PLANTA'].apply(self.normalizador.normalizar_texto_completo)
             mapeo_planta = norm_planta_df.set_index('NIT')['TIPO DE PLANTA']
-            col_nit = "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA"
+            col_nit = "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA"
             df['Tipo de planta'] = df[col_nit].map(mapeo_planta)
             mask_desconocido = df['Tipo de planta'].isna() | df['Tipo de planta'].eq("DESCONOCIDO")
             fallbacks_usados = mask_desconocido.sum()
@@ -749,8 +750,9 @@ class ProcesadorDatos:
         self.logger = logging.getLogger(self.__class__.__name__)
         self.transformador = TransformadorArchivos(config, gestor_logs)
         self.gestor_archivos = GestorArchivos(gestor_logs)
-    
-    def procesar_archivos_paralelo(self, archivos: List[str], norm_dept_df: pd.DataFrame, norm_tipo_df: pd.DataFrame, norm_planta_df: pd.DataFrame) -> Tuple[List[Tuple[str, pd.DataFrame]], List[pd.DataFrame], List[pd.DataFrame], List[Dict]]:
+
+    def procesar_archivos_paralelo(self, archivos: List[str], norm_dept_df: pd.DataFrame, norm_tipo_df: pd.DataFrame, norm_planta_df: pd.DataFrame,
+                                  ventana=None, barra=None, label_detalle=None, log_text=None, cancel_event=None, interfaz=None) -> Tuple[List[Tuple[str, pd.DataFrame]], List[pd.DataFrame], List[pd.DataFrame], List[Dict]]:
         self.gestor_logs.registrar_evento(
             "INICIO_PROCESAMIENTO_PARALELO", 
             "SISTEMA", 
@@ -763,16 +765,30 @@ class ProcesadorDatos:
         errores_archivos = []
         archivos_exitosos = 0
         archivos_con_error = 0
+        total_archivos = len(archivos)
+        processed = 0
+        UPDATE_EVERY = 10  # Actualizar UI cada 10 archivos para >1000 archivos
+
         with ThreadPoolExecutor(max_workers=self.config.MAX_WORKERS) as executor:
             future_to_archivo = {
                 executor.submit(self.transformador.transformar_archivo, archivo, norm_dept_df, norm_tipo_df, norm_planta_df): archivo 
                 for archivo in archivos
             }
             for future in as_completed(future_to_archivo):
+                if cancel_event and cancel_event.is_set():
+                    self.gestor_logs.registrar_evento(
+                        "CANCELACION", 
+                        "SISTEMA", 
+                        "Procesamiento cancelado por el usuario", 
+                        "INFO"
+                    )
+                    break
                 archivo = future_to_archivo[future]
                 nombre_archivo = os.path.basename(archivo)
+                processed += 1
                 try:
                     df, error_dept_mun, error_tipo_proveedor, error_archivo = future.result()
+                    log_msg = None
                     if df is not None and not df.empty:
                         resultados.append((archivo, df))
                         if not error_dept_mun.empty:
@@ -780,37 +796,36 @@ class ProcesadorDatos:
                         if not error_tipo_proveedor.empty:
                             errores_tipo_proveedor.append(error_tipo_proveedor)
                         archivos_exitosos += 1
-                        self.gestor_logs.registrar_evento(
-                            "ARCHIVO_COMPLETADO", 
-                            nombre_archivo, 
-                            f"Procesamiento completado exitosamente", 
-                            "INFO"
-                        )
+                        log_msg = f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ARCHIVO_COMPLETADO - {nombre_archivo}: Procesamiento completado exitosamente"
                     else:
                         archivos_con_error += 1
                         if error_archivo:
                             errores_archivos.append(error_archivo)
-                            self.gestor_logs.registrar_evento(
-                                "ARCHIVO_NO_PROCESADO", 
-                                nombre_archivo, 
-                                "Archivo no procesado por columnas faltantes", 
-                                "ERROR"
-                            )
+                            log_msg = f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ARCHIVO_NO_PROCESADO - {nombre_archivo}: Archivo no procesado por columnas faltantes"
                         else:
+                            log_msg = f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ARCHIVO_VACIO - {nombre_archivo}: El archivo resultó vacío o falló el procesamiento"
+                    # Actualizar UI solo cada UPDATE_EVERY archivos o al final
+                    if processed % UPDATE_EVERY == 0 or processed == total_archivos:
+                        if ventana and barra and label_detalle and log_text and interfaz:
                             self.gestor_logs.registrar_evento(
-                                "ARCHIVO_VACIO", 
+                                "PROGRESO", 
                                 nombre_archivo, 
-                                "El archivo resultó vacío o falló el procesamiento", 
-                                "WARNING"
+                                f"Progresando: {processed}/{total_archivos}", 
+                                "INFO"
                             )
+                            interfaz.actualizar_progreso(barra, label_detalle, log_text, ventana, processed, total_archivos, nombre_archivo, log_msg)
                 except Exception as e:
                     archivos_con_error += 1
+                    log_msg = f"[{datetime.now().strftime('%Y-%m-%d %H:%M:%S')}] ERROR_HILO - {nombre_archivo}: Error en hilo de procesamiento: {str(e)}"
                     self.gestor_logs.registrar_evento(
                         "ERROR_HILO", 
                         nombre_archivo, 
                         f"Error en hilo de procesamiento: {str(e)}", 
                         "ERROR"
                     )
+                    if ventana and barra and label_detalle and log_text and interfaz:
+                        if processed % UPDATE_EVERY == 0 or processed == total_archivos:
+                            interfaz.actualizar_progreso(barra, label_detalle, log_text, ventana, processed, total_archivos, nombre_archivo, log_msg)
         self.gestor_logs.registrar_evento(
             "RESUMEN_PROCESAMIENTO", 
             "SISTEMA", 
@@ -914,7 +929,8 @@ class InterfazUsuario:
         self.gestor_logs = gestor_logs
         self.root = tk.Tk()
         self.root.withdraw()
-    
+        self.cancel_event = threading.Event()  # Evento para señal de cancelación
+
     def seleccionar_directorio(self, titulo: str) -> str:
         directorio = filedialog.askdirectory(title=titulo)
         if directorio:
@@ -925,7 +941,7 @@ class InterfazUsuario:
                 "INFO"
             )
         return directorio
-    
+
     def seleccionar_archivo_excel(self, titulo: str) -> str:
         archivo = filedialog.askopenfilename(title=titulo, filetypes=[("Archivos Excel", "*.xlsx")])
         if archivo:
@@ -936,33 +952,68 @@ class InterfazUsuario:
                 "INFO"
             )
         return archivo
-    
+
     def mostrar_progreso(self, total_archivos: int):
         ventana = tk.Toplevel()
         ventana.title("Progreso del Procesamiento")
-        ventana.geometry("400x150")
+        ventana.geometry("500x300")  # Más grande para el textbox
         ventana.resizable(False, False)
+        ventana.protocol("WM_DELETE_WINDOW", lambda: None)  # Deshabilitar cerrar con 'X'
         ventana.update_idletasks()
-        x = (ventana.winfo_screenwidth() // 2) - (400 // 2)
-        y = (ventana.winfo_screenheight() // 2) - (150 // 2)
-        ventana.geometry(f"400x150+{x}+{y}")
+        x = (ventana.winfo_screenwidth() // 2) - (500 // 2)
+        y = (ventana.winfo_screenheight() // 2) - (300 // 2)
+        ventana.geometry(f"500x300+{x}+{y}")
+
         label = tk.Label(ventana, text="Procesando archivos...", font=('Arial', 10))
-        label.pack(pady=10)
-        barra = ttk.Progressbar(ventana, length=300, mode="determinate")
-        barra.pack(pady=10)
+        label.pack(pady=5)
+
+        barra = ttk.Progressbar(ventana, length=400, mode="determinate")
+        barra.pack(pady=5)
         barra["maximum"] = total_archivos
+
         label_detalle = tk.Label(ventana, text="Iniciando...", font=('Arial', 8))
         label_detalle.pack(pady=5)
-        return ventana, label, barra, label_detalle
-    
-    def actualizar_progreso(self, barra, label_detalle, ventana, actual: int, total: int, archivo_actual: str = ""):
+
+        # Textbox para logs
+        log_frame = tk.Frame(ventana)
+        log_frame.pack(pady=5, fill=tk.BOTH, expand=True)
+        log_text = tk.Text(log_frame, height=8, width=60, font=('Arial', 8))
+        log_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar = ttk.Scrollbar(log_frame, orient=tk.VERTICAL, command=log_text.yview)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+        log_text['yscrollcommand'] = scrollbar.set
+        log_text.config(state='disabled')  # Solo lectura
+
+        # Botón Cancelar
+        btn_cancelar = ttk.Button(ventana, text="Cancelar", command=self.cancelar_procesamiento)
+        btn_cancelar.pack(pady=5)
+
+        ventana.update()  # Forzar visibilidad
+        return ventana, label, barra, label_detalle, log_text
+
+    def cancelar_procesamiento(self):
+        self.cancel_event.set()  # Señalar cancelación
+        self.gestor_logs.registrar_evento(
+            "CANCELACION_USUARIO", 
+            "INTERFAZ", 
+            "Usuario solicitó cancelar el procesamiento", 
+            "INFO"
+        )
+
+    def actualizar_progreso(self, barra, label_detalle, log_text, ventana, actual: int, total: int, archivo_actual: str = "", log_msg: str = None):
         barra["value"] = actual
         if archivo_actual:
             label_detalle.config(text=f"Procesando: {archivo_actual} ({actual}/{total})")
         else:
             label_detalle.config(text=f"Progreso: {actual}/{total}")
+        if log_msg:
+            log_text.config(state='normal')
+            log_text.insert(tk.END, f"{log_msg}\n")
+            log_text.see(tk.END)  # Auto-scroll
+            log_text.config(state='disabled')
+        ventana.update_idletasks()
         ventana.update()
-    
+
     def mostrar_mensaje(self, titulo: str, mensaje: str, tipo: str = "info"):
         if tipo == "info":
             messagebox.showinfo(titulo, mensaje)
@@ -1080,7 +1131,7 @@ def main():
             interfaz.mostrar_mensaje("Información", "No se encontraron archivos Excel válidos en el directorio seleccionado.", "info")
             return
         
-        ventana, label, barra, label_detalle = interfaz.mostrar_progreso(len(archivos_excel))
+        ventana, label, barra, label_detalle, log_text = interfaz.mostrar_progreso(len(archivos_excel))
         try:
             gestor_logs.registrar_evento(
                 "INICIO_PROCESAMIENTO_MASIVO", 
@@ -1088,15 +1139,18 @@ def main():
                 f"Iniciando procesamiento de {len(archivos_excel)} archivos", 
                 "INFO"
             )
-            resultados, errores_dept_mun, errores_tipo_proveedor, errores_archivos = procesador.procesar_archivos_paralelo(archivos_excel, norm_dept_df, norm_tipo_df, norm_planta_df)
+            resultados, errores_dept_mun, errores_tipo_proveedor, errores_archivos = procesador.procesar_archivos_paralelo(
+                archivos_excel, norm_dept_df, norm_tipo_df, norm_planta_df,
+                ventana=ventana, barra=barra, label_detalle=label_detalle, log_text=log_text, 
+                cancel_event=interfaz.cancel_event, interfaz=interfaz
+            )
             dfs_procesados = [df for _, df in resultados]
-            interfaz.actualizar_progreso(barra, label_detalle, ventana, len(resultados), len(archivos_excel), "Finalizando...")
             if dfs_procesados or errores_dept_mun or errores_tipo_proveedor or errores_archivos:
                 gestor_salida.guardar_consolidado(dfs_procesados, errores_dept_mun, errores_tipo_proveedor, errores_archivos, directorio_archivos)
                 gestor_logs.finalizar_procesamiento()
                 ruta_logs = os.path.join(directorio_archivos, config.ARCHIVO_LOGS)
                 gestor_logs.guardar_logs_a_archivo(ruta_logs)
-                mensaje_exito = f"""Procesamiento completado exitosamente!
+                mensaje_exito = f"""Procesamiento completado {'exitosamente' if not interfaz.cancel_event.is_set() else 'con cancelación'}!
 
 📁 Archivo generado: {config.ARCHIVO_CONSOLIDADO}
 📁 Logs generados: {config.ARCHIVO_LOGS}
