@@ -14,9 +14,10 @@ MEJORAS EN ESTA VERSIÓN:
 - Métricas de procesamiento y estadísticas
 - Mejor manejo de excepciones
 - Formateo de 'FECHA DE LIQUIDACIÓN' a DD/MM/YYYY, incluyendo conversión de fechas numéricas de Excel
+- Normalización de tipo de proveedor basada en tipo de planta (mapeado por NIT)
 
 Autor: Sistema Mejorado con Logs y Formateo de Fecha
-Versión: 9.2 (Logs en .log y Formateo de Fecha DD/MM/YYYY)
+Versión: 9.3 (Logs en .log, Formateo de Fecha, Normalización por Planta)
 Fecha: 2025
 """
 
@@ -34,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import List, Tuple, Dict, Optional
 from datetime import datetime
 import traceback
+import numpy as np
 
 # ============================================================================
 # CONFIGURACIÓN DEL SISTEMA MEJORADA
@@ -400,8 +402,6 @@ class TransformadorArchivos:
             self.gestor_logs.incrementar_contador_error('errores_lectura')
             raise Exception(f"Error cargando {nombre_archivo}: {str(e)}")
     
-
-
     def formatear_fecha_liquidacion(self, df: pd.DataFrame, archivo: str) -> pd.DataFrame:
         """
         Formatea la columna 'FECHA DE LIQUIDACIÓN' a 'DD/MM/YYYY' manejando:
@@ -491,8 +491,6 @@ class TransformadorArchivos:
             self.gestor_logs.incrementar_contador_error('errores_fecha')
 
         return df
-
-                    
     
     def crear_clave_geografica(self, df: pd.DataFrame, archivo: str) -> pd.DataFrame:
         try:
@@ -564,50 +562,151 @@ class TransformadorArchivos:
             self.gestor_logs.incrementar_contador_error('errores_normalizacion')
             raise
     
+    def aplicar_normalizacion_planta(self, df: pd.DataFrame, norm_planta_df: pd.DataFrame, archivo: str) -> pd.DataFrame:
+        """
+        Aplica normalización para crear la columna 'Tipo de planta' basada en el NIT del comprador.
+        
+        Args:
+            df: DataFrame principal
+            norm_planta_df: DataFrame de normalización de tipo de planta
+            archivo: Nombre del archivo para logs
+            
+        Returns:
+            DataFrame con la nueva columna 'Tipo de planta'
+        """
+        if norm_planta_df.empty:
+            raise Exception("Base de normalización de plantas vacía")
+        
+        try:
+            # Validar columnas requeridas
+            cols_requeridas = ['NIT', 'TIPO DE PLANTA']
+            for col in cols_requeridas:
+                if col not in norm_planta_df.columns:
+                    raise Exception(f"Columna '{col}' faltante en normalización de plantas")
+            
+            # Normalizar NITs
+            norm_planta_df = norm_planta_df.copy()
+            norm_planta_df['NIT'] = norm_planta_df['NIT'].apply(self.procesador_ids.limpiar_identificador)
+            
+            # Normalizar TIPO DE PLANTA
+            norm_planta_df['TIPO DE PLANTA'] = norm_planta_df['TIPO DE PLANTA'].apply(self.normalizador.normalizar_texto_completo)
+            
+            # Crear mapeo
+            mapeo_planta = norm_planta_df.set_index('NIT')['TIPO DE PLANTA']
+            
+            # Mapear NIT del comprador a Tipo de planta
+            col_nit = "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA"
+            df['Tipo de planta'] = df[col_nit].map(mapeo_planta).fillna("DESCONOCIDO")
+            
+            # Registrar no coincidencias
+            no_coincidencias = df['Tipo de planta'].eq("DESCONOCIDO").sum()
+            if no_coincidencias > 0:
+                self.gestor_logs.registrar_evento(
+                    "WARNING_NORM_PLANTA",
+                    archivo,
+                    f"{no_coincidencias}/{len(df)} NITs sin coincidencia en normalización de planta",
+                    "WARNING"
+                )
+            
+            self.gestor_logs.registrar_evento(
+                "NORMALIZACION_PLANTA",
+                archivo,
+                f"Columna 'Tipo de planta' creada: {(len(df) - no_coincidencias)}/{len(df)} coincidencias",
+                "INFO"
+            )
+            return df
+        except Exception as e:
+            self.gestor_logs.registrar_evento(
+                "ERROR_NORM_PLANTA",
+                archivo,
+                f"Error en normalización de planta: {str(e)}",
+                "ERROR",
+                traceback.format_exc()
+            )
+            self.gestor_logs.incrementar_contador_error('errores_normalizacion')
+            raise
+    
     def aplicar_normalizacion_tipo_proveedor(self, df: pd.DataFrame, norm_tipo_df: pd.DataFrame, archivo: str) -> pd.DataFrame:
+        """
+        Aplica normalización de tipo de proveedor basada en 'Tipo de planta'.
+        Crea la columna 'CORECCION TIPO DE PROVEEDOR' con valores 'DIRECTO', 'INDIRECTO' o 'SIN IDENTIFICAR'.
+        
+        Args:
+            df: DataFrame principal con la columna 'Tipo de planta'
+            norm_tipo_df: DataFrame de normalización de tipo de proveedor
+            archivo: Nombre del archivo para logs
+            
+        Returns:
+            DataFrame con la nueva columna 'CORECCION TIPO DE PROVEEDOR'
+        """
         if norm_tipo_df.empty:
             raise Exception("Base de normalización de tipos vacía")
+        
         try:
-            col_tipo = "TIPO DE PROVEEDOR"
-            if col_tipo not in df.columns:
-                raise Exception(f"Columna '{col_tipo}' no encontrada")
-            df[col_tipo] = df[col_tipo].fillna("DESCONOCIDO").astype(str)
+            col_planta = "Tipo de planta"
+            if col_planta not in df.columns:
+                raise Exception(f"Columna '{col_planta}' no encontrada. Debe aplicarse normalización de planta primero.")
+            
+            # Normalizar valores de TIPO DE PROVEEDOR DE LECHE CRUDA en norm_tipo_df
+            norm_tipo_df = norm_tipo_df.copy()
+            norm_tipo_df["TIPO DE PROVEEDOR DE LECHE CRUDA"] = norm_tipo_df["TIPO DE PROVEEDOR DE LECHE CRUDA"].apply(
+                self.normalizador.normalizar_texto_completo
+            )
+            
+            # Normalizar valores de Tipo de planta en df
+            df[col_planta] = df[col_planta].apply(self.normalizador.normalizar_texto_completo)
+            
+            # Realizar merge
             filas_antes = len(df)
-            df_merged = df.merge(norm_tipo_df, on=col_tipo, how="left")
+            df_merged = df.merge(
+                norm_tipo_df,
+                left_on=col_planta,
+                right_on="TIPO DE PROVEEDOR DE LECHE CRUDA",
+                how="left"
+            )
             filas_despues = len(df_merged)
-            coincidencias = df_merged.iloc[:, -norm_tipo_df.shape[1]+1:].notna().any(axis=1).sum()
+            
+            # Verificar coincidencias
+            if 'CORECCION TIPO DE PROVEEDOR' in norm_tipo_df.columns:
+                coincidencias = df_merged['CORECCION TIPO DE PROVEEDOR'].notna().sum()
+                df_merged['CORECCION TIPO DE PROVEEDOR'] = df_merged['CORECCION TIPO DE PROVEEDOR'].fillna("SIN IDENTIFICAR")
+            else:
+                raise Exception("Columna 'CORECCION TIPO DE PROVEEDOR' no encontrada en base de normalización")
+            
             if filas_antes != filas_despues:
                 self.gestor_logs.registrar_evento(
-                    "WARNING_NORMALIZACION", 
-                    archivo, 
-                    f"Aumento de filas en normalización tipo proveedor: {filas_antes} -> {filas_despues}", 
+                    "WARNING_NORMALIZACION",
+                    archivo,
+                    f"Aumento de filas en normalización tipo proveedor: {filas_antes} -> {filas_despues}",
                     "WARNING"
                 )
                 df_merged = df_merged.drop_duplicates(subset=df.columns, keep='first')
                 self.gestor_logs.registrar_evento(
-                    "CORRECCION_DUPLICADOS", 
-                    archivo, 
-                    f"Filas restauradas a {len(df_merged)} después de eliminar duplicados", 
+                    "CORRECCION_DUPLICADOS",
+                    archivo,
+                    f"Filas restauradas a {len(df_merged)} después de eliminar duplicados",
                     "INFO"
                 )
+            
             self.gestor_logs.registrar_evento(
-                "NORMALIZACION_TIPO", 
-                archivo, 
-                f"Normalización tipo proveedor: {coincidencias}/{filas_antes} coincidencias", 
+                "NORMALIZACION_TIPO",
+                archivo,
+                f"Normalización tipo proveedor: {coincidencias}/{filas_antes} coincidencias",
                 "INFO"
             )
             return df_merged
         except Exception as e:
             self.gestor_logs.registrar_evento(
-                "ERROR_NORM_TIPO", 
-                archivo, 
-                f"Error en normalización tipo proveedor: {str(e)}", 
-                "ERROR"
+                "ERROR_NORM_TIPO",
+                archivo,
+                f"Error en normalización tipo proveedor: {str(e)}",
+                "ERROR",
+                traceback.format_exc()
             )
             self.gestor_logs.incrementar_contador_error('errores_normalizacion')
             raise
     
-    def transformar_archivo(self, ruta_archivo: str, norm_dept_df: pd.DataFrame, norm_tipo_df: pd.DataFrame) -> pd.DataFrame:
+    def transformar_archivo(self, ruta_archivo: str, norm_dept_df: pd.DataFrame, norm_tipo_df: pd.DataFrame, norm_planta_df: pd.DataFrame) -> pd.DataFrame:
         nombre_archivo = os.path.basename(ruta_archivo)
         self.gestor_logs.registrar_evento(
             "INICIO_PROCESAMIENTO", 
@@ -635,6 +734,7 @@ class TransformadorArchivos:
             # df = self.formatear_fecha_liquidacion(df, nombre_archivo)
             df = self.crear_clave_geografica(df, nombre_archivo)
             df = self.aplicar_normalizacion_departamentos(df, norm_dept_df, nombre_archivo)
+            df = self.aplicar_normalizacion_planta(df, norm_planta_df, nombre_archivo)
             df = self.aplicar_normalizacion_tipo_proveedor(df, norm_tipo_df, nombre_archivo)
             self.gestor_logs.actualizar_estadistica('archivos_procesados', 
                                                    self.gestor_logs.estadisticas['archivos_procesados'] + 1)
@@ -669,7 +769,7 @@ class ProcesadorDatos:
         self.transformador = TransformadorArchivos(config, gestor_logs)
         self.gestor_archivos = GestorArchivos(gestor_logs)
     
-    def procesar_archivos_paralelo(self, archivos: List[str], norm_dept_df: pd.DataFrame, norm_tipo_df: pd.DataFrame) -> List[Tuple[str, pd.DataFrame]]:
+    def procesar_archivos_paralelo(self, archivos: List[str], norm_dept_df: pd.DataFrame, norm_tipo_df: pd.DataFrame, norm_planta_df: pd.DataFrame) -> List[Tuple[str, pd.DataFrame]]:
         self.gestor_logs.registrar_evento(
             "INICIO_PROCESAMIENTO_PARALELO", 
             "SISTEMA", 
@@ -681,7 +781,7 @@ class ProcesadorDatos:
         archivos_con_error = 0
         with ThreadPoolExecutor(max_workers=self.config.MAX_WORKERS) as executor:
             future_to_archivo = {
-                executor.submit(self.transformador.transformar_archivo, archivo, norm_dept_df, norm_tipo_df): archivo 
+                executor.submit(self.transformador.transformar_archivo, archivo, norm_dept_df, norm_tipo_df, norm_planta_df): archivo 
                 for archivo in archivos
             }
             for future in as_completed(future_to_archivo):
@@ -848,7 +948,7 @@ def main():
     gestor_logs.registrar_evento(
         "INICIO_SISTEMA", 
         "SISTEMA", 
-        "Iniciando Sistema de Procesamiento de Acopio Lácteo v9.2", 
+        "Iniciando Sistema de Procesamiento de Acopio Lácteo v9.3", 
         "INFO"
     )
     try:
@@ -901,10 +1001,10 @@ def main():
                 f"Archivo de normalización tipo proveedor cargado: {len(norm_tipo_df)} registros", 
                 "INFO"
             )
-            if "TIPO DE PROVEEDOR" in norm_tipo_df.columns:
-                duplicados_antes = norm_tipo_df.duplicated(subset=["TIPO DE PROVEEDOR"]).sum()
+            if "TIPO DE PROVEEDOR DE LECHE CRUDA" in norm_tipo_df.columns:
+                duplicados_antes = norm_tipo_df.duplicated(subset=["TIPO DE PROVEEDOR DE LECHE CRUDA"]).sum()
                 if duplicados_antes > 0:
-                    norm_tipo_df = norm_tipo_df.drop_duplicates(subset=["TIPO DE PROVEEDOR"], keep='first')
+                    norm_tipo_df = norm_tipo_df.drop_duplicates(subset=["TIPO DE PROVEEDOR DE LECHE CRUDA"], keep='first')
                     gestor_logs.registrar_evento(
                         "LIMPIEZA_DUPLICADOS", 
                         os.path.basename(ruta_norm_tipo), 
@@ -913,6 +1013,32 @@ def main():
                     )
         except Exception as e:
             interfaz.mostrar_mensaje("Error", f"Error cargando archivo de normalización tipo proveedor:\n{str(e)}", "error")
+            return
+        
+        ruta_norm_planta = interfaz.seleccionar_archivo_excel("Selecciona archivo de normalización Tipo de Planta")
+        if not ruta_norm_planta:
+            gestor_logs.registrar_evento("CANCELACION", "USUARIO", "Usuario canceló selección de archivo normalización tipo planta", "INFO")
+            return
+        try:
+            norm_planta_df = pd.read_excel(ruta_norm_planta)
+            gestor_logs.registrar_evento(
+                "CARGA_NORMALIZACION", 
+                os.path.basename(ruta_norm_planta), 
+                f"Archivo de normalización tipo planta cargado: {len(norm_planta_df)} registros", 
+                "INFO"
+            )
+            if "NIT" in norm_planta_df.columns:
+                duplicados_antes = norm_planta_df.duplicated(subset=["NIT"]).sum()
+                if duplicados_antes > 0:
+                    norm_planta_df = norm_planta_df.drop_duplicates(subset=["NIT"], keep='first')
+                    gestor_logs.registrar_evento(
+                        "LIMPIEZA_DUPLICADOS", 
+                        os.path.basename(ruta_norm_planta), 
+                        f"Eliminados {duplicados_antes} duplicados", 
+                        "WARNING"
+                    )
+        except Exception as e:
+            interfaz.mostrar_mensaje("Error", f"Error cargando archivo de normalización tipo planta:\n{str(e)}", "error")
             return
         
         archivos_excel = gestor_archivos.obtener_archivos_excel(directorio_archivos)
@@ -928,7 +1054,7 @@ def main():
                 f"Iniciando procesamiento de {len(archivos_excel)} archivos", 
                 "INFO"
             )
-            resultados = procesador.procesar_archivos_paralelo(archivos_excel, norm_dept_df, norm_tipo_df)
+            resultados = procesador.procesar_archivos_paralelo(archivos_excel, norm_dept_df, norm_tipo_df, norm_planta_df)
             dfs_procesados = [df for _, df in resultados]
             interfaz.actualizar_progreso(barra, label_detalle, ventana, len(resultados), len(archivos_excel), "Finalizando...")
             if dfs_procesados:
