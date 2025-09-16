@@ -305,6 +305,7 @@ class ProcesadorArchivos:
             numeric_columns = [
                 "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA",
                 "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA",
+                "CÓDIGO DE PREDIO",
                 "PROMEDIO MÓVIL % PROTEÍNA",
                 "PROMEDIO MÓVIL % GRASA",
                 "PROMEDIO MÓVIL % SOLIDOS TOTALES",
