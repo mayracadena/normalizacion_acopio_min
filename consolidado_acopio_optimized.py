@@ -15,13 +15,13 @@ MEJORAS EN ESTA VERSIÓN:
 - Métricas de procesamiento y estadísticas
 - Mejor manejo de excepciones
 - Formateo de 'FECHA DE LIQUIDACIÓN' a DD/MM/YYYY
-- Normalización de tipo de proveedor basada en tipo de planta con fallback a TIPO DE PROVEEDOR
+- Normalización de tipo de proveedor basada en tipo de planta con NO fallback (deja vacío si no hay coincidencia)
 - Hojas de errores: 'error departamento-municipio', 'Errores_archivos', 'error tipo de proveedor', 'error usp no encontrado'
-- Cambio en fallback: 'SIN IDENTIFICAR' en 'TIPO DE PLANTA' se convierte a 'INDIRECTO' en 'tipo de planta usp'
+- Cambio en fallback: 'SIN IDENTIFICAR' en 'TIPO DE PLANTA' ya no se convierte a 'INDIRECTO' en 'tipo de planta usp'
 - Cruce directo de 'NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA' con 'NIT' de NormalizarTipoPlanta, dejando vacío si no hay coincidencia
 
 Autor: Sistema Mejorado con Logs, Formateo de Fecha y Hojas de Errores
-Versión: 9.7
+Versión: 9.8
 Fecha: 2025
 """
 
@@ -916,9 +916,8 @@ class GestorSalida:
                             mask_valid_nit = df_consolidado[col_proveedor].notna()
                             df_consolidado.loc[mask_valid_nit, 'tipo de planta usp'] = df_consolidado.loc[mask_valid_nit, col_proveedor].map(mapeo_planta)
                             coincidencias = df_consolidado['tipo de planta usp'].notna().sum()
-                            # Para los no coincidentes, usar TIPO DE PLANTA como fallback, convirtiendo SIN IDENTIFICAR a INDIRECTO
+                            # Para los no coincidentes, dejar la celda vacía (pd.NA)
                             mask_no_coincide = df_consolidado['tipo de planta usp'].isna()
-                            df_consolidado.loc[mask_no_coincide, 'tipo de planta usp'] = df_consolidado.loc[mask_no_coincide, col_planta].replace('SIN IDENTIFICAR', 'INDIRECTO')
                             # Registrar filas donde NIT no fue encontrado en norm_planta_df
                             mask_no_encontrado = mask_valid_nit & df_consolidado['tipo de planta usp'].isna()
                             if mask_no_encontrado.any():
@@ -943,7 +942,7 @@ class GestorSalida:
                             self.gestor_logs.registrar_evento(
                                 "FALLBACK_USP", 
                                 "SISTEMA", 
-                                f"Usado fallback de 'TIPO DE PLANTA' (con SIN IDENTIFICAR -> INDIRECTO) para {mask_no_coincide.sum()} filas", 
+                                f"Dejadas vacías {mask_no_coincide.sum()} filas sin coincidencia en 'tipo de planta usp'", 
                                 "INFO"
                             )
                     else:
@@ -1135,7 +1134,7 @@ def main():
     gestor_logs.registrar_evento(
         "INICIO_SISTEMA", 
         "SISTEMA", 
-        "Iniciando Sistema de Procesamiento de Acopio Lácteo v9.7", 
+        "Iniciando Sistema de Procesamiento de Acopio Lácteo v9.8", 
         "INFO"
     )
     try:
