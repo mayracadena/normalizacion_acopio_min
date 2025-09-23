@@ -16,12 +16,13 @@ MEJORAS EN ESTA VERSIÓN:
 - Mejor manejo de excepciones
 - Formateo de 'FECHA DE LIQUIDACIÓN' a DD/MM/YYYY
 - Normalización de tipo de proveedor basada en tipo de planta con NO fallback (deja vacío si no hay coincidencia)
+- Nueva columna 'agente_provedor_comprador': Si NIT proveedor == Extracted_NIT (NIT comprador del archivo), usa valor de 'TIPO DE PLANTA'; sino, deja vacío
 - Hojas de errores: 'error departamento-municipio', 'Errores_archivos', 'error tipo de proveedor', 'error usp no encontrado'
 - Cambio en fallback: 'SIN IDENTIFICAR' en 'TIPO DE PLANTA' ya no se convierte a 'INDIRECTO' en 'tipo de planta usp'
 - Cruce directo de 'NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA' con 'NIT' de NormalizarTipoPlanta, dejando vacío si no hay coincidencia
 
 Autor: Sistema Mejorado con Logs, Formateo de Fecha y Hojas de Errores
-Versión: 9.8
+Versión: 9.9
 Fecha: 2025
 """
 
@@ -119,6 +120,7 @@ class GestorLogs:
             'duplicados_encontrados': 0,
             'errores_nit_comprador': 0,
             'errores_usp_no_encontrado': 0,
+            'coincidencias_agente_proveedor': 0,
             'tiempo_inicio': datetime.now(),
             'tiempo_fin': None
         }
@@ -637,6 +639,105 @@ class TransformadorArchivos:
             )
             self.gestor_logs.incrementar_contador_error('errores_normalizacion')
             raise
+        
+    def crear_columna_tipo_proveedor_final(self, df: pd.DataFrame, archivo: str) -> pd.DataFrame:
+        """
+        Crea la columna 'TIPO DE PROVEEDOR FINAL' según la lógica especificada:
+        - Si agente_provedor_comprador está vacío:
+            * DIRECTO → DIRECTO
+            * INDIRECTO → INDIRECTO
+            * SIN IDENTIFICAR → INDIRECTO
+        - Si agente_provedor_comprador tiene algún valor, mantener ese valor
+        - Si TIPO DE PLANTA es nulo/vacío, dejar vacío también en TIPO DE PROVEEDOR FINAL
+        """
+        try:
+            col_tipo_planta = 'TIPO DE PLANTA'
+            col_agente = 'agente_provedor_comprador'
+            col_final = 'TIPO DE PROVEEDOR FINAL'
+            
+            # Verificar que las columnas existen
+            if col_tipo_planta not in df.columns:
+                self.gestor_logs.registrar_evento(
+                    "ERROR_COLUMNA_FALTANTE",
+                    archivo,
+                    f"Columna '{col_tipo_planta}' no encontrada para crear TIPO DE PROVEEDOR FINAL",
+                    "WARNING"
+                )
+                return df
+            
+            if col_agente not in df.columns:
+                self.gestor_logs.registrar_evento(
+                    "ERROR_COLUMNA_FALTANTE",
+                    archivo,
+                    f"Columna '{col_agente}' no encontrada para crear TIPO DE PROVEEDOR FINAL",
+                    "WARNING"
+                )
+                return df
+            
+            # Inicializar la nueva columna con valores vacíos
+            df[col_final] = pd.NA
+            
+            # Contadores para estadísticas
+            registros_procesados = 0
+            valores_desde_agente = 0
+            valores_desde_tipo_planta = 0
+            valores_vacios = 0
+            
+            # Iterar sobre cada fila para aplicar la lógica
+            for idx, row in df.iterrows():
+                tipo_planta = row[col_tipo_planta]
+                agente_valor = row[col_agente]
+                
+                # Si TIPO DE PLANTA es nulo/vacío, dejar vacío TIPO DE PROVEEDOR FINAL
+                if pd.isna(tipo_planta) or str(tipo_planta).strip() == '':
+                    df.loc[idx, col_final] = pd.NA
+                    valores_vacios += 1
+                    continue
+                
+                # Si agente_provedor_comprador tiene algún valor (no vacío), usar ese valor
+                if pd.notna(agente_valor) and str(agente_valor).strip() != '':
+                    df.loc[idx, col_final] = agente_valor
+                    valores_desde_agente += 1
+                else:
+                    # Si agente_provedor_comprador está vacío, aplicar lógica según TIPO DE PLANTA
+                    tipo_planta_str = str(tipo_planta).strip().upper()
+                    if tipo_planta_str == 'DIRECTO':
+                        df.loc[idx, col_final] = 'DIRECTO'
+                    elif tipo_planta_str == 'INDIRECTO':
+                        df.loc[idx, col_final] = 'INDIRECTO'
+                    elif tipo_planta_str == 'SIN IDENTIFICAR':
+                        df.loc[idx, col_final] = 'INDIRECTO'
+                    else:
+                        # Valor no reconocido en TIPO DE PLANTA, dejar vacío
+                        df.loc[idx, col_final] = pd.NA
+                        valores_vacios += 1
+                        continue
+                    valores_desde_tipo_planta += 1
+                
+                registros_procesados += 1
+            
+            # Registrar estadísticas
+            self.gestor_logs.actualizar_estadistica('registros_tipo_proveedor_final', registros_procesados)
+            self.gestor_logs.registrar_evento(
+                "CREACION_TIPO_PROVEEDOR_FINAL",
+                archivo,
+                f"Columna '{col_final}' creada exitosamente",
+                "INFO",
+                f"Total procesados: {registros_procesados}, Desde agente: {valores_desde_agente}, "
+                f"Desde tipo planta: {valores_desde_tipo_planta}, Vacíos: {valores_vacios}"
+            )
+            
+            return df
+            
+        except Exception as e:
+            self.gestor_logs.registrar_evento(
+                "ERROR_CREACION_TIPO_PROVEEDOR_FINAL",
+                archivo,
+                f"Error creando columna TIPO DE PROVEEDOR FINAL: {str(e)}",
+                "ERROR",
+                traceback.format_exc()
+            )
+            return df
     
     def transformar_archivo(self, ruta_archivo: str, norm_dept_df: pd.DataFrame, norm_tipo_df: pd.DataFrame) -> Tuple[Optional[pd.DataFrame], Optional[pd.DataFrame], Optional[pd.DataFrame], Optional[Dict], Optional[pd.DataFrame]]:
         nombre_archivo = os.path.basename(ruta_archivo)
@@ -953,6 +1054,56 @@ class GestorSalida:
                             "WARNING"
                         )
                     
+                    # Nueva columna 'agente_provedor_comprador': Si NIT proveedor == Extracted_NIT, usa 'TIPO DE PLANTA'; sino, pd.NA
+                    if 'NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA' in df_consolidado.columns and 'Extracted_NIT' in df_consolidado.columns and 'TIPO DE PLANTA' in df_consolidado.columns:
+                        col_proveedor_nit = 'NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA'
+                        col_extracted = 'Extracted_NIT'
+                        col_tipo_planta = 'TIPO DE PLANTA'
+                        df_consolidado['agente_provedor_comprador'] = pd.NA
+                        mask_coincidencia = df_consolidado[col_proveedor_nit] == df_consolidado[col_extracted]
+                        num_coincidencias = mask_coincidencia.sum()
+                        df_consolidado.loc[mask_coincidencia, 'agente_provedor_comprador'] = df_consolidado.loc[mask_coincidencia, col_tipo_planta]
+                        self.gestor_logs.actualizar_estadistica('coincidencias_agente_proveedor', num_coincidencias)
+                        self.gestor_logs.registrar_evento(
+                            "NUEVA_COLUMNA_AGENTE", 
+                            "SISTEMA", 
+                            f"Agregada columna 'agente_provedor_comprador' con {num_coincidencias} coincidencias (NIT proveedor == Extracted_NIT)", 
+                            "INFO"
+                        )
+                        self.gestor_logs.registrar_evento(
+                            "FILAS_VACIAS_AGENTE", 
+                            "SISTEMA", 
+                            f"Dejadas vacías {len(df_consolidado) - num_coincidencias} filas sin coincidencia en 'agente_provedor_comprador'", 
+                            "INFO"
+                        )
+                    else:
+                        self.gestor_logs.registrar_evento(
+                            "ERROR_COLUMNA_AGENTE", 
+                            "SISTEMA", 
+                            "Columnas requeridas no encontradas para crear 'agente_provedor_comprador'", 
+                            "WARNING"
+                        )
+                    
+                    def aplicar_tipo_proveedor_final(row):
+                        tipo_planta = row['TIPO DE PLANTA']
+                        agente = row['agente_provedor_comprador']
+                        
+                        # Si agente tiene contenido, retornar 'AGENTE COMPRADOR'
+                        if pd.notna(agente) and str(agente).strip() != '':
+                            return 'AGENTE COMPRADOR'
+                        
+                        # Si agente está vacío, aplicar lógica según TIPO DE PLANTA
+                        if tipo_planta == 'DIRECTO':
+                            return 'DIRECTO'
+                        elif tipo_planta == 'INDIRECTO':
+                            return 'INDIRECTO'
+                        elif tipo_planta == 'SIN IDENTIFICAR':
+                            return 'INDIRECTO'
+                        else:  # Cualquier otro valor
+                            return 'INDIRECTO'
+
+                    df_consolidado['TIPO DE PROVEEDOR FINAL'] = df_consolidado.apply(aplicar_tipo_proveedor_final, axis=1)
+                    
                     df_consolidado.to_excel(writer, sheet_name=self.config.HOJA_OBJETIVO, index=False)
                     self.gestor_logs.registrar_evento(
                         "CONSOLIDACION_DATOS", 
@@ -1011,6 +1162,7 @@ class GestorSalida:
             self.logger.info(f"  - Duplicados: {duplicados_encontrados if dfs else 0} registros")
             self.logger.info(f"  - Errores NIT comprador: {len(pd.concat(errores_nit_comprador, ignore_index=True)) if errores_nit_comprador else 0} filas")
             self.logger.info(f"  - Errores USP no encontrado: {self.gestor_logs.estadisticas['errores_usp_no_encontrado']}")
+            self.logger.info(f"  - Coincidencias agente_proveedor: {self.gestor_logs.estadisticas['coincidencias_agente_proveedor']}")
         except Exception as e:
             self.gestor_logs.registrar_evento(
                 "ERROR_GUARDADO", 
@@ -1134,7 +1286,7 @@ def main():
     gestor_logs.registrar_evento(
         "INICIO_SISTEMA", 
         "SISTEMA", 
-        "Iniciando Sistema de Procesamiento de Acopio Lácteo v9.8", 
+        "Iniciando Sistema de Procesamiento de Acopio Lácteo v9.9", 
         "INFO"
     )
     try:
@@ -1265,6 +1417,7 @@ def main():
 🔁 Duplicados encontrados: {gestor_logs.estadisticas['duplicados_encontrados']}
 ❌ Errores NIT comprador: {gestor_logs.estadisticas['errores_nit_comprador']}
 ❌ Errores USP no encontrado: {gestor_logs.estadisticas['errores_usp_no_encontrado']}
+🔗 Coincidencias agente_proveedor: {gestor_logs.estadisticas['coincidencias_agente_proveedor']}
 
 El archivo Excel incluye datos consolidados en '{config.HOJA_OBJETIVO}', errores en 'error departamento-municipio', 'error tipo de proveedor', 'Errores_archivos', 'error duplicados', 'error nit comprador' y 'error usp no encontrado' si aplica.
 Los logs y estadísticas están en el archivo .log."""
