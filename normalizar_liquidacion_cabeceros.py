@@ -99,25 +99,177 @@ def validar_columnas_condiciones(data: pd.DataFrame, archivo: str):
                 except (ValueError, TypeError):
                     errores.append((archivo, col, f'Fila {idx + 2}', f'Valor no numérico: {v}'))
 
-    # Validación formato y orden fechas en PERIODO LIQUIDADO
-    col = 'PERIODO LIQUIDADO'
-    if col in data.columns:
-        for idx, valor in data[col].items():
-            if pd.isna(valor) or not isinstance(valor, str):
-                continue
-            match = re.match(r"(\d{2}[-/]\d{2}[-/]\d{4})\s*[aA]\s*(\d{2}[-/]\d{2}[-/]\d{4})", valor)
-            if not match:
-                errores.append((archivo, col, f'Fila {idx + 2}', f'Formato incorrecto: {valor}'))
-            else:
-                f1, f2 = [d.replace('/', '-') for d in match.groups()]
-                try:
-                    ini = datetime.strptime(f1, '%d-%m-%Y')
-                    fin = datetime.strptime(f2, '%d-%m-%Y')
-                    if ini > fin:
-                        errores.append((archivo, col, f'Fila {idx + 2}', f'Fecha inicial mayor que fecha final: {valor}'))
-                except Exception:
-                    errores.append((archivo, col, f'Fila {idx + 2}', f'No se pudo analizar fechas: {valor}'))
+    
+    return errores
 
+# FUNCIÓN ADICIONAL para normalizar fechas individuales (agregar al código):
+def normalizar_periodo_liquidado(data: pd.DataFrame, archivo: str, gestor_logs) -> tuple:
+    """
+    Normaliza el campo PERIODO LIQUIDADO a formato: dd-mm-aaaa a dd-mm-aaaa
+    """
+    errores_periodo = []
+    columna = 'PERIODO LIQUIDADO'
+    
+    if columna not in data.columns:
+        return data, errores_periodo
+    
+    def normalizar_fecha_individual(fecha_str: str) -> str:
+        """Normaliza una fecha individual a formato dd-mm-aaaa"""
+        if not fecha_str:
+            return ""
+        
+        # Limpiar espacios extra
+        fecha_str = fecha_str.strip()
+        
+        # Patrones de fecha posibles
+        patrones = [
+            r'(\d{1,2})[/-](\d{1,2})[/-](\d{4})',  # d/m/aaaa o dd/mm/aaaa o d-m-aaaa
+            r'(\d{1,2})[/-](\d{1,2})[/-](\d{2})',  # d/m/aa o dd/mm/aa (año de 2 dígitos)
+            r'(\d{4})[/-](\d{1,2})[/-](\d{1,2})',  # aaaa/mm/dd o aaaa-mm-dd
+        ]
+        
+        for patron in patrones:
+            match = re.match(patron, fecha_str)
+            if match:
+                grupos = match.groups()
+                
+                # Si el primer grupo tiene 4 dígitos, es el año (formato aaaa-mm-dd)
+                if len(grupos[0]) == 4:
+                    año, mes, dia = grupos
+                else:
+                    # Formato normal dd/mm/aaaa o dd/mm/aa
+                    dia, mes, año = grupos
+                    
+                    # Si el año tiene solo 2 dígitos, convertir a 4 dígitos
+                    if len(año) == 2:
+                        año_int = int(año)
+                        # Asumimos que años 00-30 son 2000-2030, y 31-99 son 1931-1999
+                        if año_int <= 30:
+                            año = f"20{año}"
+                        else:
+                            año = f"19{año}"
+                
+                # Validar que sea una fecha válida
+                try:
+                    datetime(int(año), int(mes), int(dia))
+                    return f"{dia.zfill(2)}-{mes.zfill(2)}-{año}"
+                except ValueError:
+                    continue
+        
+        return ""
+    
+    def normalizar_periodo_completo(valor: str) -> tuple:
+        """Normaliza un período completo"""
+        if pd.isna(valor) or not isinstance(valor, str):
+            return "", True
+        
+        valor = str(valor).strip()
+        
+        # Patrones para diferentes formatos de período (en orden de especificidad)
+        patrones_periodo = [
+            # Formato específico: dd-mm-aaaa-A-dd-mm-aaaa
+            r'(\d{1,2}-\d{1,2}-\d{4})\s*-\s*[aA]\s*-\s*(\d{1,2}-\d{1,2}-\d{4})',
+            # Formato: fecha-A-fecha (con guiones como separadores)
+            r'([^-A]+?)-[aA]-([^-A]+)',
+            # Formato: fecha A/AL fecha (más genérico)
+            r'([^aA]+?)\s+[aA][lL]?\s+([^aA]+)',
+            # Formato: fecha-fecha (sin separador explícito 'a')
+            r'(\d{1,2}[/-]\d{1,2}[/-]\d{4})\s*-\s*(\d{1,2}[/-]\d{1,2}[/-]\d{4})',
+        ]
+        
+        for patron in patrones_periodo:
+            match = re.search(patron, valor, re.IGNORECASE)
+            if match:
+                fecha1_str = match.group(1).strip()
+                fecha2_str = match.group(2).strip()
+                
+                fecha1_norm = normalizar_fecha_individual(fecha1_str)
+                fecha2_norm = normalizar_fecha_individual(fecha2_str)
+                
+                if fecha1_norm and fecha2_norm:
+                    # Verificar que la fecha inicial sea menor que la final
+                    try:
+                        fecha1_dt = datetime.strptime(fecha1_norm, '%d-%m-%Y')
+                        fecha2_dt = datetime.strptime(fecha2_norm, '%d-%m-%Y')
+                        
+                        if fecha1_dt > fecha2_dt:
+                            return "", False  # Error: fecha inicial mayor que final
+                        
+                        return f"{fecha1_norm} a {fecha2_norm}", True
+                    except ValueError:
+                        continue
+        
+        return "", False  # No se pudo normalizar
+    
+    # Procesar cada fila
+    for idx, valor in data[columna].items():
+        if pd.isna(valor):
+            continue
+            
+        valor_original = str(valor)
+        valor_normalizado, es_valido = normalizar_periodo_completo(valor_original)
+        
+        if es_valido and valor_normalizado:
+            # Actualizar el valor en el DataFrame
+            data.at[idx, columna] = valor_normalizado
+            
+            # Log si hubo cambio
+            if valor_normalizado != valor_original.strip():
+                gestor_logs.registrar_evento(
+                    "NORMALIZACION_PERIODO",
+                    archivo,
+                    f"Período normalizado en fila {idx + 2}: '{valor_original}' → '{valor_normalizado}'",
+                    "INFO"
+                )
+        else:
+            # Error en normalización
+            errores_periodo.append((
+                archivo, 
+                columna, 
+                f'Fila {idx + 2}', 
+                f'No se pudo normalizar el período: {valor_original}'
+            ))
+            gestor_logs.registrar_evento(
+                "ERROR_NORMALIZACION_PERIODO",
+                archivo,
+                f"Error normalizando período en fila {idx + 2}: {valor_original}",
+                "WARNING"
+            )
+    
+    return data, errores_periodo
+
+
+def validar_periodo_liquidado(data: pd.DataFrame, archivo: str) -> list:
+    """Valida que el período liquidado tenga el formato correcto y fechas válidas"""
+    errores = []
+    col = 'PERIODO LIQUIDADO'
+    
+    if col not in data.columns:
+        return errores
+    
+    # Patrón esperado: dd-mm-aaaa a dd-mm-aaaa
+    patron_correcto = r'^(\d{2}-\d{2}-\d{4})\s+a\s+(\d{2}-\d{2}-\d{4})$'
+    
+    for idx, valor in data[col].items():
+        if pd.isna(valor) or not isinstance(valor, str):
+            continue
+            
+        match = re.match(patron_correcto, valor.strip())
+        if not match:
+            errores.append((archivo, col, f'Fila {idx + 2}', f'Formato incorrecto: {valor}'))
+        else:
+            # Validar fechas y orden
+            fecha1_str, fecha2_str = match.groups()
+            try:
+                fecha1 = datetime.strptime(fecha1_str, '%d-%m-%Y')
+                fecha2 = datetime.strptime(fecha2_str, '%d-%m-%Y')
+                
+                if fecha1 > fecha2:
+                    errores.append((archivo, col, f'Fila {idx + 2}', f'Fecha inicial mayor que fecha final: {valor}'))
+                    
+            except ValueError:
+                errores.append((archivo, col, f'Fila {idx + 2}', f'Fechas inválidas: {valor}'))
+    
     return errores
 
 # Configuración del sistema
@@ -622,6 +774,10 @@ class ProcesadorArchivos:
             # Corregir fechas
             corrected_data, date_errors_temp = self.corregir_fechas(corrected_data, file_name, "FECHA DE LIQUIDACIÓN")
             date_errors.extend(date_errors_temp)
+            
+            # Normalizar PERIODO LIQUIDADO
+            corrected_data, periodo_errors = normalizar_periodo_liquidado(corrected_data, file_name, self.gestor_logs)
+            validation_errors.extend([(err[0], err[1], err[2], err[3]) for err in periodo_errors])
             
             # Validación de condiciones
             validation_errors_temp = validar_columnas_condiciones(corrected_data, file_name)
