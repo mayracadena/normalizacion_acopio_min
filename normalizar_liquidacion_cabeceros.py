@@ -13,6 +13,7 @@ from typing import List, Dict, Tuple
 import traceback
 from openpyxl import load_workbook
 
+
 # Encabezados de referencia (sin cambios)
 REFERENCE_HEADERS = [
     "COMPROBANTE DE PAGO",
@@ -62,7 +63,9 @@ def validar_columnas_condiciones(data: pd.DataFrame, archivo: str):
     rangos = {
         'PROMEDIO MÓVIL % PROTEÍNA': (2.7, 4.2),
         'PROMEDIO MÓVIL % GRASA': (2.9, 4.4),
-        'PROMEDIO MÓVIL % SOLIDOS TOTALES': (9.9, 15.5)
+        'PROMEDIO MÓVIL % SOLIDOS TOTALES': (9.9, 15.5),
+        'PROMEDIO MÓVIL % UFC/ML X 1000': (0, 40000),
+        'PROMEDIO MÓVIL % RCS/ML X 1000': (0, 1000)
     }
 
     for col, (minv, maxv) in rangos.items():
@@ -80,7 +83,8 @@ def validar_columnas_condiciones(data: pd.DataFrame, archivo: str):
     cert_cols = [
         'CERTIFICACIÓN HATO LIBRE DE TUBERCULOSIS ($/LT)',
         'CERTIFICACIÓN HATO LIBRE DE BRUCELOSIS ($/LT)',
-        'HATO CERTIFICADO EN BPG ($/LT)'
+        'HATO CERTIFICADO EN BPG ($/LT)',
+        
     ]
     
     for col in cert_cols:
@@ -545,6 +549,11 @@ class ProcesadorArchivos:
     "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA",
     "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA"
     ]
+            cert_si_columns = [
+    "CERTIFICACIÓN HATO LIBRE DE BRUCELOSIS ($/LT)",
+    "CERTIFICACIÓN HATO LIBRE DE TUBERCULOSIS ($/LT)",
+    "HATO CERTIFICADO EN BPG ($/LT)",
+]
 
             for column in numeric_columns:
                 if column in corrected_data.columns:
@@ -571,14 +580,23 @@ class ProcesadorArchivos:
                                 else:
                                     converted_value = float(value)
                                     corrected_data.at[idx, column] = converted_value
-                            
+                             # Si es una columna de certificación y tiene "SI", poner 14.5
+                            elif column in cert_si_columns:
+                                if isinstance(value, str) and value.strip().upper() == "SI":
+                                    converted_value = 14.5
+                                    corrected_data.at[idx, column] = converted_value
+                                else:
+                                    # Intentar convertir directamente
+                                    converted_value = float(value)
+                                    corrected_data.at[idx, column] = converted_value
+
                             # Para las demás columnas numéricas
                             else:
                                 if isinstance(value, str):
                                     # Si contiene solo "$", "-" o combinaciones, convertir a 0
                                     cleaned_value = str(value).strip()
-                                    if cleaned_value in ['$', '-', '$-', '-$', '']:
-                                        converted_value = 0.0
+                                    if cleaned_value in ['$', '-', '$-', '-$', '$ -', 'NO', ' $ -   ']:
+                                        converted_value = 0
                                         corrected_data.at[idx, column] = converted_value
                                     else:
                                         # Intentar convertir directamente
