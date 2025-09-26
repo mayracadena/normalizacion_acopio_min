@@ -17,7 +17,7 @@ MEJORAS EN ESTA VERSIÓN:
 - Formateo de 'FECHA DE LIQUIDACIÓN' a DD/MM/YYYY
 - Normalización de tipo de proveedor basada en tipo de planta con NO fallback (deja vacío si no hay coincidencia)
 - Nueva columna 'agente_provedor_comprador': Si NIT proveedor == Extracted_NIT (NIT comprador del archivo), usa valor de 'TIPO DE PLANTA'; sino, deja vacío
-- Hojas de errores: 'error departamento-municipio', 'Errores_archivos', 'error tipo de proveedor', 'error usp no encontrado'
+- Hojas de errores: 'error departamento-municipio', 'Errores_archivos', 'error tipo de proveedor', 'nit proveedor no encontrado'
 - Cambio en fallback: 'SIN IDENTIFICAR' en 'TIPO DE PLANTA' ya no se convierte a 'INDIRECTO' en 'tipo de planta usp'
 - Cruce directo de 'NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA' con 'NIT' de NormalizarTipoPlanta, dejando vacío si no hay coincidencia
 
@@ -1030,10 +1030,10 @@ class GestorSalida:
                                     "SISTEMA",
                                     f"{num_errores} NIT proveedores no encontrados en NormalizarTipoPlanta",
                                     "WARNING",
-                                    f"Detalles registrados en hoja 'error usp no encontrado'"
+                                    f"Detalles registrados en hoja 'nit proveedor no encontrado'"
                                 )
                                 self.gestor_logs.incrementar_contador_error('errores_usp_no_encontrado')
-                                errores_usp.to_excel(writer, sheet_name="error usp no encontrado", index=False)
+                                errores_usp.to_excel(writer, sheet_name="nit proveedor no encontrado", index=False)
                             self.gestor_logs.registrar_evento(
                                 "NORMALIZACION_USP", 
                                 "SISTEMA", 
@@ -1104,7 +1104,7 @@ class GestorSalida:
 
                     df_consolidado['TIPO DE PROVEEDOR FINAL'] = df_consolidado.apply(aplicar_tipo_proveedor_final, axis=1)
                     
-                    df_consolidado.to_excel(writer, sheet_name=self.config.HOJA_OBJETIVO, index=False)
+                    df_consolidado.to_excel(writer, sheet_name="consolidado liquidacion", index=False)
                     self.gestor_logs.registrar_evento(
                         "CONSOLIDACION_DATOS", 
                         "SISTEMA", 
@@ -1419,7 +1419,7 @@ def main():
 ❌ Errores USP no encontrado: {gestor_logs.estadisticas['errores_usp_no_encontrado']}
 🔗 Coincidencias agente_proveedor: {gestor_logs.estadisticas['coincidencias_agente_proveedor']}
 
-El archivo Excel incluye datos consolidados en '{config.HOJA_OBJETIVO}', errores en 'error departamento-municipio', 'error tipo de proveedor', 'Errores_archivos', 'error duplicados', 'error nit comprador' y 'error usp no encontrado' si aplica.
+El archivo Excel incluye datos consolidados en '{config.HOJA_OBJETIVO}', errores en 'error departamento-municipio', 'error tipo de proveedor', 'Errores_archivos', 'error duplicados', 'error nit comprador' y 'nit proveedor no encontrado' si aplica.
 Los logs y estadísticas están en el archivo .log."""
                 interfaz.mostrar_mensaje("¡Proceso Completado!", mensaje_exito, "info")
             else:

@@ -120,12 +120,12 @@ def normalizar_periodo_liquidado(data: pd.DataFrame, archivo: str, gestor_logs) 
         
         # Limpiar espacios extra
         fecha_str = fecha_str.strip()
-        
+        fecha_str = re.sub(r'[().]', '', str(fecha_str))
         # Patrones de fecha posibles
         patrones = [
             r'(\d{1,2})[/-](\d{1,2})[/-](\d{4})',  # d/m/aaaa o dd/mm/aaaa o d-m-aaaa
             r'(\d{1,2})[/-](\d{1,2})[/-](\d{2})',  # d/m/aa o dd/mm/aa (año de 2 dígitos)
-            r'(\d{4})[/-](\d{1,2})[/-](\d{1,2})',  # aaaa/mm/dd o aaaa-mm-dd
+            r'(\d{4})[/-](\d{1,2})[/-](\d{1,2})',  # aaaa/mm/dd o aaaa-mm-dd    
         ]
         
         for patron in patrones:
@@ -167,8 +167,10 @@ def normalizar_periodo_liquidado(data: pd.DataFrame, archivo: str, gestor_logs) 
         
         # Patrones para diferentes formatos de período (en orden de especificidad)
         patrones_periodo = [
-            # Formato específico: dd-mm-aaaa-A-dd-mm-aaaa
+             # Formato específico: dd-mm-aaaa-A-dd-mm-aaaa
             r'(\d{1,2}-\d{1,2}-\d{4})\s*-\s*[aA]\s*-\s*(\d{1,2}-\d{1,2}-\d{4})',
+            # Formato: aaaa/m/d - aaaa/m/d (con guión como separador)
+            r'(\d{4}/\d{1,2}/\d{1,2})\s*-\s*(\d{4}/\d{1,2}/\d{1,2})',
             # Formato: fecha-A-fecha (con guiones como separadores)
             r'([^-A]+?)-[aA]-([^-A]+)',
             # Formato: fecha A/AL fecha (más genérico)
@@ -426,6 +428,7 @@ class NormalizadorTexto:
             "BONIFICACIONES HIGIENICAS ($/LT)": "BONIFICACIONES HIGIÉNICAS ($/LT) ",
             "BONIFICACIONES VOLUNTARIAS ($/LT)": "BONIFICACIONES VOLUNTARIAS ($/LT) ",
             "PRECIO FINAL POR LITRO DE LECHE CRUDA ($/LT)": "PRECIO POR LITRO DE LECHE CRUDA RESOLUCION 017 DE 2012 ($/LT)",
+            "PRECIO RESOLUCIÓN 017 DE 2012 POR LITRO DE LECHE CRUDA ($/LT)": "PRECIO POR LITRO DE LECHE CRUDA RESOLUCION 017 DE 2012 ($/LT)",
             "TIPO DE PROVEEDOR DE LECHE CRUDA": "TIPO DE PROVEEDOR",
             "CUOTA FOMENTO GANADERO Y LECHERO": "CUOTA DE FOMENTO GANADERO Y LECHERO (CFGL) LEY 89 DE 1993",
             "PERIODO DE LIQUIDACION": "PERIODO LIQUIDADO",
@@ -737,6 +740,16 @@ class ProcesadorArchivos:
                                 if isinstance(value, str) and value.strip().upper() == "SI":
                                     converted_value = 14.5
                                     corrected_data.at[idx, column] = converted_value
+                                elif isinstance(value, str):
+                                    # Si contiene solo "$", "-" o combinaciones, convertir a 0
+                                    cleaned_value = str(value).strip()
+                                    if cleaned_value in ['$', '-', '$-', '-$', '$ -', 'NO', ' $ -   ']:
+                                        converted_value = 0
+                                        corrected_data.at[idx, column] = converted_value
+                                    else:
+                                        # Intentar convertir directamente
+                                        converted_value = float(value)
+                                        corrected_data.at[idx, column] = converted_value
                                 else:
                                     # Intentar convertir directamente
                                     converted_value = float(value)
