@@ -449,22 +449,24 @@ class ProcesadorArchivos:
         self.logger = logging.getLogger(self.__class__.__name__)
 
     def limpiar_filas(self, data: pd.DataFrame, archivo: str) -> Tuple[pd.DataFrame, List[Dict]]:
-        """Elimina filas completamente vacías y con obligatorias faltantes."""
+        """Elimina filas adicionales vacías y con obligatorias faltantes."""
         filas_eliminadas = []
         original_rows = len(data)
 
-        # Eliminar filas completamente vacías
+        # Eliminar cualquier fila vacía adicional (por si acaso)
         data_clean = data.dropna(how='all').reset_index(drop=True)
         eliminated_vacias = original_rows - len(data_clean)
-        self.gestor_logs.incrementar_contador_error('filas_eliminadas_vacias', eliminated_vacias)
         
-        for i in range(original_rows - eliminated_vacias, original_rows):
-            filas_eliminadas.append({
-                'archivo': archivo,
-                'razon': 'fila_completamente_vacia',
-                'fila_idx': i + 2,
-                'detalles': 'Todas las celdas NaN o vacías'
-            })
+        if eliminated_vacias > 0:
+            self.gestor_logs.incrementar_contador_error('filas_eliminadas_vacias', eliminated_vacias)
+            for i in range(eliminated_vacias):
+                filas_eliminadas.append({
+                    'archivo': archivo,
+                    'razon': 'fila_completamente_vacia_adicional',
+                    'fila_idx': f'posterior',
+                    'detalles': 'Fila vacía encontrada durante procesamiento'
+                })
+             
 
         # Eliminar filas con obligatorias vacías
         obligatorias_presentes = [col for col in COLUMNAS_OBLIGATORIAS if col in data_clean.columns]
@@ -638,8 +640,40 @@ class ProcesadorArchivos:
                     error_data.append([file_name, f"Hoja '{self.config.HOJA_OBJETIVO}' no encontrada"])
                     return None, error_data, numeric_column_errors, column_count_errors, date_errors, incompatible_files, normalized_headers, filas_eliminadas, faltantes_all, sobrantes_all, validation_errors
 
-            # Leer datos
+            # Leer datos normalmente (primera fila como encabezados)
             data = pd.read_excel(file_path, sheet_name=self.config.HOJA_OBJETIVO, engine='openpyxl')
+            
+            # Contar filas originales para tracking
+            filas_originales = len(data)
+            
+            # Eliminar TODAS las filas completamente vacías (antes y después de los datos)
+            data = data.dropna(how='all').reset_index(drop=True)
+            
+            filas_vacias_eliminadas = filas_originales - len(data)
+            
+            if filas_vacias_eliminadas > 0:
+                self.gestor_logs.registrar_evento(
+                    "LIMPIEZA_FILAS_VACIAS",
+                    file_name,
+                    f"Eliminadas {filas_vacias_eliminadas} filas completamente vacías",
+                    "INFO"
+                )
+                self.gestor_logs.incrementar_contador_error('filas_eliminadas_vacias', filas_vacias_eliminadas)
+                
+                # Registrar las filas eliminadas
+                for i in range(filas_vacias_eliminadas):
+                    filas_eliminadas.append({
+                        'archivo': file_name,
+                        'razon': 'fila_completamente_vacia',
+                        'fila_idx': f'múltiples filas vacías',
+                        'detalles': f'Total de {filas_vacias_eliminadas} filas vacías eliminadas'
+                    })
+            
+            # Verificar que quedaron datos
+            if len(data) == 0:
+                error_data.append([file_name, "Archivo sin datos válidos después de eliminar filas vacías"])
+                return None, error_data, numeric_column_errors, column_count_errors, date_errors, incompatible_files, normalized_headers, filas_eliminadas, faltantes_all, sobrantes_all, validation_errors
+            
             headers = data.columns.tolist()
 
             # Verificar número de columnas
@@ -698,17 +732,16 @@ class ProcesadorArchivos:
                 "TOTAL A PAGAR ($)"
             ]
             
-            
-            
             nit_columns = [
-    "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA",
-    "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA"
-    ]
+                "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA",
+                "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA"
+            ]
+            
             cert_si_columns = [
-    "CERTIFICACIÓN HATO LIBRE DE BRUCELOSIS ($/LT)",
-    "CERTIFICACIÓN HATO LIBRE DE TUBERCULOSIS ($/LT)",
-    "HATO CERTIFICADO EN BPG ($/LT)",
-]
+                "CERTIFICACIÓN HATO LIBRE DE BRUCELOSIS ($/LT)",
+                "CERTIFICACIÓN HATO LIBRE DE TUBERCULOSIS ($/LT)",
+                "HATO CERTIFICADO EN BPG ($/LT)",
+            ]
 
             for column in numeric_columns:
                 if column in corrected_data.columns:
@@ -735,7 +768,7 @@ class ProcesadorArchivos:
                                 else:
                                     converted_value = float(value)
                                     corrected_data.at[idx, column] = converted_value
-                             # Si es una columna de certificación y tiene "SI", poner 14.5
+                            # Si es una columna de certificación y tiene "SI", poner 14.5
                             elif column in cert_si_columns:
                                 if isinstance(value, str) and value.strip().upper() == "SI":
                                     converted_value = 14.5
@@ -778,9 +811,9 @@ class ProcesadorArchivos:
                         if error_occurred:
                             numeric_column_errors.append([
                                 file_name, 
-                                column,  # Nombre de la columna en columna separada
-                                f"fila {idx + 2}",  # Número de fila en columna separada
-                                str(original_value)  # Valor original que causó el error
+                                column,
+                                f"fila {idx + 2}",
+                                str(original_value)
                             ])
                             self.gestor_logs.incrementar_contador_error('errores_columnas_numericas')
 
@@ -822,7 +855,8 @@ class ProcesadorArchivos:
             )
             error_data.append([file_name, str(e)])
             return None, error_data, numeric_column_errors, column_count_errors, date_errors, incompatible_files, normalized_headers, filas_eliminadas, faltantes_all, sobrantes_all, validation_errors
-
+        
+    
 # Interfaz de usuario
 class InterfazUsuario:
     def __init__(self, gestor_logs: GestorLogs):
