@@ -513,8 +513,7 @@ class ProcesadorArchivos:
         if date_column not in data.columns:
             return data, errores_fechas
 
-        formatos_posibles = ['%d/%m/%Y', '%d-%m-%Y', '%d/%m/%y', '%d-%m-%y', '%Y-%m-%d', '%m/%d/%Y', '%Y-%m-%d', '%Y/%m/%d', 
-        '%Y-%d-%m', '%Y/%d/%m']
+        formatos_posibles = ['%d/%m/%Y', '%d-%m-%Y', '%d/%m/%y', '%d-%m-%y', '%Y-%m-%d', '%m/%d/%Y', '%Y-%m-%d', '%Y/%m/%d', '%Y-%d-%m', '%Y/%d/%m']
 
         for idx, value in data[date_column].items():
             if pd.isna(value):
@@ -522,7 +521,7 @@ class ProcesadorArchivos:
             
             corrected = None
             
-             # Limpia espacios antes/después de la fecha
+            # Limpia espacios antes/después de la fecha
             if isinstance(value, str):
                 value = value.strip()
 
@@ -534,6 +533,12 @@ class ProcesadorArchivos:
                     corrected = base_date + delta
                 except (ValueError, OverflowError):
                     pass
+            # Si ya es un objeto datetime de pandas (Timestamp)
+            elif isinstance(value, pd.Timestamp):
+                corrected = value.to_pydatetime()
+            # Si es un objeto datetime de Python
+            elif isinstance(value, datetime):
+                corrected = value
             else:
                 # Intentar parseo con formatos posibles
                 for fmt in formatos_posibles:
@@ -544,6 +549,7 @@ class ProcesadorArchivos:
                         continue
 
             if corrected is not None:
+                # IMPORTANTE: Convertir siempre a string en formato DD-MM-YYYY
                 data.at[idx, date_column] = corrected.strftime('%d-%m-%Y')
             else:
                 errores_fechas.append((archivo, f"{date_column} (fila {idx + 2})", str(value), "Formato inválido, no corregible"))
@@ -834,7 +840,28 @@ class ProcesadorArchivos:
             # Guardar archivo corregido
             with pd.ExcelWriter(file_path, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
                 corrected_data.to_excel(writer, sheet_name=self.config.HOJA_OBJETIVO, index=False)
-            
+
+                # Obtener la hoja de trabajo
+                workbook = writer.book
+                worksheet = writer.sheets[self.config.HOJA_OBJETIVO]
+                
+                # Encontrar el índice de la columna FECHA DE LIQUIDACIÓN
+                fecha_col_idx = None
+                for idx, col in enumerate(corrected_data.columns, 1):
+                    if col == "FECHA DE LIQUIDACIÓN":
+                        fecha_col_idx = idx
+                        break
+                
+                # Aplicar formato personalizado DD-MM-YYYY a toda la columna de fechas
+                if fecha_col_idx:
+                    col_letter = chr(64 + fecha_col_idx)  # Convertir número a letra (1=A, 2=B, etc.)
+                    
+                    # Aplicar formato a todas las celdas de datos (no al encabezado)
+                    for row in range(2, len(corrected_data) + 2):
+                        cell = worksheet[f'{col_letter}{row}']
+                        # Aplicar formato personalizado DD-MM-YYYY
+                        cell.number_format = 'DD-MM-YYYY'
+                
             self.gestor_logs.registrar_evento(
                 "ARCHIVO_PROCESADO",
                 file_name,
