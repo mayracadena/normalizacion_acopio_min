@@ -46,11 +46,11 @@ def validar_columnas_condiciones(data: pd.DataFrame, archivo: str):
     
     # Rango permitido para cada columna, con tolerancia al 0.
     rangos = {
-        'PROMEDIO MÓVIL % PROTEÍNA': (2.7, 4.2),
-        'PROMEDIO MÓVIL % GRASA': (2.9, 4.4),
-        'PROMEDIO MÓVIL % SOLIDOS TOTALES': (9.9, 15.5),
-        'PROMEDIO MÓVIL % UFC/ML X 1000': (0, 40000),
-        'PROMEDIO MÓVIL % RCS/ML X 1000': (0, 1000)
+        'RESULTADOS ANÁLISIS DE CALIDAD PROTEÍNA (%)': (2.7, 4.2),
+        'RESULTADOS ANÁLISIS DE CALIDAD GRASA (%)': (2.9, 4.4),
+        'RESULTADOS ANÁLISIS DE CALIDAD SÓLIDOS TOTALES (%)': (9.9, 15.5),
+        'RESULTADOS ANÁLISIS UFC/ML X 1000': (0, 40000),
+        'RECUENTO DE RCS/ML X 1000': (0, 1000)
     }
 
     for col, (minv, maxv) in rangos.items():
@@ -65,24 +65,24 @@ def validar_columnas_condiciones(data: pd.DataFrame, archivo: str):
                 except (ValueError, TypeError):
                     errores.append((archivo, col, f'Fila {idx + 2}', f'Valor no numérico: {v}'))
 
-    cert_cols = [
-        'CERTIFICACIÓN HATO LIBRE DE TUBERCULOSIS ($/LT)',
-        'CERTIFICACIÓN HATO LIBRE DE BRUCELOSIS ($/LT)',
-        'HATO CERTIFICADO EN BPG ($/LT)',
+    # cert_cols = [
+    #     'CERTIFICACIÓN HATO LIBRE DE TUBERCULOSIS ($/LT)',
+    #     'CERTIFICACIÓN HATO LIBRE DE BRUCELOSIS ($/LT)',
+    #     'HATO CERTIFICADO EN BPG ($/LT)',
         
-    ]
+    # ]
     
-    for col in cert_cols:
-        if col in data.columns:
-            for idx, v in data[col].items():
-                if pd.isna(v): 
-                    continue
-                try:
-                    v_float = float(v)
-                    if v_float != 0 and v_float < 14.5:
-                        errores.append((archivo, col, f'Fila {idx + 2}', f'Valor {v_float} inválido. Debe ser 0 o mayor o igual a 14.5'))
-                except (ValueError, TypeError):
-                    errores.append((archivo, col, f'Fila {idx + 2}', f'Valor no numérico: {v}'))
+    # for col in cert_cols:
+    #     if col in data.columns:
+    #         for idx, v in data[col].items():
+    #             if pd.isna(v): 
+    #                 continue
+    #             try:
+    #                 v_float = float(v)
+    #                 if v_float != 0 and v_float < 14.5:
+    #                     errores.append((archivo, col, f'Fila {idx + 2}', f'Valor {v_float} inválido. Debe ser 0 o mayor o igual a 14.5'))
+    #             except (ValueError, TypeError):
+    #                 errores.append((archivo, col, f'Fila {idx + 2}', f'Valor no numérico: {v}'))
 
     
     return errores
@@ -800,15 +800,22 @@ class ProcesadorArchivos:
             corrected_data, date_errors_temp = self.corregir_fechas(corrected_data, file_name, "FECHA DE LIQUIDACIÓN")
             date_errors.extend(date_errors_temp)
             
+            #FECHA DEL ANÁLISIS DE CALIDAD COMPOSICIONAL E HIGIÉNICA
+            
+            # ...existing code...
+            # Corregir fechas en FECHA DEL ANÁLISIS DE CALIDAD COMPOSICIONAL E HIGIÉNICA
+            corrected_data, date_errors_temp = self.corregir_fechas(corrected_data, file_name, "FECHA DEL ANÁLISIS DE CALIDAD COMPOSICIONAL E HIGIÉNICA")
+            date_errors.extend(date_errors_temp)
+
             # Normalizar PERIODO LIQUIDADO
             # corrected_data, periodo_errors = normalizar_periodo_liquidado(corrected_data, file_name, self.gestor_logs)
             # validation_errors.extend([(err[0], err[1], err[2], err[3]) for err in periodo_errors])
             
             # Validación de condiciones
-            # validation_errors_temp = validar_columnas_condiciones(corrected_data, file_name)
-            # for err in validation_errors_temp:
-            #     self.gestor_logs.incrementar_contador_error('errores_validacion')
-            # validation_errors.extend(validation_errors_temp)
+            validation_errors_temp = validar_columnas_condiciones(corrected_data, file_name)
+            for err in validation_errors_temp:
+                self.gestor_logs.incrementar_contador_error('errores_validacion')
+            validation_errors.extend(validation_errors_temp)
 
             # Guardar archivo corregido
             with pd.ExcelWriter(file_path, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
@@ -819,9 +826,12 @@ class ProcesadorArchivos:
                 
                 # Encontrar el índice de la columna FECHA DE LIQUIDACIÓN
                 fecha_col_idx = None
+                fecha_ana_idx = None
                 for idx, col in enumerate(corrected_data.columns, 1):
                     if col == "FECHA DE LIQUIDACIÓN":
                         fecha_col_idx = idx
+                    if col == "FECHA DEL ANÁLISIS DE CALIDAD COMPOSICIONAL E HIGIÉNICA":
+                        fecha_ana_idx = idx
                         break
                 
                 # Aplicar formato personalizado DD-MM-YYYY a toda la columna de fechas
@@ -833,6 +843,15 @@ class ProcesadorArchivos:
                         cell = worksheet[f'{col_letter}{row}']
                         # Aplicar formato personalizado DD-MM-YYYY
                         cell.number_format = 'DD-MM-YYYY'
+                if fecha_ana_idx:
+                    col_letter = chr(64 + fecha_ana_idx)  # Convertir número a letra (1=A, 2=B, etc.)
+                    
+                    # Aplicar formato a todas las celdas de datos (no al encabezado)
+                    for row in range(2, len(corrected_data) + 2):
+                        cell = worksheet[f'{col_letter}{row}']
+                        # Aplicar formato personalizado DD-MM-YYYY
+                        cell.number_format = 'DD-MM-YYYY'
+            
             
             self.gestor_logs.registrar_evento(
                 "ARCHIVO_PROCESADO",

@@ -308,7 +308,98 @@ class GestorArchivos:
             )
             return False
     
-    def obtener_archivos_excel(self, directorio: str) -> List[str]:
+    def extraer_nombre_base(self, nombre_archivo: str) -> str:
+        """Extrae el nombre base del archivo hasta la fecha final (inclusive)"""
+        # Patrón: NIT-DIVIPOLA-CODUSP-TIPO-FECHAINICIO-FECHAFINAL
+        # Ejemplo: 900432454-18247-00086-LIQUID-2025-08-01-2025-08-31
+        patron = r'^(\d+)-(\d+)-(\d+)-([A-Z]+)-(\d{4}-\d{2}-\d{2})-(\d{4}-\d{2}-\d{2})'
+        match = re.match(patron, nombre_archivo)
+        if match:
+            return match.group(0)
+        
+        # Si no coincide el patrón, intentar extraer manualmente hasta encontrar la segunda fecha
+        # Buscar patrón de dos fechas: YYYY-MM-DD seguidas
+        patron_fechas = r'^(.*?)(\d{4}-\d{2}-\d{2})-(\d{4}-\d{2}-\d{2})'
+        match_fechas = re.match(patron_fechas, nombre_archivo)
+        if match_fechas:
+            # Retornar todo hasta la segunda fecha (inclusive)
+            return nombre_archivo[:match_fechas.end(3)]
+        
+        # Fallback: buscar hasta antes de variaciones de "corrección"
+        normalizador = NormalizadorTexto(self.gestor_logs)
+        nombre_normalizado = normalizador.normalizar_texto_completo(nombre_archivo)
+        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION']
+        for variacion in variaciones:
+            if variacion in nombre_normalizado:
+                # Encontrar la posición en el nombre original
+                pos = nombre_normalizado.index(variacion)
+                # Retornar todo antes de esa posición, quitando espacios/guiones finales
+                return nombre_archivo[:pos].rstrip(' -_')
+        
+        return nombre_archivo
+    
+    def tiene_corregido(self, nombre_archivo: str) -> bool:
+        """Verifica si el archivo contiene la palabra CORREGIDO (en cualquier variación)"""
+        # Normalizar el nombre a mayúsculas y sin acentos para comparación
+        nombre_normalizado = self.gestor_logs.logger.__class__.__bases__[0].__name__  # Dummy para usar normalizador
+        normalizador = NormalizadorTexto(self.gestor_logs)
+        nombre_sin_acentos = normalizador.normalizar_texto_completo(nombre_archivo)
+        
+        # Buscar variaciones de "corrección/corregido"
+        # Incluye: CORREGIDO, CORRECCIÓN, CORRECION (mal escrito)
+        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION']
+        return any(variacion in nombre_sin_acentos for variacion in variaciones)
+    
+    def filtrar_archivos_corregidos(self, archivos: List[str]) -> Tuple[List[str], List[Dict]]:
+        """
+        Filtra archivos priorizando versiones CORREGIDO.
+        Retorna: (archivos_a_procesar, info_archivos_descartados)
+        """
+        # Agrupar archivos por nombre base
+        grupos = {}
+        for archivo in archivos:
+            nombre = os.path.basename(archivo)
+            nombre_base = self.extraer_nombre_base(nombre)
+            if nombre_base not in grupos:
+                grupos[nombre_base] = []
+            grupos[nombre_base].append(archivo)
+        
+        archivos_a_procesar = []
+        info_descartados = []
+        
+        for nombre_base, lista_archivos in grupos.items():
+            # Separar corregidos y no corregidos
+            corregidos = [a for a in lista_archivos if self.tiene_corregido(os.path.basename(a))]
+            no_corregidos = [a for a in lista_archivos if not self.tiene_corregido(os.path.basename(a))]
+            
+            if corregidos:
+                # Si hay corregidos, usar solo esos
+                archivos_a_procesar.extend(corregidos)
+                
+                # Registrar información de archivos descartados
+                for archivo_descartado in no_corregidos:
+                    info_descartados.append({
+                        'Nombre_Base': nombre_base,
+                        'Archivo_Descartado': os.path.basename(archivo_descartado),
+                        'Ruta_Completa': archivo_descartado,
+                        'Archivo_Corregido_Usado': ', '.join([os.path.basename(c) for c in corregidos]),
+                        'Motivo': 'Existe versión CORREGIDO'
+                    })
+                
+                if no_corregidos:
+                    self.gestor_logs.registrar_evento(
+                        "PRIORIZACION_CORREGIDO",
+                        nombre_base,
+                        f"Descartando {len(no_corregidos)} archivo(s) no corregido(s), usando {len(corregidos)} corregido(s)",
+                        "INFO"
+                    )
+            else:
+                # Si no hay corregidos, usar los no corregidos
+                archivos_a_procesar.extend(no_corregidos)
+        
+        return archivos_a_procesar, info_descartados
+    
+    def obtener_archivos_excel(self, directorio: str) -> Tuple[List[str], List[Dict]]:
         self.gestor_logs.registrar_evento(
             "BUSQUEDA_ARCHIVOS", 
             directorio, 
@@ -327,13 +418,17 @@ class GestorArchivos:
                 archivos_validos.append(archivo)
             else:
                 archivos_excluidos.append(archivo)
+        
+        # Aplicar filtro de archivos corregidos
+        archivos_finales, info_descartados = self.filtrar_archivos_corregidos(archivos_validos)
+        
         self.gestor_logs.registrar_evento(
             "RESULTADO_BUSQUEDA", 
             directorio, 
-            f"Encontrados {len(archivos_validos)} archivos válidos, {len(archivos_excluidos)} excluidos",
+            f"Encontrados {len(archivos_finales)} archivos a procesar, {len(archivos_excluidos)} excluidos, {len(info_descartados)} descartados por priorización CORREGIDO",
             "INFO"
         )
-        return archivos_validos
+        return archivos_finales, info_descartados
 
 class ProcesadorIdentificadores:
     def __init__(self, gestor_logs: GestorLogs):
@@ -358,6 +453,54 @@ class ProcesadorIdentificadores:
                     "WARNING"
                 )
             return 0
+        
+    def extraer_variables_nombre_archivo(self, nombre_archivo: str) -> dict:
+        """
+        Extrae variables del nombre del archivo con formato:
+        NIT-DIVIPOLA-CODUSP-TIPO-FECHAINICIO-FECHAFINAL
+        Ejemplo: 900432454-18247-00086-LIQUID-2025-08-01-2025-08-31
+        """
+        resultado = {
+            'Extracted_NIT': pd.NA,
+            'Extracted_divipola': pd.NA,
+            'Extracted_usp_codigo': pd.NA,
+            'Extracted_fecha_inicio': pd.NA,
+            'Extracted_fecha_final': pd.NA,
+            'Extracted_periodo_liquidacion_archivo': pd.NA
+        }
+        
+        try:
+            # Patrón: NIT-DIVIPOLA-CODUSP-TIPO-FECHAINICIO-FECHAFINAL
+            patron = r'^(\d+)-(\d+)-(\d+)-([A-Z]+)-(\d{4}-\d{2}-\d{2})-(\d{4}-\d{2}-\d{2})'
+            match = re.match(patron, nombre_archivo)
+            
+            if match:
+                resultado['Extracted_NIT'] = int(match.group(1))
+                resultado['Extracted_divipola'] = int(match.group(2))
+                resultado['Extracted_usp_codigo'] = match.group(3)
+                resultado['Extracted_fecha_inicio'] = match.group(5)
+                resultado['Extracted_fecha_final'] = match.group(6)
+                resultado['Extracted_periodo_liquidacion_archivo'] = f"{match.group(5)} a {match.group(6)}"
+            else:
+                # Extracción manual por partes
+                partes = nombre_archivo.split('-')
+                if len(partes) >= 9:
+                    resultado['Extracted_NIT'] = int(partes[0])
+                    resultado['Extracted_divipola'] = int(partes[1])
+                    resultado['Extracted_usp_codigo'] = partes[2]
+                    resultado['Extracted_fecha_inicio'] = f"{partes[4]}-{partes[5]}-{partes[6]}"
+                    resultado['Extracted_fecha_final'] = f"{partes[7]}-{partes[8]}-{partes[9]}"
+                    resultado['Extracted_periodo_liquidacion_archivo'] = f"{resultado['Extracted_fecha_inicio']} a {resultado['Extracted_fecha_final']}"
+                        
+        except Exception as e:
+            self.gestor_logs.registrar_evento(
+                "ERROR_EXTRACCION_VARIABLES",
+                nombre_archivo,
+                f"Error extrayendo variables: {str(e)}",
+                "ERROR"
+            )
+        
+        return resultado
     
     def procesar_columnas_identificador(self, df: pd.DataFrame, archivo: str) -> pd.DataFrame:
         columnas_nit = [
@@ -454,7 +597,7 @@ class TransformadorArchivos:
                         break
                 fechas_texto = aux
             fechas_final = fechas_desde_excel.combine_first(fechas_texto)
-            formateada = fechas_final.dt.strftime('%d/%m/%Y')
+            formateada = fechas_final.dt.strftime('%d-%m-%Y')
             formateada = formateada.where(fechas_final.notna(), other=pd.NA)
             df[col_fecha] = formateada
             nulos_despues = df[col_fecha].isna().sum()
@@ -469,7 +612,7 @@ class TransformadorArchivos:
             self.gestor_logs.registrar_evento(
                 "FORMATO_FECHA",
                 archivo,
-                f"Columna {col_fecha} formateada a 'DD/MM/YYYY' (números Excel y texto)",
+                f"Columna {col_fecha} formateada a 'DD-MM-YYYY' (números Excel y texto)",
                 "INFO"
             )
         except Exception as e:
@@ -779,26 +922,41 @@ class TransformadorArchivos:
                 return None, None, None, validacion['error_info'], None
             df['Source.Name'] = nombre_archivo
             df = self.procesador_ids.procesar_columnas_identificador(df, nombre_archivo)
-            # Extraer el primer valor antes del guion de Source.Name y agregar columna Extracted_NIT
+            # Extraer TODAS las variables del nombre del archivo usando la función existente
             try:
-                extracted_nit_str = nombre_archivo.split('-')[0]
-                extracted_nit = int(extracted_nit_str)
-                df['Extracted_NIT'] = extracted_nit
+                variables_extraidas = self.procesador_ids.extraer_variables_nombre_archivo(nombre_archivo)
+                
+                # Agregar todas las columnas extraídas al DataFrame
+                df['Extracted_NIT'] = variables_extraidas['Extracted_NIT']
+                df['Extracted_divipola'] = variables_extraidas['Extracted_divipola']
+                df['Extracted_usp_codigo'] = variables_extraidas['Extracted_usp_codigo']
+                df['Extracted_fecha_inicio'] = variables_extraidas['Extracted_fecha_inicio']
+                df['Extracted_fecha_final'] = variables_extraidas['Extracted_fecha_final']
+                df['Extracted_periodo_liquidacion_archivo'] = variables_extraidas['Extracted_periodo_liquidacion_archivo']
+                
+                extracted_nit = variables_extraidas['Extracted_NIT']
+                
                 self.gestor_logs.registrar_evento(
-                    "EXTRACCION_NIT_SOURCE", 
-                    nombre_archivo, 
-                    f"Extraído NIT de Source.Name: {extracted_nit}", 
+                    "EXTRACCION_VARIABLES_SOURCE",
+                    nombre_archivo,
+                    f"Extraídas variables del nombre: NIT={extracted_nit}, DIVIPOLA={variables_extraidas['Extracted_divipola']}, USP={variables_extraidas['Extracted_usp_codigo']}",
                     "INFO"
                 )
-            except (IndexError, ValueError) as e:
+            except Exception as e:
                 self.gestor_logs.registrar_evento(
-                    "ERROR_EXTRACCION_NIT", 
-                    nombre_archivo, 
-                    f"Error extrayendo NIT de Source.Name: {str(e)}", 
+                    "ERROR_EXTRACCION_VARIABLES",
+                    nombre_archivo,
+                    f"Error extrayendo variables de Source.Name: {str(e)}",
                     "ERROR"
                 )
                 extracted_nit = None
                 df['Extracted_NIT'] = pd.NA
+                df['Extracted_divipola'] = pd.NA
+                df['Extracted_usp_codigo'] = pd.NA
+                df['Extracted_fecha_inicio'] = pd.NA
+                df['Extracted_fecha_final'] = pd.NA
+                df['Extracted_periodo_liquidacion_archivo'] = pd.NA
+
             
             filas_antes = len(df)
             df.dropna(how='all', inplace=True)
@@ -834,7 +992,7 @@ class TransformadorArchivos:
                         nombre_archivo,
                         f"{num_errores} filas con discrepancia en NIT comprador vs Source.Name",
                         "WARNING",
-                        f"Detalles registrados en hoja 'error nit comprador'"
+                        f"Detalles registrados en hoja 'nits indirectos'"   
                     )
                     self.gestor_logs.incrementar_contador_error('errores_nit_comprador')
             
@@ -968,7 +1126,10 @@ class GestorSalida:
         self.logger = logging.getLogger(self.__class__.__name__)
         self.procesador_ids = ProcesadorIdentificadores(gestor_logs)
     
-    def guardar_consolidado(self, dfs: List[pd.DataFrame], errores_dept_mun: List[pd.DataFrame], errores_tipo_planta: List[pd.DataFrame], errores_archivos: List[Dict], errores_nit_comprador: List[pd.DataFrame], norm_planta_df: pd.DataFrame, directorio: str):
+    def guardar_consolidado(self, dfs: List[pd.DataFrame], errores_dept_mun: List[pd.DataFrame], 
+                       errores_tipo_planta: List[pd.DataFrame], errores_archivos: List[Dict], 
+                       errores_nit_comprador: List[pd.DataFrame], norm_planta_df: pd.DataFrame, 
+                       directorio: str, info_archivos_descartados: List[Dict] = None):
         if not dfs and not errores_dept_mun and not errores_tipo_planta and not errores_archivos and not errores_nit_comprador:
             self.gestor_logs.registrar_evento(
                 "ERROR_CONSOLIDADO", 
@@ -1140,11 +1301,21 @@ class GestorSalida:
                     )
                 if errores_nit_comprador:
                     df_errores_nit_comprador = pd.concat(errores_nit_comprador, ignore_index=True)
-                    df_errores_nit_comprador.to_excel(writer, sheet_name="error nit comprador", index=False)
+                    df_errores_nit_comprador.to_excel(writer, sheet_name="nits indirectos", index=False)
                     self.gestor_logs.registrar_evento(
                         "CONSOLIDACION_ERRORES_NIT_COMPRADOR", 
                         "SISTEMA", 
                         f"Errores NIT comprador registrados: {len(df_errores_nit_comprador)} filas", 
+                        "INFO"
+                    )
+                    
+                if info_archivos_descartados:
+                    df_descartados = pd.DataFrame(info_archivos_descartados)
+                    df_descartados.to_excel(writer, sheet_name="archivos descartados", index=False)
+                    self.gestor_logs.registrar_evento(
+                        "CONSOLIDACION_DESCARTADOS",
+                        "SISTEMA",
+                        f"Archivos descartados registrados: {len(df_descartados)} archivos",
                         "INFO"
                     )
             self.gestor_logs.registrar_evento(
@@ -1379,9 +1550,12 @@ def main():
             interfaz.mostrar_mensaje("Error", f"Error cargando archivo de normalización tipo planta:\n{str(e)}", "error")
             return
         
-        archivos_excel = gestor_archivos.obtener_archivos_excel(directorio_archivos)
+        # Desempaquetar directamente la tupla
+        archivos_excel, info_archivos_descartados = gestor_archivos.obtener_archivos_excel(directorio_archivos)
+
+        # Ahora archivos_excel es una lista y se puede verificar normalmente
         if not archivos_excel:
-            interfaz.mostrar_mensaje("Información", "No se encontraron archivos Excel válidos en el directorio seleccionado.", "info")
+            interfaz.mostrar_mensaje("Información", "No se encontraron archivos Excel válidos...")
             return
         
         ventana, label, barra, label_detalle, log_text = interfaz.mostrar_progreso(len(archivos_excel))
@@ -1399,7 +1573,10 @@ def main():
             )
             dfs_procesados = [df for _, df in resultados]
             if dfs_procesados or errores_dept_mun or errores_tipo_planta or errores_archivos or errores_nit_comprador:
-                gestor_salida.guardar_consolidado(dfs_procesados, errores_dept_mun, errores_tipo_planta, errores_archivos, errores_nit_comprador, norm_planta_df, directorio_archivos)
+                gestor_salida.guardar_consolidado(dfs_procesados, errores_dept_mun, errores_tipo_planta, 
+                                   errores_archivos, errores_nit_comprador, norm_planta_df, 
+                                   directorio_archivos, info_archivos_descartados)
+
                 gestor_logs.finalizar_procesamiento()
                 ruta_logs = os.path.join(directorio_archivos, config.ARCHIVO_LOGS)
                 gestor_logs.guardar_logs_a_archivo(ruta_logs)
@@ -1419,7 +1596,7 @@ def main():
 ❌ Errores USP no encontrado: {gestor_logs.estadisticas['errores_usp_no_encontrado']}
 🔗 Coincidencias agente_proveedor: {gestor_logs.estadisticas['coincidencias_agente_proveedor']}
 
-El archivo Excel incluye datos consolidados en '{config.HOJA_OBJETIVO}', errores en 'error departamento-municipio', 'error tipo de proveedor', 'Errores_archivos', 'error duplicados', 'error nit comprador' y 'nit proveedor no encontrado' si aplica.
+El archivo Excel incluye datos consolidados en '{config.HOJA_OBJETIVO}', errores en 'error departamento-municipio', 'error tipo de proveedor', 'Errores_archivos', 'error duplicados', 'nits indirectos' y 'nit proveedor no encontrado' si aplica.
 Los logs y estadísticas están en el archivo .log."""
                 interfaz.mostrar_mensaje("¡Proceso Completado!", mensaje_exito, "info")
             else:
