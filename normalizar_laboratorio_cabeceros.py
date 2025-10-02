@@ -49,8 +49,8 @@ def validar_columnas_condiciones(data: pd.DataFrame, archivo: str):
         'RESULTADOS ANÁLISIS DE CALIDAD PROTEÍNA (%)': (2.7, 4.2),
         'RESULTADOS ANÁLISIS DE CALIDAD GRASA (%)': (2.9, 4.4),
         'RESULTADOS ANÁLISIS DE CALIDAD SÓLIDOS TOTALES (%)': (9.9, 15.5),
-        'RESULTADOS ANÁLISIS UFC/ML X 1000': (0, 40000),
-        'RECUENTO DE RCS/ML X 1000': (0, 1000)
+        'RESULTADOS ANÁLISIS UFC/ML X 1000': (0, 40000000),
+        'RECUENTO DE RCS/ML X 1000': (0, 1000000)
     }
 
     for col, (minv, maxv) in rangos.items():
@@ -64,26 +64,6 @@ def validar_columnas_condiciones(data: pd.DataFrame, archivo: str):
                         errores.append((archivo, col, f'Fila {idx + 2}', f'Valor {v_float} fuera del rango permitido: 0 o entre {minv} y {maxv}'))
                 except (ValueError, TypeError):
                     errores.append((archivo, col, f'Fila {idx + 2}', f'Valor no numérico: {v}'))
-
-    # cert_cols = [
-    #     'CERTIFICACIÓN HATO LIBRE DE TUBERCULOSIS ($/LT)',
-    #     'CERTIFICACIÓN HATO LIBRE DE BRUCELOSIS ($/LT)',
-    #     'HATO CERTIFICADO EN BPG ($/LT)',
-        
-    # ]
-    
-    # for col in cert_cols:
-    #     if col in data.columns:
-    #         for idx, v in data[col].items():
-    #             if pd.isna(v): 
-    #                 continue
-    #             try:
-    #                 v_float = float(v)
-    #                 if v_float != 0 and v_float < 14.5:
-    #                     errores.append((archivo, col, f'Fila {idx + 2}', f'Valor {v_float} inválido. Debe ser 0 o mayor o igual a 14.5'))
-    #             except (ValueError, TypeError):
-    #                 errores.append((archivo, col, f'Fila {idx + 2}', f'Valor no numérico: {v}'))
-
     
     return errores
 
@@ -264,7 +244,7 @@ class ConfiguracionPreprocesamiento:
     MAX_WORKERS: int = 8
     HOJA_OBJETIVO: str = "REG. ANALISIS LAB"
     fecha_actual = datetime.now().strftime("%Y%m%d_%H%M%S_%f")[:-3]
-    ARCHIVO_ERRORES: str = f"PREPROCESAMIENTO_ERRORES_LIQUIDACION_{fecha_actual}.xlsx"
+    ARCHIVO_ERRORES: str = f"PREPROCESAMIENTO_ERRORES_LABORATORIO_{fecha_actual}.xlsx"
     ARCHIVO_LOGS: str = f"logs_preprocesamiento_{fecha_actual}.log"
 
 # Gestor de logs
@@ -410,13 +390,10 @@ class NormalizadorTexto:
         
         # Mapeo específico de encabezados
         mapeos = {
-            "BONIFICACIONES HIGIENICAS ($/LT)": "BONIFICACIONES HIGIÉNICAS ($/LT) ",
-            "BONIFICACIONES VOLUNTARIAS ($/LT)": "BONIFICACIONES VOLUNTARIAS ($/LT) ",
-            "PRECIO FINAL POR LITRO DE LECHE CRUDA ($/LT)": "PRECIO POR LITRO DE LECHE CRUDA RESOLUCION 017 DE 2012 ($/LT)",
-            "PRECIO RESOLUCIÓN 017 DE 2012 POR LITRO DE LECHE CRUDA ($/LT)": "PRECIO POR LITRO DE LECHE CRUDA RESOLUCION 017 DE 2012 ($/LT)",
-            "TIPO DE PROVEEDOR DE LECHE CRUDA": "TIPO DE PROVEEDOR",
-            "CUOTA FOMENTO GANADERO Y LECHERO": "CUOTA DE FOMENTO GANADERO Y LECHERO (CFGL) LEY 89 DE 1993",
-            "PERIODO DE LIQUIDACION": "PERIODO LIQUIDADO",
+            
+            "RESULTADOS ANÁLISIS DE CALIDAD UNIDADES FORMADORAS DE COLONIAS UFC/ml": "RESULTADOS ANÁLISIS UFC/ML X 1000",
+            "RECUENTO DE CÉLULAS SOMÁTICAS/ML": "RECUENTO DE RCS/ML X 1000",
+            
         }
         
         for key, value in mapeos.items():
@@ -653,13 +630,13 @@ class ProcesadorArchivos:
                 self.gestor_logs.incrementar_contador_error('filas_eliminadas_vacias', filas_vacias_eliminadas)
                 
                 # Registrar las filas eliminadas
-                for i in range(filas_vacias_eliminadas):
-                    filas_eliminadas.append({
-                        'archivo': file_name,
-                        'razon': 'fila_completamente_vacia',
-                        'fila_idx': f'múltiples filas vacías',
-                        'detalles': f'Total de {filas_vacias_eliminadas} filas vacías eliminadas'
-                    })
+                # for i in range(filas_vacias_eliminadas):
+                #     filas_eliminadas.append({
+                #         'archivo': file_name,
+                #         'razon': 'fila_completamente_vacia',
+                #         'fila_idx': f'múltiples filas vacías',
+                #         'detalles': f'Total de {filas_vacias_eliminadas} filas vacías eliminadas'
+                #     })
             
             # Verificar que quedaron datos
             if len(data) == 0:
@@ -672,15 +649,14 @@ class ProcesadorArchivos:
             if len(data.columns) != len(REFERENCE_HEADERS):
                 missing_cols = [h for h in REFERENCE_HEADERS if h not in headers]
                 extra_cols = [h for h in headers if h not in REFERENCE_HEADERS]
-                error_msg = []
-                if missing_cols:
-                    error_msg.append(f"Columnas faltantes: {', '.join(missing_cols)}")
-                if extra_cols:
-                    error_msg.append(f"Columnas sobrantes: {', '.join(extra_cols)}")
+                
+                # Agregar las columnas faltantes y sobrantes como listas separadas en columnas distintas
                 column_count_errors.append([
                     file_name,
-                    "; ".join(error_msg) if error_msg else f"Número de columnas incorrecto: {len(data.columns)} (esperado: {len(REFERENCE_HEADERS)})"
+                    extra_cols,     # Columna para columnas sobrantes
+                    missing_cols    # Columna para columnas faltantes
                 ])
+                
                 self.gestor_logs.incrementar_contador_error('errores_num_columnas')
 
             # Registrar errores de encabezados
@@ -747,27 +723,7 @@ class ProcesadorArchivos:
                                 else:
                                     converted_value = float(value)
                                     corrected_data.at[idx, column] = converted_value
-                            # Si es una columna de certificación y tiene "SI", poner 14.5
-                            # elif column in cert_si_columns:
-                            #     if isinstance(value, str) and value.strip().upper() == "SI":
-                            #         converted_value = 14.5
-                            #         corrected_data.at[idx, column] = converted_value
-                            #     elif isinstance(value, str):
-                            #         # Si contiene solo "$", "-" o combinaciones, convertir a 0
-                            #         cleaned_value = str(value).strip()
-                            #         if cleaned_value in ['$', '-', '$-', '-$', '$ -', 'NO', ' $ -   ']:
-                            #             converted_value = 0
-                            #             corrected_data.at[idx, column] = converted_value
-                            #         else:
-                            #             # Intentar convertir directamente
-                            #             converted_value = float(value)
-                            #             corrected_data.at[idx, column] = converted_value
-                            #     else:
-                            #         # Intentar convertir directamente
-                            #         converted_value = float(value)
-                            #         corrected_data.at[idx, column] = converted_value
-
-                            # Para las demás columnas numéricas
+                           
                             else:
                                 if isinstance(value, str):
                                     # Si contiene solo "$", "-" o combinaciones, convertir a 0
@@ -776,8 +732,9 @@ class ProcesadorArchivos:
                                         converted_value = 0
                                         corrected_data.at[idx, column] = converted_value
                                     else:
+                                        cleaned_value = re.sub(r'[^\d]', '', str(value))
                                         # Intentar convertir directamente
-                                        converted_value = float(value)
+                                        converted_value = float(cleaned_value)
                                         corrected_data.at[idx, column] = converted_value
                                 else:
                                     converted_value = float(value)
@@ -1089,7 +1046,7 @@ class GestorSalida:
                                 
                 # Hoja de errores en número de columnas
                 if column_count_errors:
-                    column_count_df = pd.DataFrame(column_count_errors, columns=["NOMBRE DEL ARCHIVO", "ERRORES EN COLUMNAS"])
+                    column_count_df = pd.DataFrame(column_count_errors, columns=["NOMBRE DEL ARCHIVO", "Columnas faltantes", "Columnas sobrantes"])
                     column_count_df.to_excel(writer, sheet_name="ERRORES COLUMNAS", index=False)
                     self.gestor_logs.registrar_evento(
                         "CONSOLIDACION_ERRORES_COL",
@@ -1132,15 +1089,15 @@ class GestorSalida:
                     )
                 
                 # Hoja de filas eliminadas
-                if filas_eliminadas_all:
-                    filas_df = pd.DataFrame(filas_eliminadas_all)
-                    filas_df.to_excel(writer, sheet_name="FILAS_ELIMINADAS", index=False)
-                    self.gestor_logs.registrar_evento(
-                        "CONSOLIDACION_FILAS_ELIM",
-                        "SISTEMA",
-                        f"Filas eliminadas registradas: {len(filas_eliminadas_all)}",
-                        "INFO"
-                    )
+                # if filas_eliminadas_all:
+                #     filas_df = pd.DataFrame(filas_eliminadas_all)
+                #     filas_df.to_excel(writer, sheet_name="FILAS_ELIMINADAS", index=False)
+                #     self.gestor_logs.registrar_evento(
+                #         "CONSOLIDACION_FILAS_ELIM",
+                #         "SISTEMA",
+                #         f"Filas eliminadas registradas: {len(filas_eliminadas_all)}",
+                #         "INFO"
+                #     )
                 
                 # Hoja de errores de columnas detallada
                 col_err_data = []
