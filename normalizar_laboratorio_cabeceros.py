@@ -37,7 +37,6 @@ COLUMNAS_OBLIGATORIAS = [
     "COMPROBANTE DE PAGO",
     "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA",
     "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA",
-    "RECUENTO DE RCS/ML X 1000"
 ]
 
 def validar_columnas_condiciones(data: pd.DataFrame, archivo: str):
@@ -679,13 +678,14 @@ class ProcesadorArchivos:
             # Verificar columnas numéricas
             numeric_columns = [
                 "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA",
-                "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA"
+                "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA",
                 "RESULTADOS ANÁLISIS DE CALIDAD PROTEÍNA (%)",
                 "RESULTADOS ANÁLISIS DE CALIDAD GRASA (%)",
                 "RESULTADOS ANÁLISIS DE CALIDAD SÓLIDOS TOTALES (%)",
                 "RESULTADOS ANÁLISIS UFC/ML X 1000",
                 "RECUENTO DE RCS/ML X 1000"
             ]
+            
             
             nit_columns = [
                 "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA",
@@ -711,19 +711,19 @@ class ProcesadorArchivos:
                         try:
                             # Si es una columna de NIT/CÉDULA, limpiar caracteres especiales
                             if column in nit_columns:
-                                if isinstance(value, str):
-                                    # Eliminar caracteres especiales como -, /, \, espacios, etc.
-                                    cleaned_value = re.sub(r'[^\d]', '', str(value))
-                                    if cleaned_value:
-                                        converted_value = float(cleaned_value)
-                                        # Actualizar el valor en el DataFrame con el valor limpio
-                                        corrected_data.at[idx, column] = converted_value
-                                    else:
-                                        error_occurred = True
-                                else:
-                                    converted_value = float(value)
+                                # CORRECCIÓN: Convertir SIEMPRE a string primero
+                                value_str = str(value).strip()
+                                
+                                # Eliminar caracteres especiales como -, /, \, espacios, etc.
+                                cleaned_value = re.sub(r'[^\d]', '', value_str)
+                                
+                                if cleaned_value:
+                                    converted_value = float(cleaned_value)
+                                    # Actualizar el valor en el DataFrame con el valor limpio
                                     corrected_data.at[idx, column] = converted_value
-                           
+                                else:
+                                    error_occurred = True
+                        
                             else:
                                 if isinstance(value, str):
                                     # Si contiene solo "$", "-" o combinaciones, convertir a 0

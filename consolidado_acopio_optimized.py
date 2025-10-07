@@ -480,7 +480,7 @@ class ProcesadorIdentificadores:
                 resultado['Extracted_usp_codigo'] = match.group(3)
                 resultado['Extracted_fecha_inicio'] = match.group(5)
                 resultado['Extracted_fecha_final'] = match.group(6)
-                resultado['Extracted_periodo_liquidacion_archivo'] = f"{match.group(5)} a {match.group(6)}"
+                resultado['Extracted_periodo_liquidacion_archivo'] = f"{match.group(5)}-{match.group(6)}"
             else:
                 # Extracción manual por partes
                 partes = nombre_archivo.split('-')
