@@ -116,7 +116,7 @@ def normalizar_periodo_liquidado(data: pd.DataFrame, archivo: str, gestor_logs) 
                 # Validar que sea una fecha válida
                 try:
                     datetime(int(año), int(mes), int(dia))
-                    return f"{dia.zfill(2)}-{mes.zfill(2)}-{año}"
+                    return f"{dia.zfill(2)}/{mes.zfill(2)}/{año}"
                 except ValueError:
                     continue
         
@@ -512,7 +512,7 @@ class ProcesadorArchivos:
             if corrected is not None:
                 # Guardar como objeto datetime (no como string)
                 # Excel aplicará el formato DD-MM-YYYY automáticamente
-                data.at[idx, date_column] = corrected
+                data.at[idx, date_column] = corrected.strftime('%d/%m/%Y')
             else:
                 errores_fechas.append((archivo, f"{date_column} (fila {idx + 2})", str(value), "Formato inválido, no corregible"))
                 self.gestor_logs.registrar_evento(
@@ -765,8 +765,9 @@ class ProcesadorArchivos:
             date_errors.extend(date_errors_temp)
 
             # Normalizar PERIODO LIQUIDADO
-            # corrected_data, periodo_errors = normalizar_periodo_liquidado(corrected_data, file_name, self.gestor_logs)
-            # validation_errors.extend([(err[0], err[1], err[2], err[3]) for err in periodo_errors])
+            for col in ["FECHA DE LIQUIDACIÓN", "FECHA DE TOMA DE LAS MUESTRAS"]:
+                if col in corrected_data.columns:
+                    corrected_data[col] = pd.to_datetime(corrected_data[col], errors='coerce').dt.strftime('%d/%m/%Y')
             
             # Validación de condiciones
             validation_errors_temp = validar_columnas_condiciones(corrected_data, file_name)

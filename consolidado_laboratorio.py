@@ -7,6 +7,9 @@ import datetime
 import tkinter as tk
 from tkinter import filedialog, messagebox
 import unicodedata
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from openpyxl import load_workbook
+import uuid
 
 # ------------------ CONSTANTES ------------------
 COLS_laboratorio = [
@@ -26,7 +29,6 @@ COLS_laboratorio = [
     "RECUENTO DE RCS/ML X 1000"
 ]
 
-# Columna excluida de obligatoriedad para evitar descartes si está vacía
 COLUMNAS_OBLIGATORIAS = [
     "COMPROBANTE DE PAGO",
     "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA",
@@ -45,14 +47,20 @@ COLUMNAS_RESULTADOS = [
     "RECUENTO DE RCS/ML X 1000",
 ]
 
+# Dtype specifications to optimize memory usage
+DTYPES = {col: str for col in COLS_laboratorio}
+DTYPES.update({
+    "RESULTADOS ANÁLISIS DE CALIDAD PROTEÍNA (%)": float,
+    "RESULTADOS ANÁLISIS DE CALIDAD GRASA (%)": float,
+    "RESULTADOS ANÁLISIS DE CALIDAD SÓLIDOS TOTALES (%)": float,
+    "RESULTADOS ANÁLISIS UFC/ML X 1000": float,
+    "RECUENTO DE RCS/ML X 1000": float
+})
 
 # ------------------ UTILIDADES ------------------
 def procesar_columnas_resultados(df, errores, archivo_nombre):
-    # Detecta filas que cumplen el criterio
     mask_valido = df[COLUMNAS_RESULTADOS].gt(0).any(axis=1)
-    # Filas inválidas (todas vacías o <=0)
     df_invalido = df[~mask_valido]
-    # Registrar los descartados
     if not df_invalido.empty:
         for idx, row in df_invalido.iterrows():
             errores.append({
@@ -60,17 +68,11 @@ def procesar_columnas_resultados(df, errores, archivo_nombre):
                 "Tipo Error": "Fila descartada: sin resultados válidos",
                 "Detalle": row.to_dict()
             })
-    # Sólo conservar filas con al menos una columna resultado >0
     df = df[mask_valido].copy()
-    # Donde hay al menos un resultado >0, rellenar NaN de las otras con 0
-    df[COLUMNAS_RESULTADOS] = df[COLUMNAS_RESULTADOS].apply(
-        lambda row: [v if (pd.notna(v) and v > 0) else (0 if row.gt(0).any() else v) for v in row], axis=1, result_type='expand'
-    )
+    df[COLUMNAS_RESULTADOS] = df[COLUMNAS_RESULTADOS].fillna(0)
     return df
 
-
 def normalize_text(text: str) -> str:
-    """Devuelve el texto en mayúsculas y sin acentos."""
     text = unicodedata.normalize("NFD", str(text))
     text = "".join(ch for ch in text if unicodedata.category(ch) != "Mn")
     return text.upper()
@@ -89,13 +91,9 @@ def extraer_variables_nombre(nombre):
             "PLANTA_BUSQ": f"{m['NIT']}-{m['DIVIPOLA']}-{m['USP']}"
         }
     return {k: None for k in [
-        "Extracted_NIT",
-        "Extracted_divipola",
-        "Extracted_usp_codigo",
-        "Extracted_fecha_inicio",
-        "Extracted_fecha_final",
-        "periodo-archivo_BUSQ",
-        "PLANTA_BUSQ"
+        "Extracted_NIT", "Extracted_divipola", "Extracted_usp_codigo",
+        "Extracted_fecha_inicio", "Extracted_fecha_final",
+        "periodo-archivo_BUSQ", "PLANTA_BUSQ"
     ]}
 
 def es_laboratorio(filename):
@@ -104,7 +102,6 @@ def es_laboratorio(filename):
         return False
     return True
 
-# ------------------ FILTRADO CORRECCIÓN ------------------
 def tiene_corregido(nombre):
     norm = normalize_text(nombre)
     return any(pal in norm for pal in ["CORREGIDO", "CORRECCION", "CORRECION"])
@@ -122,15 +119,15 @@ def clave_base(nombre):
 
 def leer_contenido_excel(filepath):
     try:
-        xls = pd.ExcelFile(filepath)
+        wb = load_workbook(filepath, read_only=True, data_only=True)
         hoja_valida = None
-        for hoja in xls.sheet_names:
+        for hoja in wb.sheetnames:
             if "REG" in hoja.upper():
                 hoja_valida = hoja
                 break
         if hoja_valida is None:
-            hoja_valida = xls.sheet_names[0]
-        df = pd.read_excel(xls, sheet_name=hoja_valida)
+            hoja_valida = wb.sheetnames[0]
+        df = pd.read_excel(filepath, sheet_name=hoja_valida, dtype=DTYPES, engine='openpyxl')
         df = df.dropna(how='all')
         columnas_clave = [col for col in COLS_laboratorio if col in df.columns]
         if columnas_clave:
@@ -184,47 +181,25 @@ def filtrar_priorizando_correccion(files):
                 archivos_no_tomados.append((os.path.basename(nt), "Archivo duplicado"))
     return resultado, archivos_no_tomados
 
-# ------------------ FECHAS ------------------
 def convertir_columnas_fecha(df, columnas):
+    date_format = '%Y-%m-%d'  # Adjust based on input format
     for col in columnas:
         if col in df.columns:
-            df[col] = pd.to_datetime(df[col], errors='coerce')
-            if pd.api.types.is_datetime64_any_dtype(df[col]):
-                df[col] = df[col].dt.strftime('%d-%m-%Y')
+            df[col] = pd.to_datetime(df[col], format=date_format, errors='coerce').dt.strftime('%d/%m/%Y')
     return df
 
-# ------------------ CONSOLIDACIÓN PRINCIPAL ------------------
-def consolidar_laboratorio_carpeta(folder, save_path_final):
-    inicio = time.time()
-    todos = glob.glob(os.path.join(folder, "*.xlsx"))
-    candidatos = []
-    archivos_no_tomados = []
-
-    for f in todos:
-        if es_laboratorio(f):
-            candidatos.append(f)
-        else:
-            archivos_no_tomados.append((os.path.basename(f), "Nombre no corresponde a laboratorio"))
-
-    files_filtrados, duplicados_descartados = filtrar_priorizando_correccion(candidatos)
-    archivos_no_tomados.extend(duplicados_descartados)
-
-    registros, errores = [], []
-
-    for filename in files_filtrados:
-        try:
-            xls = pd.ExcelFile(filename)
-            hoja = [h for h in xls.sheet_names if "REG" in h.upper()][0]
-            df = pd.read_excel(filename, sheet_name=hoja)
-            df = procesar_columnas_resultados(df, errores, os.path.basename(filename))
-        except Exception as e:
+def procesar_archivo(filename, errores):
+    try:
+        df = leer_contenido_excel(filename)
+        if df.empty:
             errores.append({
                 "Archivo": os.path.basename(filename),
-                "Tipo Error": "Error al leer archivo",
-                "Detalle": str(e)
+                "Tipo Error": "Sin datos válidos",
+                "Detalle": "Archivo vacío o no se pudo leer"
             })
-            archivos_no_tomados.append((os.path.basename(filename), "Error al leer archivo"))
-            continue
+            return None, os.path.basename(filename), "Sin datos válidos"
+
+        df = procesar_columnas_resultados(df, errores, os.path.basename(filename))
 
         faltan = [col for col in COLUMNAS_OBLIGATORIAS if col not in df.columns]
         if faltan:
@@ -233,20 +208,16 @@ def consolidar_laboratorio_carpeta(folder, save_path_final):
                 "Tipo Error": "Faltan columnas",
                 "Detalle": str(faltan)
             })
-            archivos_no_tomados.append((os.path.basename(filename), "Faltan columnas requeridas"))
-            continue
+            return None, os.path.basename(filename), "Faltan columnas requeridas"
 
-        df = df.dropna(axis=0, how='all')
         df = df.dropna(subset=COLUMNAS_OBLIGATORIAS, how='any')
-
         if df.empty:
             errores.append({
                 "Archivo": os.path.basename(filename),
                 "Tipo Error": "Sin datos válidos",
                 "Detalle": "Todas las filas fueron eliminadas por nulos"
             })
-            archivos_no_tomados.append((os.path.basename(filename), "Sin datos válidos"))
-            continue
+            return None, os.path.basename(filename), "Sin datos válidos"
 
         vextra = extraer_variables_nombre(os.path.basename(filename))
         for k, v in vextra.items():
@@ -256,7 +227,44 @@ def consolidar_laboratorio_carpeta(folder, save_path_final):
         if "COMPROBANTE DE PAGO" in df.columns:
             df["COMPROBANTE DE PAGO_BUSQ"] = df["COMPROBANTE DE PAGO"]
 
-        registros.append(df)
+        columnas_busq = [
+            "COMPROBANTE DE PAGO",
+            "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA",
+            "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA",
+            "FECHA DE LIQUIDACIÓN"
+        ]
+        df["BUSQ_laboratorio"] = df[columnas_busq].astype(str).agg('|'.join, axis=1)
+
+        return df, None, None
+    except Exception as e:
+        errores.append({
+            "Archivo": os.path.basename(filename),
+            "Tipo Error": "Error al leer archivo",
+            "Detalle": str(e)
+        })
+        return None, os.path.basename(filename), "Error al leer archivo"
+
+def consolidar_laboratorio_carpeta(folder, save_path_final):
+    inicio = time.time()
+    todos = glob.glob(os.path.join(folder, "*.xlsx"))
+    candidatos = [f for f in todos if es_laboratorio(f)]
+    archivos_no_tomados = [(os.path.basename(f), "Nombre no corresponde a laboratorio") for f in todos if f not in candidatos]
+
+    files_filtrados, duplicados_descartados = filtrar_priorizando_correccion(candidatos)
+    archivos_no_tomados.extend(duplicados_descartados)
+
+    registros = []
+    errores = []
+
+    # Parallel processing
+    with ThreadPoolExecutor() as executor:
+        future_to_file = {executor.submit(procesar_archivo, filename, errores): filename for filename in files_filtrados}
+        for future in as_completed(future_to_file):
+            df, archivo_err, motivo_err = future.result()
+            if df is not None:
+                registros.append(df)
+            if archivo_err and motivo_err:
+                archivos_no_tomados.append((archivo_err, motivo_err))
 
     if registros:
         df_final = pd.concat(registros, ignore_index=True)
@@ -294,7 +302,6 @@ def consolidar_laboratorio_carpeta(folder, save_path_final):
         f"Tiempo: {fin - inicio:.2f} s"
     )
 
-# ------------------ INTERFAZ ------------------
 def seleccionar_rutas_y_consolidar():
     root = tk.Tk()
     root.withdraw()
