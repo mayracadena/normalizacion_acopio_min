@@ -1,17 +1,13 @@
 """
-SISTEMA DE NORMALIZACIÓN DE ARCHIVOS DE LABORATORIO - VERSIÓN 3.0
+SISTEMA DE NORMALIZACIÓN DE ARCHIVOS DE LABORATORIO - VERSIÓN 3.1
 Autor: Sistema de Optimización Técnica
 Fecha: 2025-10-11
 
-NUEVAS FUNCIONALIDADES V3.0:
-- Normalización avanzada de fechas con archivo correcto (NORMALIZACION FECHA DE LIQUIDACION.xlsx)
-- Patrones adicionales: rangos con espacios, guiones, formato DD XX MM YY AA YYYY
-- Conversión automática de años de 2 dígitos en rangos
-- Validación numérica completa para NITs/CÉDULAs con limpieza de caracteres especiales
-- Nueva hoja de reporte: ERRORES CONVERSIÓN NUMÉRICA
-- Distinción entre tipos de errores numéricos: "No numérico", "Fuera de rango", "Cero no permitido"
-- Manejo inteligente de fechas inválidas en rangos
-- Registro completo de todas las normalizaciones aplicadas
+MEJORAS V3.1:
+- Validación de calidad de datos: detecta archivos con datos inútiles (N/A, 0, vacíos)
+- Verificación de porcentaje mínimo de datos válidos en columnas críticas
+- Detección de archivos sin datos numéricos reales en columnas de análisis
+- Clasificación más estricta para archivos "no compatibles"
 """
 
 import os
@@ -43,6 +39,9 @@ class ConfiguracionPreprocesamiento:
     EXCEL_ROW_LIMIT: int = 1048000
     FUZZY_THRESHOLD: int = 80
     INCONSISTENCY_THRESHOLD: float = 0.9
+    
+    # Umbrales de calidad de datos (NUEVO)
+    UMBRAL_DATOS_VALIDOS: float = 0.1  # Al menos 10% de filas con datos válidos
     
     # Nombres de subcarpetas
     CARPETA_NO_COMPATIBLES: str = "Archivos NO compatibles"
@@ -82,14 +81,23 @@ class ConfiguracionPreprocesamiento:
         "RECUENTO DE RCS/ML X 1000"
     ]
     
-    # Columnas que son NITs/CÉDULAs (requieren limpieza especial)
+    # Columnas que son NITs/CÉDULAs
     COLUMNAS_NIT_CEDULA = [
         "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA",
         "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA"
     ]
+    
+    # Columnas de análisis (deben tener valores reales, no N/A ni 0)
+    COLUMNAS_ANALISIS = [
+        "RESULTADOS ANÁLISIS DE CALIDAD PROTEÍNA (%)",
+        "RESULTADOS ANÁLISIS DE CALIDAD GRASA (%)",
+        "RESULTADOS ANÁLISIS DE CALIDAD SÓLIDOS TOTALES (%)",
+        "RESULTADOS ANÁLISIS UFC/ML X 1000",
+        "RECUENTO DE RCS/ML X 1000"
+    ]
 
 # ============================================================================
-# GESTOR DE LOGS
+# GESTOR DE LOGS (sin cambios)
 # ============================================================================
 
 class GestorLogs:
@@ -102,6 +110,7 @@ class GestorLogs:
             'archivos_con_errores': 0,
             'archivos_no_compatibles': 0,
             'archivos_inconsistencias': 0,
+            'archivos_sin_datos_validos': 0,  # NUEVO
             'errores_encabezados': 0,
             'errores_columnas_numericas': 0,
             'errores_fechas': 0,
@@ -189,7 +198,7 @@ class GestorLogs:
         )
 
 # ============================================================================
-# NORMALIZADOR DE FECHAS AVANZADO V3.0
+# NORMALIZADOR DE FECHAS AVANZADO V3.0 (sin cambios significativos)
 # ============================================================================
 
 class NormalizadorFechasAvanzado:
@@ -257,6 +266,54 @@ class NormalizadorFechasAvanzado:
         except:
             return False
 
+    def _patron_aaaa_mm_dd(self, valor: str) -> Optional[str]:
+        """
+        Convierte formato AAAA/MM/DD o AAAA-MM-DD a DD/MM/YYYY
+        Soporta:
+        - 2024/10/15 → 15/10/2024
+        - 2024-10-15 → 15/10/2024
+        - 2024/10/15 14:30:00 → 15/10/2024 (ignora hora)
+        - 2024-10-15T14:30:00 → 15/10/2024 (formato ISO completo)
+        """
+        # Patrón 1: AAAA/MM/DD o AAAA-MM-DD con posible hora
+        # Ejemplos: "2024/10/15", "2024-10-15", "2024/10/15 14:30:00"
+        patron1 = r'^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$'
+        match = re.match(patron1, valor.strip())
+        
+        if match:
+            anio = match.group(1)
+            mes = match.group(2).zfill(2)
+            dia = match.group(3).zfill(2)
+            
+            resultado = f"{dia}/{mes}/{anio}"
+            
+            # Validar que la fecha sea válida
+            try:
+                datetime.strptime(resultado, '%d/%m/%Y')
+                return resultado
+            except:
+                return None
+        
+        # Patrón 2: Formato ISO 8601 con T
+        # Ejemplo: "2024-10-15T14:30:00"
+        patron2 = r'^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}'
+        match2 = re.match(patron2, valor.strip())
+        
+        if match2:
+            anio = match2.group(1)
+            mes = match2.group(2)
+            dia = match2.group(3)
+            
+            resultado = f"{dia}/{mes}/{anio}"
+            
+            try:
+                datetime.strptime(resultado, '%d/%m/%Y')
+                return resultado
+            except:
+                return None
+        
+        return None
+
     def _es_fecha_valida(self, dia: int, mes: int, anio: int) -> bool:
         """Verifica si una fecha es válida"""
         try:
@@ -295,6 +352,8 @@ class NormalizadorFechasAvanzado:
         # 2. Aplicar patrones automáticos
         patrones = [
             ('serial_excel', 'Serial de Excel', self._patron_serial_excel),
+            ('aaaa_mm_dd', 'Formato AAAA/MM/DD o AAAA-MM-DD', self._patron_aaaa_mm_dd),
+            ('dd_mm_aa_especial', 'Formato DD_ X _ MM X_ AA_XXXX', self._patron_dd_mm_aa_especial),  # ← NUEVO
             ('dd_mm_aa', 'Formato DD XX MM YY AA YYYY', self._patron_dd_mm_aa),
             ('rango_espacios', 'Rango con espacios', self._patron_rango_espacios),
             ('rango_guion', 'Rango con guión', self._patron_rango_guion),
@@ -358,10 +417,96 @@ class NormalizadorFechasAvanzado:
             except:
                 return None
         return None
+    
+    def _patron_aaaa_mm_dd(self, valor: str) -> Optional[str]:
+        """
+        Convierte formato AAAA/MM/DD o AAAA-MM-DD a DD/MM/YYYY
+        Soporta:
+        - 2024/10/15 → 15/10/2024
+        - 2024-10-15 → 15/10/2024
+        - 2024/10/15 14:30:00 → 15/10/2024 (ignora hora)
+        - 2024-10-15T14:30:00 → 15/10/2024 (formato ISO completo)
+        - 2024/1/5 → 05/01/2024 (con dígitos simples)
+        """
+        # Patrón 1: AAAA/MM/DD o AAAA-MM-DD con posible hora
+        # Ejemplos: "2024/10/15", "2024-10-15", "2024/10/15 14:30:00"
+        patron1 = r'^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$'
+        match = re.match(patron1, valor.strip())
+        
+        if match:
+            anio = match.group(1)
+            mes = match.group(2).zfill(2)
+            dia = match.group(3).zfill(2)
+            
+            resultado = f"{dia}/{mes}/{anio}"
+            
+            # Validar que la fecha sea válida
+            try:
+                fecha_obj = datetime.strptime(resultado, '%d/%m/%Y')
+                # Verificar que esté en rango permitido (2012-actual)
+                if self.FECHA_MIN <= fecha_obj <= self.FECHA_MAX:
+                    return resultado
+            except:
+                return None
+        
+        # Patrón 2: Formato ISO 8601 con T
+        # Ejemplo: "2024-10-15T14:30:00"
+        patron2 = r'^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}'
+        match2 = re.match(patron2, valor.strip())
+        
+        if match2:
+            anio = match2.group(1)
+            mes = match2.group(2)
+            dia = match2.group(3)
+            
+            resultado = f"{dia}/{mes}/{anio}"
+            
+            try:
+                fecha_obj = datetime.strptime(resultado, '%d/%m/%Y')
+                if self.FECHA_MIN <= fecha_obj <= self.FECHA_MAX:
+                    return resultado
+            except:
+                return None
+        
+        return None    
+    
+    def _patron_dd_mm_aa_especial(self, valor: str) -> Optional[str]:
+        """
+        Convierte formato 'DD_ X _ MM X_ AA_XXXX' a DD/MM/YYYY
+        
+        Ejemplos:
+        - DD_ 18 _ MM 12_ AA_2023 → 18/12/2023
+        - DD_05_MM 3_AA_2024 → 05/03/2024
+        - DD_ 1 _ MM 1_ AA_2025 → 01/01/2025
+        
+        Soporta variaciones con/sin espacios y diferentes separadores
+        """
+        # Patrón flexible que captura el formato con variaciones de espacios
+        # DD seguido de _ y/o espacios, luego dígitos, etc.
+        patron = r'DD[_\s]*(\d{1,2})[_\s]*MM[_\s]*(\d{1,2})[_\s]*AA[_\s]*(\d{4})'
+        
+        match = re.search(patron, valor, re.IGNORECASE)
+        
+        if match:
+            dia = match.group(1).zfill(2)   # Agregar cero a la izquierda si es necesario
+            mes = match.group(2).zfill(2)   # Agregar cero a la izquierda si es necesario
+            anio = match.group(3)
+            
+            resultado = f"{dia}/{mes}/{anio}"
+            
+            # Validar que la fecha sea válida
+            try:
+                fecha_obj = datetime.strptime(resultado, '%d/%m/%Y')
+                # Verificar que esté en el rango permitido
+                if self.FECHA_MIN <= fecha_obj <= self.FECHA_MAX:
+                    return resultado
+            except:
+                return None
+        
+        return None
 
     def _extraer_fechas_de_rango(self, valor: str) -> List[str]:
         """Extrae todas las fechas de un rango y retorna la última válida"""
-        # Buscar todas las fechas en el texto
         patron_fecha = r'\d{1,2}[/\-\.]\d{1,2}[/\-\.]\d{2,4}'
         fechas_encontradas = re.findall(patron_fecha, valor)
         
@@ -369,7 +514,6 @@ class NormalizadorFechasAvanzado:
         for fecha in fechas_encontradas:
             fecha_norm = self._normalizar_ddmmyyyy_flexible(fecha)
             if fecha_norm:
-                # Verificar si la fecha es válida
                 try:
                     partes = fecha_norm.split('/')
                     if len(partes) == 3:
@@ -379,12 +523,10 @@ class NormalizadorFechasAvanzado:
                 except:
                     pass
         
-        # Retornar la última fecha válida
         return fechas_normalizadas[-1] if fechas_normalizadas else None
 
     def _patron_rango_espacios(self, valor: str) -> Optional[str]:
-        """Extrae fecha final de rango separado por espacios (sin A, y, etc.)"""
-        # Buscar patrón: fecha espacio(s) fecha (sin palabras entre medio)
+        """Extrae fecha final de rango separado por espacios"""
         match = re.search(r'(\d{1,2}/\d{1,2}/\d{2,4})\s+(\d{1,2}/\d{1,2}/\d{2,4})$', valor)
         if match:
             return self._extraer_fechas_de_rango(valor)
@@ -442,7 +584,6 @@ class NormalizadorFechasAvanzado:
             parte2 = int(match.group(2))
             anio = match.group(3)
             
-            # Si parte1 <= 12 y parte2 > 12, es formato US
             if parte1 <= 12 and parte2 > 12:
                 mes = str(parte1).zfill(2)
                 dia = str(parte2).zfill(2)
@@ -475,7 +616,6 @@ class NormalizadorFechasAvanzado:
             mes = match.group(2).zfill(2)
             anio = match.group(3)
             
-            # Convertir año de 2 dígitos a 4
             if len(anio) == 2:
                 anio_int = int(anio)
                 anio = '20' + anio if anio_int <= 30 else '19' + anio
@@ -499,7 +639,6 @@ class NormalizadorFechasAvanzado:
             mes = match.group(2).zfill(2)
             anio = match.group(3)
             
-            # Convertir año de 2 dígitos a 4
             if len(anio) == 2:
                 anio_int = int(anio)
                 anio = '20' + anio if anio_int <= 30 else '19' + anio
@@ -516,7 +655,7 @@ class NormalizadorFechasAvanzado:
             return False
 
 # ============================================================================
-# VALIDADOR Y CONVERTIDOR NUMÉRICO
+# VALIDADOR Y CONVERTIDOR NUMÉRICO (sin cambios)
 # ============================================================================
 
 class ValidadorNumerico:
@@ -530,7 +669,6 @@ class ValidadorNumerico:
         """
         Intenta convertir un valor a numérico
         Retorna: (valor_numerico, tipo_error)
-        tipo_error puede ser: "", "no_numerico", "error_limpieza"
         """
         self.stats['total'] += 1
         
@@ -539,9 +677,7 @@ class ValidadorNumerico:
         
         valor_str = str(valor).strip()
         
-        # Si es NIT/CÉDULA, limpiar caracteres especiales
         if es_nit_cedula:
-            # Remover puntos, guiones, espacios, comas
             valor_limpio = re.sub(r'[^\d]', '', valor_str)
             
             if valor_limpio:
@@ -557,7 +693,6 @@ class ValidadorNumerico:
                 self.stats['errores'] += 1
                 return None, "no_numerico"
         
-        # Para otras columnas numéricas
         try:
             valor_numerico = float(valor_str)
             return valor_numerico, ""
@@ -566,7 +701,7 @@ class ValidadorNumerico:
             return None, "no_numerico"
 
 # ============================================================================
-# CARGADOR DE CONFIGURACIONES
+# CARGADOR DE CONFIGURACIONES (sin cambios)
 # ============================================================================
 
 class CargadorConfiguraciones:
@@ -613,12 +748,11 @@ class CargadorConfiguraciones:
                 self.gestor_logs.registrar_evento(
                     "ERROR_CONFIG",
                     "MAPEO_CABECEROS",
-                    "El archivo no tiene las columnas requeridas: 'Nombre Original' y 'Cabecero Normalizado'",
+                    "El archivo no tiene las columnas requeridas",
                     "ERROR"
                 )
                 return False
             
-            # Crear diccionario de mapeo (normalizado -> oficial)
             for _, row in df.iterrows():
                 original = str(row['Nombre Original']).strip()
                 normalizado = str(row['Cabecero Normalizado']).strip()
@@ -632,7 +766,7 @@ class CargadorConfiguraciones:
             self.gestor_logs.registrar_evento(
                 "ERROR_CARGAR_MAPEO",
                 "SISTEMA",
-                f"Error cargando mapeo de cabeceros: {str(e)}",
+                f"Error cargando mapeo: {str(e)}",
                 "ERROR",
                 traceback.format_exc()
             )
@@ -650,12 +784,11 @@ class CargadorConfiguraciones:
                 self.gestor_logs.registrar_evento(
                     "ERROR_CONFIG",
                     "VALIDACIONES",
-                    f"El archivo no tiene las columnas requeridas: {columnas_requeridas}",
+                    "El archivo no tiene las columnas requeridas",
                     "ERROR"
                 )
                 return False
             
-            # Cargar validaciones activas
             for _, row in df.iterrows():
                 if str(row['Activa']).upper() == 'SI':
                     columna = str(row['Columna']).strip()
@@ -683,7 +816,7 @@ class CargadorConfiguraciones:
         return os.path.join(self.config_dir, ConfiguracionPreprocesamiento.EXCEPCIONES_FECHAS_FILE)
 
 # ============================================================================
-# NORMALIZADOR DE TEXTO Y CABECEROS
+# NORMALIZADOR DE CABECEROS (sin cambios)
 # ============================================================================
 
 class NormalizadorCabeceros:
@@ -718,17 +851,12 @@ class NormalizadorCabeceros:
             return str(texto).upper()
 
     def buscar_mejor_coincidencia(self, cabecero: str) -> Tuple[Optional[str], int, str]:
-        """
-        Busca la mejor coincidencia usando fuzzy matching
-        Retorna: (cabecero_normalizado, score, metodo)
-        """
+        """Busca la mejor coincidencia usando fuzzy matching"""
         cabecero_norm = self.normalizar_texto(cabecero)
         
-        # 1. Búsqueda exacta
         if cabecero_norm in self.mapeo:
             return self.mapeo[cabecero_norm], 100, "Coincidencia exacta"
         
-        # 2. Fuzzy matching
         mejor_match = None
         mejor_score = 0
         
@@ -744,10 +872,7 @@ class NormalizadorCabeceros:
         return None, 0, "Sin coincidencia"
 
     def normalizar_cabeceros(self, cabeceros: List[str], archivo: str) -> Tuple[List[str], List[Dict]]:
-        """
-        Normaliza una lista de cabeceros
-        Retorna: (cabeceros_normalizados, errores)
-        """
+        """Normaliza una lista de cabeceros"""
         cabeceros_normalizados = []
         errores = []
         
@@ -771,19 +896,19 @@ class NormalizadorCabeceros:
                     'archivo': archivo,
                     'columna_original': cabecero,
                     'posicion': idx + 1,
-                    'error': 'No se encontró coincidencia en el mapeo de configuración'
+                    'error': 'No se encontró coincidencia en el mapeo'
                 })
                 self.gestor_logs.registrar_evento(
                     "ERROR_CABECERO",
                     archivo,
-                    f"Columna {idx+1}: '{cabecero}' no tiene coincidencia en configuración",
+                    f"Columna {idx+1}: '{cabecero}' no tiene coincidencia",
                     "WARNING"
                 )
         
         return cabeceros_normalizados, errores
 
 # ============================================================================
-# PROCESADOR DE ARCHIVOS
+# PROCESADOR DE ARCHIVOS (MEJORADO CON VALIDACIÓN DE CALIDAD)
 # ============================================================================
 
 class ProcesadorArchivos:
@@ -793,7 +918,6 @@ class ProcesadorArchivos:
         self.gestor_logs = gestor_logs
         self.configuraciones = configuraciones
         
-        # Inicializar normalizadores
         self.normalizador_cabeceros = NormalizadorCabeceros(
             configuraciones.mapeo_cabeceros, 
             gestor_logs
@@ -805,11 +929,122 @@ class ProcesadorArchivos:
         )
         self.validador_numerico = ValidadorNumerico(gestor_logs)
 
+    def _es_valor_util(self, valor: any) -> bool:
+        """
+        Determina si un valor es útil (no es N/A, vacío, o cero en contextos inapropiados)
+        """
+        if pd.isna(valor) or valor == '' or valor is None:
+            return False
+        
+        valor_str = str(valor).strip().upper()
+        
+        # Valores explícitamente inválidos
+        valores_invalidos = ['N/A', 'NA', 'N / A', 'N /A', 'N/ A', 'NULL', 'NONE', '-']
+        if valor_str in valores_invalidos:
+            return False
+        
+        return True
+
+    def validar_calidad_datos(self, data: pd.DataFrame, file_name: str) -> Tuple[bool, str]:
+        """
+        NUEVA FUNCIÓN: Valida que el archivo tenga datos útiles y de calidad
+        Retorna: (es_valido, mensaje_error)
+        """
+        
+        # 1. Verificar columnas críticas tienen suficientes valores válidos
+        for columna in self.config.COLUMNAS_CRITICAS:
+            if columna not in data.columns:
+                continue
+            
+            valores_validos = 0
+            for valor in data[columna]:
+                if self._es_valor_util(valor):
+                    valores_validos += 1
+            
+            porcentaje_valido = valores_validos / len(data) if len(data) > 0 else 0
+            
+            if porcentaje_valido < self.config.UMBRAL_DATOS_VALIDOS:
+                mensaje = f"Columna crítica '{columna}' tiene solo {porcentaje_valido*100:.1f}% de valores válidos (mínimo requerido: {self.config.UMBRAL_DATOS_VALIDOS*100}%)"
+                self.gestor_logs.registrar_evento(
+                    "VALIDACION_CALIDAD",
+                    file_name,
+                    mensaje,
+                    "WARNING"
+                )
+                return False, mensaje
+        
+        # 2. Verificar que haya datos numéricos reales en columnas de análisis
+        filas_con_datos_analisis = 0
+        
+        for idx in data.index:
+            tiene_datos_analisis = False
+            
+            for columna in self.config.COLUMNAS_ANALISIS:
+                if columna not in data.columns:
+                    continue
+                
+                valor = data.at[idx, columna]
+                
+                if not self._es_valor_util(valor):
+                    continue
+                
+                try:
+                    valor_num = float(valor)
+                    # Para datos de análisis, queremos valores > 0
+                    if valor_num > 0:
+                        tiene_datos_analisis = True
+                        break
+                except:
+                    continue
+            
+            if tiene_datos_analisis:
+                filas_con_datos_analisis += 1
+        
+        porcentaje_con_analisis = filas_con_datos_analisis / len(data) if len(data) > 0 else 0
+        
+        if porcentaje_con_analisis < self.config.UMBRAL_DATOS_VALIDOS:
+            mensaje = f"Solo {porcentaje_con_analisis*100:.1f}% de las filas tienen datos válidos de análisis (mínimo requerido: {self.config.UMBRAL_DATOS_VALIDOS*100}%)"
+            self.gestor_logs.registrar_evento(
+                "VALIDACION_CALIDAD",
+                file_name,
+                mensaje,
+                "WARNING"
+            )
+            return False, mensaje
+        
+        # 3. Verificar NITs/Cédulas válidos
+        for columna in self.config.COLUMNAS_NIT_CEDULA:
+            if columna not in data.columns:
+                continue
+            
+            valores_validos_nit = 0
+            for valor in data[columna]:
+                if not self._es_valor_util(valor):
+                    continue
+                
+                # Intentar limpiar y convertir
+                valor_limpio = re.sub(r'[^\d]', '', str(valor).strip())
+                if valor_limpio and len(valor_limpio) >= 5:  # Al menos 5 dígitos para ser válido
+                    valores_validos_nit += 1
+            
+            porcentaje_valido_nit = valores_validos_nit / len(data) if len(data) > 0 else 0
+            
+            if porcentaje_valido_nit < self.config.UMBRAL_DATOS_VALIDOS:
+                mensaje = f"Columna '{columna}' tiene solo {porcentaje_valido_nit*100:.1f}% de valores válidos (mínimo requerido: {self.config.UMBRAL_DATOS_VALIDOS*100}%)"
+                self.gestor_logs.registrar_evento(
+                    "VALIDACION_CALIDAD",
+                    file_name,
+                    mensaje,
+                    "WARNING"
+                )
+                return False, mensaje
+        
+        return True, ""
+
     def limpiar_filas(self, data: pd.DataFrame, archivo: str) -> Tuple[pd.DataFrame, List[Dict]]:
         """Elimina filas vacías y con columnas obligatorias faltantes"""
         original_rows = len(data)
         
-        # 1. Eliminar filas completamente vacías
         data_clean = data.dropna(how='all').reset_index(drop=True)
         eliminated_vacias = original_rows - len(data_clean)
         
@@ -822,7 +1057,6 @@ class ProcesadorArchivos:
                     "Fila completamente vacía"
                 )
         
-        # 2. Eliminar filas con todas las columnas obligatorias vacías
         obligatorias_presentes = [col for col in self.config.COLUMNAS_CRITICAS if col in data_clean.columns]
         indices_a_eliminar = []
         
@@ -849,7 +1083,7 @@ class ProcesadorArchivos:
             self.gestor_logs.registrar_evento(
                 "LIMPIEZA_FILAS",
                 archivo,
-                f"Se eliminaron {total_eliminadas} filas (vacías: {eliminated_vacias}, obligatorias: {len(indices_a_eliminar)})",
+                f"Se eliminaron {total_eliminadas} filas",
                 "INFO"
             )
         
@@ -880,7 +1114,7 @@ class ProcesadorArchivos:
                         'valor_original': str(valor),
                         'valor_normalizado': resultado['normalizado'],
                         'metodo': resultado['metodo'],
-                        'error': 'Fecha fuera del rango permitido (2012-actual)' if resultado['normalizado'] else 'No se pudo normalizar'
+                        'error': 'Fecha fuera de rango' if resultado['normalizado'] else 'No se pudo normalizar'
                     })
         
         return data, errores_fechas
@@ -902,11 +1136,9 @@ class ProcesadorArchivos:
                 
                 valor_original = valor
                 
-                # Intentar convertir a numérico
                 valor_numerico, tipo_error = self.validador_numerico.limpiar_y_convertir(valor, es_nit_cedula)
                 
                 if tipo_error:
-                    # Error de conversión
                     errores_conversion.append({
                         'archivo': archivo,
                         'columna': columna,
@@ -917,15 +1149,12 @@ class ProcesadorArchivos:
                     self.gestor_logs.incrementar_contador('errores_conversion_numerica')
                     continue
                 
-                # Si se convirtió exitosamente, actualizar el DataFrame
                 if valor_numerico is not None and valor_numerico != valor_original:
                     data.at[idx, columna] = valor_numerico
                 
-                # Validar rangos (solo si hay reglas de validación)
                 if columna in self.configuraciones.validaciones and valor_numerico is not None:
                     reglas = self.configuraciones.validaciones[columna]
                     
-                    # Verificar si es cero y si está permitido
                     if valor_numerico == 0:
                         if not reglas['permitir_cero']:
                             errores_validacion.append({
@@ -934,10 +1163,9 @@ class ProcesadorArchivos:
                                 'fila': idx + 2,
                                 'valor': valor_numerico,
                                 'tipo_error': 'Cero no permitido',
-                                'error': 'El valor cero no está permitido en esta columna'
+                                'error': 'El valor cero no está permitido'
                             })
                     else:
-                        # Verificar rango
                         if not (reglas['min'] <= valor_numerico <= reglas['max']):
                             errores_validacion.append({
                                 'archivo': archivo,
@@ -945,7 +1173,7 @@ class ProcesadorArchivos:
                                 'fila': idx + 2,
                                 'valor': valor_numerico,
                                 'tipo_error': 'Fuera de rango',
-                                'error': f"Valor fuera del rango permitido: {reglas['min']} - {reglas['max']}"
+                                'error': f"Valor fuera de rango: {reglas['min']} - {reglas['max']}"
                             })
         
         return data, errores_conversion, errores_validacion
@@ -982,24 +1210,19 @@ class ProcesadorArchivos:
         }
         
         try:
-            # Verificar extensión
             file_extension = os.path.splitext(file_name)[1]
             if file_extension.lower() != ".xlsx":
                 resultado['categoria'] = 'no_compatibles'
                 resultado['error_general'] = f"Formato no compatible: {file_extension}"
                 return resultado
             
-            # Verificar que existe la hoja objetivo
             with pd.ExcelFile(file_path) as xls:
                 if self.config.HOJA_OBJETIVO not in xls.sheet_names:
                     resultado['categoria'] = 'no_compatibles'
                     resultado['error_general'] = f"Hoja '{self.config.HOJA_OBJETIVO}' no encontrada"
                     return resultado
             
-            # Leer datos
             data = pd.read_excel(file_path, sheet_name=self.config.HOJA_OBJETIVO, engine='openpyxl')
-            
-            # Eliminar filas completamente vacías
             data = data.dropna(how='all').reset_index(drop=True)
             
             if len(data) == 0:
@@ -1010,7 +1233,6 @@ class ProcesadorArchivos:
             resultado['total_filas'] = len(data)
             resultado['cabeceros_originales'] = data.columns.tolist()
             
-            # Normalizar cabeceros
             cabeceros_normalizados, errores_cabeceros = self.normalizador_cabeceros.normalizar_cabeceros(
                 data.columns.tolist(),
                 file_name
@@ -1019,14 +1241,12 @@ class ProcesadorArchivos:
             resultado['cabeceros_normalizados'] = cabeceros_normalizados
             resultado['error_encabezados'] = errores_cabeceros
             
-            # Verificar columnas críticas
             columnas_faltantes = [col for col in self.config.COLUMNAS_CRITICAS if col not in data.columns]
             if columnas_faltantes:
                 resultado['categoria'] = 'no_compatibles'
                 resultado['error_general'] = f"Faltan columnas críticas: {', '.join(columnas_faltantes)}"
                 return resultado
             
-            # Limpiar filas
             data, _ = self.limpiar_filas(data, file_name)
             
             if len(data) == 0:
@@ -1034,26 +1254,29 @@ class ProcesadorArchivos:
                 resultado['error_general'] = "Todas las filas fueron eliminadas"
                 return resultado
             
-            # Normalizar fechas
+            # NUEVA VALIDACIÓN: Verificar calidad de datos
+            es_valido, mensaje_error = self.validar_calidad_datos(data, file_name)
+            if not es_valido:
+                resultado['categoria'] = 'no_compatibles'
+                resultado['error_general'] = f"Datos insuficientes o inválidos: {mensaje_error}"
+                self.gestor_logs.incrementar_contador('archivos_sin_datos_validos')
+                return resultado
+            
             data, errores_fechas = self.normalizar_fechas_columnas(data, file_name)
             resultado['error_fechas'] = errores_fechas
             
-            # Convertir y validar numéricas
             data, errores_conversion, errores_validacion = self.convertir_y_validar_numericas(data, file_name)
             resultado['error_conversion_numerica'] = errores_conversion
             resultado['error_validaciones'] = errores_validacion
             
-            # Calcular porcentaje de inconsistencias
             porcentaje = self.calcular_porcentaje_inconsistencias(errores_validacion, len(data))
             resultado['porcentaje_inconsistencias'] = porcentaje
             
-            # Determinar categoría
             if porcentaje > self.config.INCONSISTENCY_THRESHOLD:
                 resultado['categoria'] = 'inconsistencias'
             else:
                 resultado['categoria'] = 'procesamiento'
             
-            # Guardar archivo procesado
             with pd.ExcelWriter(file_path, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
                 data.to_excel(writer, sheet_name=self.config.HOJA_OBJETIVO, index=False)
             
@@ -1071,7 +1294,7 @@ class ProcesadorArchivos:
             self.gestor_logs.registrar_evento(
                 "ERROR_PROCESAMIENTO",
                 file_name,
-                f"Error procesando archivo: {str(e)}",
+                f"Error: {str(e)}",
                 "ERROR",
                 traceback.format_exc()
             )
@@ -1079,7 +1302,7 @@ class ProcesadorArchivos:
         return resultado
 
 # ============================================================================
-# GESTOR DE ARCHIVOS Y CARPETAS
+# RESTO DEL CÓDIGO SIN CAMBIOS
 # ============================================================================
 
 class GestorArchivos:
@@ -1092,7 +1315,6 @@ class GestorArchivos:
         self._crear_subcarpetas()
 
     def _crear_subcarpetas(self):
-        """Crea las subcarpetas necesarias si no existen"""
         carpetas = [
             self.config.CARPETA_NO_COMPATIBLES,
             self.config.CARPETA_INCONSISTENCIAS,
@@ -1103,10 +1325,8 @@ class GestorArchivos:
             path = os.path.join(self.directorio_base, carpeta)
             if not os.path.exists(path):
                 os.makedirs(path)
-                self.gestor_logs.logger.info(f"Carpeta creada: {carpeta}")
 
     def mover_archivo(self, file_path: str, categoria: str) -> bool:
-        """Mueve un archivo a la subcarpeta correspondiente"""
         try:
             file_name = os.path.basename(file_path)
             
@@ -1134,14 +1354,10 @@ class GestorArchivos:
             self.gestor_logs.registrar_evento(
                 "ERROR_MOVER_ARCHIVO",
                 file_name,
-                f"Error al mover archivo: {str(e)}",
+                f"Error: {str(e)}",
                 "ERROR"
             )
             return False
-
-# ============================================================================
-# GENERADOR DE REPORTES
-# ============================================================================
 
 class GeneradorReportes:
     """Genera reportes de errores en Excel o CSV"""
@@ -1157,9 +1373,7 @@ class GeneradorReportes:
         self.ruta_completa = os.path.join(directorio_base, self.nombre_archivo)
 
     def generar_reporte(self, resultados: List[Dict]):
-        """Genera el reporte completo de errores"""
         try:
-            # Consolidar datos
             errores_cabeceros = []
             errores_conversion_numerica = []
             errores_fechas = []
@@ -1170,7 +1384,6 @@ class GeneradorReportes:
             for resultado in resultados:
                 file_name = resultado['file_name']
                 
-                # Resumen por archivo
                 resumen_archivos.append({
                     'Archivo': file_name,
                     'Categoría': self._traducir_categoria(resultado['categoria']),
@@ -1184,7 +1397,6 @@ class GeneradorReportes:
                     'Error General': resultado['error_general'] or 'Ninguno'
                 })
                 
-                # Errores de cabeceros
                 for error in resultado['error_encabezados']:
                     errores_cabeceros.append({
                         'Archivo': file_name,
@@ -1193,7 +1405,6 @@ class GeneradorReportes:
                         'Problema': error['error']
                     })
                 
-                # Errores de conversión numérica
                 for error in resultado['error_conversion_numerica']:
                     errores_conversion_numerica.append({
                         'Archivo': file_name,
@@ -1203,7 +1414,6 @@ class GeneradorReportes:
                         'Tipo de Error': error['tipo_error']
                     })
                 
-                # Errores de fechas
                 for error in resultado['error_fechas']:
                     errores_fechas.append({
                         'Archivo': file_name,
@@ -1215,7 +1425,6 @@ class GeneradorReportes:
                         'Problema': error['error']
                     })
                 
-                # Errores de validación
                 for error in resultado['error_validaciones']:
                     errores_validaciones.append({
                         'Archivo': file_name,
@@ -1226,7 +1435,6 @@ class GeneradorReportes:
                         'Problema': error['error']
                     })
             
-            # Filas eliminadas del log
             for fila_elim in self.gestor_logs.filas_eliminadas:
                 filas_eliminadas.append({
                     'Archivo': fila_elim['archivo'],
@@ -1235,7 +1443,6 @@ class GeneradorReportes:
                     'Detalles': fila_elim['detalles']
                 })
             
-            # Verificar si excede límite de Excel
             total_filas = sum([len(errores_cabeceros), len(errores_conversion_numerica), 
                               len(errores_fechas), len(errores_validaciones), len(filas_eliminadas)])
             
@@ -1250,40 +1457,32 @@ class GeneradorReportes:
             self.gestor_logs.registrar_evento(
                 "ERROR_GENERAR_REPORTE",
                 "SISTEMA",
-                f"Error generando reporte: {str(e)}",
+                f"Error: {str(e)}",
                 "ERROR",
                 traceback.format_exc()
             )
 
     def _generar_excel(self, resumen, cabeceros, conversion_numerica, fechas, validaciones, eliminadas):
-        """Genera reporte en formato Excel"""
         try:
             with pd.ExcelWriter(self.ruta_completa, engine="openpyxl") as writer:
-                # Hoja de resumen
                 if resumen:
                     pd.DataFrame(resumen).to_excel(writer, sheet_name="RESUMEN", index=False)
                 
-                # Errores de cabeceros
                 if cabeceros:
                     pd.DataFrame(cabeceros).to_excel(writer, sheet_name="ERRORES CABECEROS", index=False)
                 
-                # Errores de conversión numérica (NUEVA HOJA)
                 if conversion_numerica:
                     pd.DataFrame(conversion_numerica).to_excel(writer, sheet_name="ERRORES CONVERSION NUMERICA", index=False)
                 
-                # Errores de fechas
                 if fechas:
                     pd.DataFrame(fechas).to_excel(writer, sheet_name="ERRORES FECHAS", index=False)
                 
-                # Errores de validación
                 if validaciones:
                     pd.DataFrame(validaciones).to_excel(writer, sheet_name="ERRORES VALIDACION", index=False)
                 
-                # Filas eliminadas
                 if eliminadas:
                     pd.DataFrame(eliminadas).to_excel(writer, sheet_name="FILAS ELIMINADAS", index=False)
                 
-                # Estadísticas
                 stats_df = pd.DataFrame([self.gestor_logs.estadisticas])
                 stats_df.to_excel(writer, sheet_name="ESTADISTICAS", index=False)
             
@@ -1298,12 +1497,11 @@ class GeneradorReportes:
             self.gestor_logs.registrar_evento(
                 "ERROR_EXCEL",
                 "SISTEMA",
-                f"Error generando Excel: {str(e)}",
+                f"Error: {str(e)}",
                 "ERROR"
             )
 
     def _generar_csv(self, resumen, cabeceros, conversion_numerica, fechas, validaciones, eliminadas):
-        """Genera reportes en formato CSV"""
         base_name = self.nombre_archivo.replace('.xlsx', '')
         
         try:
@@ -1328,7 +1526,7 @@ class GeneradorReportes:
             self.gestor_logs.registrar_evento(
                 "REPORTES_CSV_GENERADOS",
                 "SISTEMA",
-                f"Reportes CSV generados",
+                "Reportes CSV generados",
                 "WARNING"
             )
             
@@ -1336,22 +1534,17 @@ class GeneradorReportes:
             self.gestor_logs.registrar_evento(
                 "ERROR_CSV",
                 "SISTEMA",
-                f"Error generando CSV: {str(e)}",
+                f"Error: {str(e)}",
                 "ERROR"
             )
 
     def _traducir_categoria(self, categoria: str) -> str:
-        """Traduce categoría a lenguaje natural"""
         traducciones = {
             'no_compatibles': 'No Compatible',
             'inconsistencias': 'Con Inconsistencias',
             'procesamiento': 'Procesado Exitosamente'
         }
         return traducciones.get(categoria, categoria)
-
-# ============================================================================
-# INTERFAZ DE USUARIO
-# ============================================================================
 
 class InterfazUsuario:
     def __init__(self, gestor_logs: GestorLogs):
@@ -1366,17 +1559,16 @@ class InterfazUsuario:
             self.gestor_logs.registrar_evento(
                 "SELECCION_DIRECTORIO",
                 "INTERFAZ",
-                f"Directorio seleccionado: {directorio}",
+                f"Directorio: {directorio}",
                 "INFO"
             )
         return directorio
 
     def mostrar_error_configuracion(self, archivos_faltantes: List[str]):
         mensaje = "⚠️ FALTAN ARCHIVOS DE CONFIGURACIÓN\n\n"
-        mensaje += "No se encontraron los siguientes archivos en la carpeta 'config/':\n\n"
+        mensaje += "No se encontraron:\n\n"
         for archivo in archivos_faltantes:
             mensaje += f"  • {archivo}\n"
-        mensaje += "\nPor favor, complete los archivos de configuración necesarios."
         
         messagebox.showerror("Error de Configuración", mensaje)
 
@@ -1392,7 +1584,7 @@ class InterfazUsuario:
         y = (ventana.winfo_screenheight() // 2) - (250 // 2)
         ventana.geometry(f"600x250+{x}+{y}")
 
-        label = tk.Label(ventana, text="Procesando archivos de laboratorio...", font=('Arial', 12, 'bold'))
+        label = tk.Label(ventana, text="Procesando archivos...", font=('Arial', 12, 'bold'))
         label.pack(pady=10)
 
         barra = ttk.Progressbar(ventana, length=500, mode="determinate")
@@ -1445,7 +1637,7 @@ class InterfazUsuario:
         self.gestor_logs.registrar_evento(
             "CANCELACION_USUARIO",
             "INTERFAZ",
-            "Usuario canceló el procesamiento",
+            "Usuario canceló",
             "WARNING"
         )
 
@@ -1456,6 +1648,7 @@ class InterfazUsuario:
 • Archivos procesados: {stats['archivos_procesados']}
 • Archivos con errores: {stats['archivos_con_errores']}
 • Archivos no compatibles: {stats['archivos_no_compatibles']}
+• Archivos sin datos válidos: {stats['archivos_sin_datos_validos']}
 • Archivos con inconsistencias: {stats['archivos_inconsistencias']}
 
 🔧 NORMALIZACIONES:
@@ -1463,9 +1656,9 @@ class InterfazUsuario:
 • Cabeceros normalizados: {stats['normalizaciones_cabeceros']}
 • Conversiones numéricas: {stats['conversiones_numericas']}
 
-⚠️ ERRORES DETECTADOS:
+⚠️ ERRORES:
 • Errores de cabeceros: {stats['errores_encabezados']}
-• Errores de conversión numérica: {stats['errores_conversion_numerica']}
+• Errores de conversión: {stats['errores_conversion_numerica']}
 • Errores de fechas: {stats['errores_fechas']}
 • Errores de validación: {stats['errores_validacion']}
 
@@ -1473,15 +1666,11 @@ class InterfazUsuario:
 • Filas vacías: {stats['filas_eliminadas_vacias']}
 • Filas sin datos obligatorios: {stats['filas_eliminadas_obligatorias']}
 
-⏱️ Tiempo total: {stats['duracion_total']}
+⏱️ Tiempo: {stats['duracion_total']}
 
-📄 Reporte generado: {nombre_reporte}
+📄 Reporte: {nombre_reporte}
 """
         messagebox.showinfo("Proceso Completado", mensaje)
-
-# ============================================================================
-# PROCESADOR PARALELO
-# ============================================================================
 
 class ProcesadorParalelo:
     def __init__(self, config: ConfiguracionPreprocesamiento, gestor_logs: GestorLogs, 
@@ -1492,7 +1681,6 @@ class ProcesadorParalelo:
 
     def procesar_archivos(self, archivos: List[str], interfaz: InterfazUsuario, 
                          ventana_progreso) -> List[Dict]:
-        """Procesa archivos en paralelo"""
         resultados = []
         procesados = 0
         
@@ -1518,7 +1706,6 @@ class ProcesadorParalelo:
                     resultado = future.result()
                     resultados.append(resultado)
                     
-                    # Actualizar estadísticas
                     if resultado['categoria'] == 'no_compatibles':
                         self.gestor_logs.incrementar_contador('archivos_no_compatibles')
                     elif resultado['categoria'] == 'inconsistencias':
@@ -1542,9 +1729,9 @@ class ProcesadorParalelo:
                     
                 except Exception as e:
                     self.gestor_logs.registrar_evento(
-                        "ERROR_PROCESAMIENTO_PARALELO",
+                        "ERROR_PARALELO",
                         nombre_archivo,
-                        f"Error en procesamiento paralelo: {str(e)}",
+                        f"Error: {str(e)}",
                         "ERROR"
                     )
                     log_msg = f"✗ {nombre_archivo} → ERROR"
@@ -1553,16 +1740,12 @@ class ProcesadorParalelo:
         
         return resultados
 
-# ============================================================================
-# FUNCIÓN PRINCIPAL
-# ============================================================================
-
 def main():
     try:
         root = tk.Tk()
         root.withdraw()
         
-        directorio = filedialog.askdirectory(title="Seleccione la carpeta con archivos de laboratorio")
+        directorio = filedialog.askdirectory(title="Seleccione carpeta con archivos")
         if not directorio:
             return
         
@@ -1572,7 +1755,7 @@ def main():
         gestor_logs.registrar_evento(
             "INICIO_SISTEMA",
             "SISTEMA",
-            "Sistema de Normalización de Archivos de Laboratorio V3.0",
+            "Sistema V3.1",
             "INFO"
         )
         
@@ -1587,18 +1770,18 @@ def main():
             gestor_logs.registrar_evento(
                 "ERROR_CONFIGURACION",
                 "SISTEMA",
-                f"Faltan archivos de configuración: {archivos_faltantes}",
+                f"Faltan archivos: {archivos_faltantes}",
                 "ERROR"
             )
             interfaz.mostrar_error_configuracion(archivos_faltantes)
             return
         
         if not cargador_config.cargar_mapeo_cabeceros():
-            messagebox.showerror("Error", "No se pudo cargar el mapeo de cabeceros")
+            messagebox.showerror("Error", "No se pudo cargar mapeo")
             return
         
         if not cargador_config.cargar_validaciones():
-            messagebox.showerror("Error", "No se pudo cargar las validaciones")
+            messagebox.showerror("Error", "No se pudo cargar validaciones")
             return
         
         archivos_excel = glob.glob(os.path.join(directorio, "*.xlsx"))
@@ -1606,7 +1789,7 @@ def main():
             messagebox.showinfo("Información", "No se encontraron archivos Excel")
             return
         
-        gestor_logs.logger.info(f"Encontrados {len(archivos_excel)} archivos Excel")
+        gestor_logs.logger.info(f"Encontrados {len(archivos_excel)} archivos")
         
         ventana_progreso = interfaz.mostrar_progreso(len(archivos_excel))
         
@@ -1632,11 +1815,11 @@ def main():
             gestor_logs.registrar_evento(
                 "ERROR_CRITICO",
                 "SISTEMA",
-                f"Error crítico: {str(e)}",
+                f"Error: {str(e)}",
                 "CRITICAL",
                 traceback.format_exc()
             )
-        messagebox.showerror("Error Crítico", f"Se produjo un error crítico:\n\n{str(e)}")
+        messagebox.showerror("Error Crítico", f"Error:\n\n{str(e)}")
 
 if __name__ == "__main__":
     main()

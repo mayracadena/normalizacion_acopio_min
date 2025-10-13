@@ -38,7 +38,6 @@ import time
 # ============================================================================
 # CONFIGURACIÓN DEL SISTEMA
 # ============================================================================
-
 class ConfiguracionConsolidacion:
     """Configuración centralizada del sistema"""
     
@@ -260,8 +259,8 @@ class NormalizadorFechasAvanzado:
         self.gestor_logs = gestor_logs
         self.excepciones = self._cargar_excepciones(excel_excepciones, hoja_excepciones)
         self.stats = {'total': 0, 'normalizadas': 0, 'errores': 0}
-        self.FECHA_MIN = datetime(ConfiguracionConsolidacion.ANIO_MINIMO_FECHAS, 1, 1)
-        self.FECHA_MAX = ConfiguracionConsolidacion.FECHA_MAX
+        self.FECHA_MIN = datetime(2012, 1, 1)
+        self.FECHA_MAX = datetime.now()
         
         gestor_logs.logger.info(f"Normalizador de fechas inicializado con {len(self.excepciones)} excepciones")
 
@@ -326,7 +325,7 @@ class NormalizadorFechasAvanzado:
         except:
             return False
 
-    def normalizar(self, valor: any) -> Dict[str, any]:
+    def normalizar(self, valor: any, archivo: str = "", fila: int = 0, columna: str = "") -> Dict[str, any]:
         """Normaliza una fecha usando excepciones y patrones"""
         self.stats['total'] += 1
         
@@ -334,6 +333,7 @@ class NormalizadorFechasAvanzado:
             return {
                 'normalizado': '',
                 'metodo': 'Valor vacío',
+                'patron': 'nulo',
                 'valido': False
             }
         
@@ -343,37 +343,43 @@ class NormalizadorFechasAvanzado:
         if valor_str in self.excepciones:
             resultado = self.excepciones[valor_str]
             self.stats['normalizadas'] += 1
+            self.gestor_logs.incrementar_contador('normalizaciones_fechas')
             
             return {
                 'normalizado': resultado,
                 'metodo': 'Excepción Excel',
+                'patron': 'excepcion_excel',
                 'valido': self._validar_fecha_contra_politicas(resultado)
             }
         
         # 2. Aplicar patrones automáticos
         patrones = [
-            ('Serial Excel', self._patron_serial_excel),
-            ('DD XX MM YY AA YYYY', self._patron_dd_mm_aa),
-            ('Rango espacios', self._patron_rango_espacios),
-            ('Rango guión', self._patron_rango_guion),
-            ('Rango "A"', self._patron_rango_a),
-            ('Rango "AL"', self._patron_rango_al),
-            ('Rango "y"', self._patron_rango_y),
-            ('Fecha con hora', self._patron_hora),
-            ('Paréntesis', self._patron_parentesis),
-            ('Formato US', self._patron_formato_us),
-            ('ISO 8601', self._patron_iso8601),
-            ('Formato estándar', self._patron_formato_estandar),
+            ('serial_excel', 'Serial de Excel', self._patron_serial_excel),
+            ('aaaa_mm_dd', 'Formato AAAA/MM/DD o AAAA-MM-DD', self._patron_aaaa_mm_dd),
+            ('dd_mm_aa_especial', 'Formato DD_ X _ MM X_ AA_XXXX', self._patron_dd_mm_aa_especial),  # ← NUEVO
+            ('dd_mm_aa', 'Formato DD XX MM YY AA YYYY', self._patron_dd_mm_aa),
+            ('rango_espacios', 'Rango con espacios', self._patron_rango_espacios),
+            ('rango_guion', 'Rango con guión', self._patron_rango_guion),
+            ('rango_A', 'Rango con "A"', self._patron_rango_a),
+            ('rango_AL', 'Rango con "AL"', self._patron_rango_al),
+            ('rango_y', 'Rango con "y"', self._patron_rango_y),
+            ('hora', 'Fecha con hora', self._patron_hora),
+            ('parentesis', 'Paréntesis', self._patron_parentesis),
+            ('formato_us', 'Formato US', self._patron_formato_us),
+            ('iso8601', 'Formato ISO 8601', self._patron_iso8601),
+            ('formato_estandar', 'Formato estándar', self._patron_formato_estandar),
         ]
         
-        for nombre_metodo, funcion_patron in patrones:
+        for nombre_patron, descripcion, funcion_patron in patrones:
             resultado = funcion_patron(valor_str)
             if resultado:
                 self.stats['normalizadas'] += 1
+                self.gestor_logs.incrementar_contador('normalizaciones_fechas')
                 
                 return {
                     'normalizado': resultado,
-                    'metodo': nombre_metodo,
+                    'metodo': descripcion,
+                    'patron': nombre_patron,
                     'valido': self._validar_fecha_contra_politicas(resultado)
                 }
         
@@ -381,18 +387,11 @@ class NormalizadorFechasAvanzado:
         self.stats['errores'] += 1
         return {
             'normalizado': valor_str,
-            'metodo': 'No se pudo normalizar',
+            'metodo': 'Sin cambios - no se pudo normalizar',
+            'patron': 'error',
             'valido': False
         }
-    
-    def _validar_fecha_contra_politicas(self, fecha_str: str) -> bool:
-        """Valida que la fecha esté en el rango permitido (2012-actual)"""
-        try:
-            fecha = datetime.strptime(fecha_str, '%d/%m/%Y')
-            return self.FECHA_MIN <= fecha <= self.FECHA_MAX
-        except:
-            return False
-    
+
     def _patron_serial_excel(self, valor: str) -> Optional[str]:
         """Convierte serial de Excel a fecha"""
         try:
@@ -421,8 +420,96 @@ class NormalizadorFechasAvanzado:
             except:
                 return None
         return None
+    
+    def _patron_aaaa_mm_dd(self, valor: str) -> Optional[str]:
+        """
+        Convierte formato AAAA/MM/DD o AAAA-MM-DD a DD/MM/YYYY
+        Soporta:
+        - 2024/10/15 → 15/10/2024
+        - 2024-10-15 → 15/10/2024
+        - 2024/10/15 14:30:00 → 15/10/2024 (ignora hora)
+        - 2024-10-15T14:30:00 → 15/10/2024 (formato ISO completo)
+        - 2024/1/5 → 05/01/2024 (con dígitos simples)
+        """
+        # Patrón 1: AAAA/MM/DD o AAAA-MM-DD con posible hora
+        # Ejemplos: "2024/10/15", "2024-10-15", "2024/10/15 14:30:00"
+        patron1 = r'^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$'
+        match = re.match(patron1, valor.strip())
+        
+        if match:
+            anio = match.group(1)
+            mes = match.group(2).zfill(2)
+            dia = match.group(3).zfill(2)
+            
+            resultado = f"{dia}/{mes}/{anio}"
+            
+            # Validar que la fecha sea válida
+            try:
+                fecha_obj = datetime.strptime(resultado, '%d/%m/%Y')
+                # Verificar que esté en rango permitido (2012-actual)
+                if self.FECHA_MIN <= fecha_obj <= self.FECHA_MAX:
+                    return resultado
+            except:
+                return None
+        
+        # Patrón 2: Formato ISO 8601 con T
+        # Ejemplo: "2024-10-15T14:30:00"
+        patron2 = r'^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}'
+        match2 = re.match(patron2, valor.strip())
+        
+        if match2:
+            anio = match2.group(1)
+            mes = match2.group(2)
+            dia = match2.group(3)
+            
+            resultado = f"{dia}/{mes}/{anio}"
+            
+            try:
+                fecha_obj = datetime.strptime(resultado, '%d/%m/%Y')
+                if self.FECHA_MIN <= fecha_obj <= self.FECHA_MAX:
+                    return resultado
+            except:
+                return None
+        
+        return None
+    
+    def _patron_dd_mm_aa_especial(self, valor: str) -> Optional[str]:
+        """
+        Convierte formato 'DD_ X _ MM X_ AA_XXXX' a DD/MM/YYYY
+        
+        Ejemplos:
+        - DD_ 18 _ MM 12_ AA_2023 → 18/12/2023
+        - DD_05_MM 3_AA_2024 → 05/03/2024
+        - DD_ 1 _ MM 1_ AA_2025 → 01/01/2025
+        
+        Soporta variaciones con/sin espacios y diferentes separadores
+        """
+        # Patrón flexible que captura el formato con variaciones de espacios
+        # DD seguido de _ y/o espacios, luego dígitos, etc.
+        patron = r'DD[_\s]*(\d{1,2})[_\s]*MM[_\s]*(\d{1,2})[_\s]*AA[_\s]*(\d{4})'
+        
+        match = re.search(patron, valor, re.IGNORECASE)
+        
+        if match:
+            dia = match.group(1).zfill(2)   # Agregar cero a la izquierda si es necesario
+            mes = match.group(2).zfill(2)   # Agregar cero a la izquierda si es necesario
+            anio = match.group(3)
+            
+            resultado = f"{dia}/{mes}/{anio}"
+            
+            # Validar que la fecha sea válida
+            try:
+                fecha_obj = datetime.strptime(resultado, '%d/%m/%Y')
+                # Verificar que esté en el rango permitido
+                if self.FECHA_MIN <= fecha_obj <= self.FECHA_MAX:
+                    return resultado
+            except:
+                return None
+        
+        return None
+    
 
-    def _extraer_fechas_de_rango(self, valor: str) -> Optional[str]:
+    def _extraer_fechas_de_rango(self, valor: str) -> List[str]:
         """Extrae todas las fechas de un rango y retorna la última válida"""
         patron_fecha = r'\d{1,2}[/\-\.]\d{1,2}[/\-\.]\d{2,4}'
         fechas_encontradas = re.findall(patron_fecha, valor)
@@ -458,21 +545,21 @@ class NormalizadorFechasAvanzado:
 
     def _patron_rango_a(self, valor: str) -> Optional[str]:
         """Extrae fecha final de rango separado por A"""
-        match = re.search(r'(\d{1,2}/\d{1,2}/\d{2,4})\s+[aA]\s+(\d{1,2}/\d{1,2}/\d{2,4})', valor)
+        match = re.search(r'(\d{1,2}/\d{1,2}/\d{2,4})\s+[aA]\s+(\d{1,2}/\d{1,2}/\d{2,4})', valor, re.IGNORECASE)
         if match:
             return self._extraer_fechas_de_rango(valor)
         return None
 
     def _patron_rango_al(self, valor: str) -> Optional[str]:
         """Extrae fecha final de rango separado por AL"""
-        match = re.search(r'(\d{1,2}/\d{1,2}/\d{2,4})\s+[aA][lL]\s+(\d{1,2}/\d{1,2}/\d{2,4})', valor)
+        match = re.search(r'(\d{1,2}/\d{1,2}/\d{2,4})\s+[aA][lL]\s+(\d{1,2}/\d{1,2}/\d{2,4})', valor, re.IGNORECASE)
         if match:
             return self._extraer_fechas_de_rango(valor)
         return None
 
     def _patron_rango_y(self, valor: str) -> Optional[str]:
         """Extrae fecha final de rango separado por y"""
-        match = re.search(r'(\d{1,2}/\d{1,2}/\d{2,4})\s+y\s+(\d{1,2}/\d{1,2}/\d{2,4})', valor)
+        match = re.search(r'(\d{1,2}/\d{1,2}/\d{2,4})\s+y\s+(\d{1,2}/\d{1,2}/\d{2,4})', valor, re.IGNORECASE)
         if match:
             return self._extraer_fechas_de_rango(valor)
         return None
@@ -546,8 +633,8 @@ class NormalizadorFechasAvanzado:
                 return None
         return None
 
-    def _normalizar_ddmmyyyy_flexible(self, fecha: str) -> Optional[str]:
-        """Normaliza formato DD/MM/YYYY con conversión de años de 2 dígitos"""
+    def _normalizar_ddmmyyyy_flexible(self, fecha: str) -> str:
+        """Normaliza formato DD/MM/YYYY asegurando ceros a la izquierda y años completos"""
         separadores = r'[/\-\\\.]'
         match = re.match(rf'^(\d{{1,2}}){separadores}(\d{{1,2}}){separadores}(\d{{2,4}})$', fecha)
         
@@ -561,7 +648,15 @@ class NormalizadorFechasAvanzado:
                 anio = '20' + anio if anio_int <= 30 else '19' + anio
             
             return f"{dia}/{mes}/{anio}"
-        return None
+        return fecha
+
+    def _validar_fecha_contra_politicas(self, fecha_str: str) -> bool:
+        """Valida que la fecha esté en el rango permitido (2012-actual)"""
+        try:
+            fecha = datetime.strptime(fecha_str, '%d/%m/%Y')
+            return self.FECHA_MIN <= fecha <= self.FECHA_MAX
+        except:
+            return False
 
 # ============================================================================
 # VALIDADOR Y CONVERTIDOR NUMÉRICO
@@ -1827,6 +1922,107 @@ class ConsolidadorLaboratorio:
         # Procesador
         self.procesador = ProcesadorArchivos(self.configuraciones, self.gestor_logs)
     
+    def _filtrar_archivos_correcciones(self, archivos: List[str]) -> List[str]:
+        """
+        **NUEVA FUNCIÓN V3.1**
+        Filtra archivos para quedarse solo con versiones de corrección cuando existan.
+        Si existe un archivo de corrección, descarta el original.
+        Retorna lista de archivos a procesar (sin duplicados originales).
+        """
+        
+        # Palabras clave de corrección (case-insensitive)
+        palabras_correccion = ['CORRECCION', 'CORRECCIÓN', 'CORRECION', 'CORREGIDO']
+        
+        def extraer_prefijo(filepath: str) -> str:
+            """
+            Extrae el prefijo común del nombre del archivo.
+            Patrón: NIT-DIVIPOLA-USP-NOMBRE-FECHA_INICIO-FECHA_FINAL
+            """
+            filename = os.path.basename(filepath)
+            
+            # Buscar hasta las dos últimas fechas YYYY-MM-DD
+            # Patrón: cualquier cosa hasta -YYYY-MM-DD-YYYY-MM-DD
+            match = re.match(r'^(.+-\d{4}-\d{2}-\d{2}-\d{4}-\d{2}-\d{2})', filename)
+            if match:
+                return match.group(1)
+            
+            # Fallback: usar todo excepto la parte final después del último guion
+            # y la extensión
+            partes = filename.rsplit('-', 1)
+            if len(partes) == 2:
+                return partes[0]
+            
+            # Si no se puede determinar, usar el nombre completo sin extensión
+            return os.path.splitext(filename)[0]
+        
+        def es_correccion(filepath: str) -> bool:
+            """Verifica si el archivo es una corrección"""
+            filename_upper = os.path.basename(filepath).upper()
+            return any(palabra in filename_upper for palabra in palabras_correccion)
+        
+        # Agrupar archivos por prefijo común
+        grupos = {}
+        for archivo in archivos:
+            prefijo = extraer_prefijo(archivo)
+            if prefijo not in grupos:
+                grupos[prefijo] = []
+            grupos[prefijo].append(archivo)
+        
+        # Filtrar: priorizar correcciones
+        archivos_filtrados = []
+        archivos_descartados = []
+        
+        for prefijo, lista_archivos in grupos.items():
+            # Separar correcciones de originales
+            correcciones = [f for f in lista_archivos if es_correccion(f)]
+            originales = [f for f in lista_archivos if not es_correccion(f)]
+            
+            if correcciones:
+                # Hay corrección(es) - tomar la primera corrección encontrada
+                archivo_seleccionado = correcciones[0]
+                archivos_filtrados.append(archivo_seleccionado)
+                
+                # Descartar todos los demás (originales y correcciones adicionales)
+                descartados = [f for f in lista_archivos if f != archivo_seleccionado]
+                
+                if descartados:
+                    archivos_descartados.extend(descartados)
+                    
+                    self.gestor_logs.registrar_evento(
+                        "FILTRADO_CORRECCION",
+                        os.path.basename(archivo_seleccionado),
+                        f"✓ Archivo de CORRECCIÓN seleccionado. Descartados: {len(descartados)} archivo(s) original(es)",
+                        "INFO"
+                    )
+                    
+                    for desc in descartados:
+                        self.gestor_logs.registrar_evento(
+                            "ARCHIVO_DESCARTADO",
+                            os.path.basename(desc),
+                            "Descartado porque existe versión de CORRECCIÓN",
+                            "WARNING"
+                        )
+            else:
+                # No hay correcciones - procesar todos los archivos del grupo
+                archivos_filtrados.extend(lista_archivos)
+        
+        # Log de resumen
+        if archivos_descartados:
+            self.gestor_logs.logger.info(
+                f"🔄 FILTRADO DE CORRECCIONES: {len(archivos_descartados)} archivo(s) descartado(s) "
+                f"por existir versiones de corrección"
+            )
+            self.gestor_logs.logger.info(
+                f"✓ Archivos a procesar: {len(archivos_filtrados)} de {len(archivos)} total"
+            )
+        else:
+            self.gestor_logs.logger.info(
+                f"ℹ️ No se encontraron duplicados con correcciones. "
+                f"Procesando todos los {len(archivos)} archivos"
+            )
+        
+        return archivos_filtrados
+    
     def ejecutar_consolidacion(self):
         """Ejecuta el proceso completo de consolidación"""
         
@@ -1847,7 +2043,7 @@ class ConsolidadorLaboratorio:
                       for excl in ['COMPILADO', 'CONSOLIDADO', 'REPORTE'])
         ]
         
-        self.gestor_logs.incrementar_contador('archivos_totales', len(archivos_laboratorio))
+        self.gestor_logs.logger.info(f"📁 Archivos encontrados: {len(archivos_laboratorio)}")
         
         if len(archivos_laboratorio) == 0:
             messagebox.showwarning(
@@ -1856,13 +2052,26 @@ class ConsolidadorLaboratorio:
             )
             return
         
+        # **NUEVO V3.1: Filtrar correcciones antes de procesar**
+        self.gestor_logs.logger.info("=" * 70)
+        self.gestor_logs.logger.info("🔍 FILTRANDO ARCHIVOS DE CORRECCIÓN")
+        self.gestor_logs.logger.info("=" * 70)
+        
+        archivos_a_procesar = self._filtrar_archivos_correcciones(archivos_laboratorio)
+        
+        self.gestor_logs.incrementar_contador('archivos_totales', len(archivos_a_procesar))
+        
+        self.gestor_logs.logger.info("=" * 70)
+        self.gestor_logs.logger.info(f"✓ Archivos finales a procesar: {len(archivos_a_procesar)}")
+        self.gestor_logs.logger.info("=" * 70)
+        
         # Ventana de progreso
-        ventana_progreso = VentanaProgreso(len(archivos_laboratorio))
+        ventana_progreso = VentanaProgreso(len(archivos_a_procesar))
         
         # Procesar en thread
         def worker():
             try:
-                self._procesar_archivos(archivos_laboratorio, ventana_progreso)
+                self._procesar_archivos(archivos_a_procesar, ventana_progreso)
             except Exception as e:
                 self.gestor_logs.logger.error(f"Error en worker: {str(e)}")
                 ventana_progreso.mark_cancelled()
