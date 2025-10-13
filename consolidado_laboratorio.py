@@ -1714,9 +1714,19 @@ class VentanaProgreso:
     
     def _on_complete(self):
         """Finalización exitosa"""
+        self.complete = True
         self.cancel_button.config(text="✅ Completado", bg="#4caf50", state=tk.DISABLED)
         self._add_log_entry("\n✅ PROCESO COMPLETADO EXITOSAMENTE")
-        self.window.after(2000, self.window.destroy)
+        self.window.after(1500, lambda: self._destruir_ventana())
+    
+    def _destruir_ventana(self):
+        """Destruye la ventana de forma segura"""
+        try:
+            if self.window.winfo_exists():
+                self.window.quit()  # Salir del mainloop
+                self.window.destroy()  # Destruir ventana
+        except:
+            pass
     
     def _on_cancelled(self):
         """Proceso cancelado"""
@@ -2068,19 +2078,33 @@ class ConsolidadorLaboratorio:
         # Ventana de progreso
         ventana_progreso = VentanaProgreso(len(archivos_a_procesar))
         
+        # Variable para capturar excepciones del thread
+        error_en_thread = {'error': None}
+        
         # Procesar en thread
         def worker():
             try:
                 self._procesar_archivos(archivos_a_procesar, ventana_progreso)
             except Exception as e:
                 self.gestor_logs.logger.error(f"Error en worker: {str(e)}")
+                error_en_thread['error'] = str(e)
                 ventana_progreso.mark_cancelled()
         
-        thread = threading.Thread(target=worker, daemon=True)
+        thread = threading.Thread(target=worker, daemon=False)
         thread.start()
         
         ventana_progreso.window.mainloop()
     
+        # ✅ CAMBIO 3: Esperar a que el thread termine
+        thread.join(timeout=5.0)  # Esperar máximo 5 segundos
+        
+        # ✅ CAMBIO 4: Si hay error, mostrarlo
+        if error_en_thread['error']:
+            messagebox.showerror(
+                "Error en Procesamiento",
+                f"Ocurrió un error:\n{error_en_thread['error']}"
+            )
+        
     def _procesar_archivos(self, archivos: List[str], ventana: VentanaProgreso):
         """Procesa todos los archivos"""
         
@@ -2332,11 +2356,7 @@ def main():
     except FileNotFoundError as e:
         messagebox.showerror(
             "Error de Configuración",
-            f"Archivos de configuración faltantes:\n\n{str(e)}\n\n"
-            f"Verifique carpeta 'config/' con:\n"
-            f"- cabeceros_mapeo.xlsx (hoja: columnas_obligatorias_lab)\n"
-            f"- validaciones_rangos.xlsx (hoja: laboratorio)\n"
-            f"- NORMALIZACION FECHA DE LIQUIDACION.xlsx (hoja: normalizacion_fecha)"
+            f"Archivos de configuración faltantes:\n\n{str(e)}"
         )
     
     except Exception as e:
@@ -2344,6 +2364,17 @@ def main():
             "Error Crítico",
             f"Error inesperado:\n\n{str(e)}\n\nRevise el archivo .log para detalles."
         )
+    
+    finally:
+        # ✅ CAMBIO: Cerrar root y salir explícitamente
+        try:
+            root.destroy()
+        except:
+            pass
+        
+        # ✅ Salir del programa limpiamente
+        import sys
+        sys.exit(0)
 
 if __name__ == "__main__":
     main()
