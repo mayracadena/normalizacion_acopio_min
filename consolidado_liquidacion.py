@@ -1,0 +1,2844 @@
+"""
+SISTEMA DE CONSOLIDACIÓN DE LIQUIDACIÓN LÁCTEA - VERSIÓN POLARS OPTIMIZADA
+================================================================================
+Procesamiento ultrarrápido con Polars + Normalizaciones completas
+- Departamento/Municipio
+- Tipo de Proveedor
+- Tipo de Planta
+- Columnas derivadas (agente_provedor_comprador, TIPO DE PROVEEDOR FINAL)
+- Archivos separados: DATOS y REPORTE
+- Configuración automática desde carpeta config/
+
+Versión: 10.1
+Fecha: Octubre 2025
+"""
+
+import os
+import glob
+import logging
+import pandas as pd
+import polars as pl
+from polars import col, when
+import numpy as np
+import unicodedata
+import re
+import shutil
+from datetime import datetime, timedelta
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import List, Dict, Tuple, Optional
+import threading
+import tkinter as tk
+from tkinter import filedialog, ttk, messagebox, scrolledtext
+import traceback
+import queue
+import time
+
+# ============================================================================
+# CONFIGURACIÓN DEL SISTEMA
+# ============================================================================
+class ConfiguracionConsolidacion:
+    """Configuración centralizada del sistema"""
+    
+    # Archivos de configuración
+    CONFIG_DIR: str = "config"
+    MAPEO_CABECEROS_FILE: str = "cabeceros_mapeo.xlsx"
+    VALIDACIONES_RANGOS_FILE: str = "validaciones_rangos.xlsx"
+    EXCEPCIONES_FECHAS_FILE: str = "NORMALIZACION FECHA DE LIQUIDACION.xlsx"
+    HOJA_EXCEPCIONES_FECHAS: str = "normalizacion_fecha"
+    
+    # ARCHIVOS DE NORMALIZACIÓN (NUEVOS - INTEGRADOS)
+    NORMALIZADOR_DEPT_MUN_FILE: str = "normalización de departamentos y municipios (NormalizarDeptMun).xlsx"
+    NORMALIZADOR_TIPO_PROVEEDOR_FILE: str = "normalización de proveedores (NormalizarTipoProveedor).xlsx"
+    NORMALIZADOR_TIPO_PLANTA_FILE: str = "normalización de proveedores (NormalizarTipoPlanta) julio 2025.xlsx"
+    
+    HOJA_COLUMNAS_OBLIGATORIAS: str = "columnas_obligatorias_liq"
+    HOJA_VALIDACIONES: str = "liquidacion"
+    
+    # Hoja requerida en archivos Excel
+    HOJA_REQUERIDA: str = "REG. LIQUIDACIÓN LECHE"
+    
+    # Límites de procesamiento
+    MAX_WORKERS: int = 8
+    LIMITE_FILAS_EXCEL: int = 1000000
+    UMBRAL_INCONSISTENCIAS: float = 0.9
+    
+    # Validación de fechas
+    ANIO_MINIMO_FECHAS: int = 2012
+    FECHA_MAX = datetime.now()
+    
+    # Columnas de fechas
+    COLUMNAS_FECHAS = [
+        "FECHA DE LIQUIDACIÓN"
+    ]
+    
+    # Columnas numéricas (NITs/CÉDULAS)
+    COLUMNAS_NUMERICAS = [
+        "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA",
+        "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA",
+        "CÓDIGO DE PREDIO",
+        "PROMEDIO MÓVIL % PROTEÍNA",
+        "PROMEDIO MÓVIL % GRASA",
+        "PROMEDIO MÓVIL % SOLIDOS TOTALES",
+        "PROMEDIO MÓVIL % UFC/ML X 1000",
+        "PROMEDIO MÓVIL % RCS/ML X 1000",
+        "CERTIFICACIÓN HATO LIBRE DE TUBERCULOSIS ($/LT)",
+        "CERTIFICACIÓN HATO LIBRE DE BRUCELOSIS ($/LT)",
+        "HATO CERTIFICADO EN BPG ($/LT)",
+        "BONIFICACIÓN POR FRIO ($/LT)",
+        "BONIFICACIONES HIGIÉNICAS ($/LT) ",
+        "BONIFICACIONES VOLUNTARIAS ($/LT) ",
+        "DESCUENTO POR TRANSPORTE ($/LT)",
+        "PRECIO PAGADO CALIDAD COMPOSICIONAL POR LITRO DE LECHE CRUDA ($/LT)",
+        "PRECIO POR LITRO DE LECHE CRUDA RESOLUCION 017 DE 2012 ($/LT)",
+        "NÚMERO TOTAL DE LITROS COMPRADOS",
+        "CUOTA DE FOMENTO GANADERO Y LECHERO (CFGL) LEY 89 DE 1993",
+        "TOTAL A PAGAR ($)"
+    ]
+    
+    # Columnas que son NITs/CÉDULAs
+    COLUMNAS_NIT_CEDULA = [
+        "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA",
+        "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA"
+    ]
+    
+    # Todas las columnas esperadas
+    COLUMNAS_ESPERADAS = [
+        "COMPROBANTE DE PAGO",
+        "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA",
+        "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA",
+        "DEPARTAMENTO DEL PREDIO",
+        "MUNICIPIO DEL PREDIO",
+        "VEREDA DEL PREDIO",
+        "CÓDIGO DE PREDIO",
+        "TIPO DE PROVEEDOR",
+        "PERIODO LIQUIDADO",
+        "FECHA DE LIQUIDACIÓN",
+        "PROMEDIO MÓVIL % PROTEÍNA",
+        "PROMEDIO MÓVIL % GRASA",
+        "PROMEDIO MÓVIL % SOLIDOS TOTALES",
+        "PROMEDIO MÓVIL % UFC/ML X 1000",
+        "PROMEDIO MÓVIL % RCS/ML X 1000",
+        "CERTIFICACIÓN HATO LIBRE DE TUBERCULOSIS ($/LT)",
+        "CERTIFICACIÓN HATO LIBRE DE BRUCELOSIS ($/LT)",
+        "HATO CERTIFICADO EN BPG ($/LT)",
+        "CERTIFICACIÓN NTC 6550 (SI/NO)",
+        "CONCEPTO DE PAGO",
+        "BONIFICACIÓN POR FRIO ($/LT)",
+        "BONIFICACIONES HIGIÉNICAS ($/LT) ",
+        "BONIFICACIONES VOLUNTARIAS ($/LT) ",
+        "DESCUENTO POR TRANSPORTE ($/LT)",
+        "PRECIO PAGADO CALIDAD COMPOSICIONAL POR LITRO DE LECHE CRUDA ($/LT)",
+        "PRECIO POR LITRO DE LECHE CRUDA RESOLUCION 017 DE 2012 ($/LT)",
+        "NÚMERO TOTAL DE LITROS COMPRADOS",
+        "CUOTA DE FOMENTO GANADERO Y LECHERO (CFGL) LEY 89 DE 1993",
+        "TOTAL A PAGAR ($)"
+    ]
+    
+    # Columnas EXTRACT que se crean del nombre del archivo
+    COLUMNAS_EXTRACT = [
+        "Extracted_NIT",
+        "Extracted_divipola",
+        "Extracted_usp_codigo",
+        "Extracted_fecha_inicio",
+        "Extracted_fecha_final",
+        "Extracted_periodo_liquidacion_archivo",
+        "Source.Name"
+    ]
+    
+    # Columnas finales para consolidado (esperadas + extract + normalizaciones)
+    COLUMNAS_CONSOLIDADO = COLUMNAS_ESPERADAS + COLUMNAS_EXTRACT + [
+        "DEPARTAMENTO",
+        "MUNICIPIO",
+        "TIPO DE PLANTA",
+        "tipo de planta usp",
+        "agente_provedor_comprador",
+        "TIPO DE PROVEEDOR FINAL",
+        "CREACION_TIPO_PROVEEDOR_FINAL"
+    ]
+
+
+# ============================================================================
+# GESTOR DE LOGS
+# ============================================================================
+class GestorLogs:
+    """Gestiona logs detallados del proceso de consolidación"""
+    
+    def __init__(self, nombre_carpeta: str):
+        self.logs_procesamiento = []
+        self.logs_errores = []
+        self.filas_eliminadas = []
+        self.advertencias = []
+        self.errores_dept_mun = []
+        self.errores_tipo_proveedor = []
+        self.errores_tipo_planta = []
+        self.errores_nit_comprador = []
+        self.errores_usp_no_encontrado = []
+        
+        self.estadisticas = {
+            'archivos_totales': 0,
+            'archivos_procesados': 0,
+            'archivos_descartados': 0,
+            'archivos_descartados_correccion': 0,
+            'registros_totales_leidos': 0,
+            'registros_consolidados': 0,
+            'filas_eliminadas_criticas': 0,
+            'filas_eliminadas_fechas': 0,
+            'filas_eliminadas_numericas': 0,
+            'filas_con_advertencias': 0,
+            'errores_conversion_numerica': 0,
+            'errores_fechas': 0,
+            'errores_rangos': 0,
+            'fechas_normalizadas': 0,
+            'conversiones_numericas': 0,
+            'duplicados_eliminados': 0,
+            'normalizaciones_departamento': 0,
+            'normalizaciones_municipio': 0,
+            'normalizaciones_tipo_proveedor': 0,
+            'errores_normalizacion_dept_mun': 0,
+            'errores_normalizacion_tipo_proveedor': 0,
+            'errores_normalizacion_tipo_planta': 0,
+            'errores_nit_comprador': 0,
+            'errores_usp_no_encontrado': 0,
+            'coincidencias_agente_proveedor': 0,
+            'tiempo_inicio': datetime.now(),
+            'tiempo_fin': None
+        }
+        
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        self.archivo_log = f"CONSOLIDACION_LIQUIDACION_LOG_{timestamp}.log"
+        self.logger = self._configurar_logging()
+    
+    def _configurar_logging(self) -> logging.Logger:
+        """Configura el sistema de logging"""
+        logger = logging.getLogger(self.__class__.__name__)
+        logger.setLevel(logging.DEBUG)
+        
+        fh = logging.FileHandler(self.archivo_log, encoding='utf-8')
+        fh.setLevel(logging.DEBUG)
+        
+        ch = logging.StreamHandler()
+        ch.setLevel(logging.INFO)
+        
+        formatter = logging.Formatter(
+            '%(asctime)s - %(levelname)s - [%(funcName)s] - %(message)s'
+        )
+        
+        fh.setFormatter(formatter)
+        ch.setFormatter(formatter)
+        
+        logger.addHandler(fh)
+        logger.addHandler(ch)
+        
+        return logger
+    
+    def registrar_evento(self, tipo: str, archivo: str, mensaje: str,
+                        severidad: str = "INFO", detalles: str = None):
+        """Registra un evento en el log"""
+        evento = {
+            'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            'tipo': tipo,
+            'archivo': archivo,
+            'mensaje': mensaje,
+            'severidad': severidad,
+            'detalles': detalles or ""
+        }
+        
+        self.logs_procesamiento.append(evento)
+        
+        if severidad in ['ERROR', 'CRITICAL']:
+            self.logs_errores.append(evento)
+        
+        log_msg = f"{tipo} - {archivo}: {mensaje}"
+        
+        if severidad == "INFO":
+            self.logger.info(log_msg)
+        elif severidad == "WARNING":
+            self.logger.warning(log_msg)
+        elif severidad == "ERROR":
+            self.logger.error(log_msg)
+        elif severidad == "CRITICAL":
+            self.logger.critical(log_msg)
+    
+    def registrar_fila_eliminada(self, archivo: str, fila_idx: int, razon: str,
+                                tipo_eliminacion: str, columnas_clave: Dict = None):
+        """Registra una fila eliminada con tipo específico"""
+        self.filas_eliminadas.append({
+            'archivo': archivo,
+            'fila_excel': fila_idx + 2,
+            'tipo_eliminacion': tipo_eliminacion,  # CRITICA, FECHA, NUMERICA
+            'razon': razon,
+            'comprobante': columnas_clave.get('COMPROBANTE DE PAGO', '') if columnas_clave else '',
+            'fecha_liquidacion': columnas_clave.get('FECHA DE LIQUIDACIÓN', '') if columnas_clave else '',
+            'nit_agente': columnas_clave.get('NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA', '') if columnas_clave else '',
+            'nit_proveedor': columnas_clave.get('NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA', '') if columnas_clave else ''
+        })
+    
+    def registrar_advertencia(self, archivo: str, fila_idx: int, columna: str,
+                             mensaje: str, valor_encontrado: str = ""):
+        """Registra una advertencia (fila consolidada pero con issues)"""
+        self.advertencias.append({
+            'archivo': archivo,
+            'fila_excel': fila_idx + 2,
+            'columna': columna,
+            'mensaje': mensaje,
+            'valor_encontrado': valor_encontrado
+        })
+    
+    def incrementar_contador(self, clave: str, cantidad: int = 1):
+        """Incrementa un contador de estadísticas"""
+        if clave in self.estadisticas:
+            self.estadisticas[clave] += cantidad
+    
+    def finalizar_procesamiento(self):
+        """Finaliza el procesamiento y calcula estadísticas finales"""
+        self.estadisticas['tiempo_fin'] = datetime.now()
+        duracion = self.estadisticas['tiempo_fin'] - self.estadisticas['tiempo_inicio']
+        self.estadisticas['duracion_total'] = str(duracion)
+        self.estadisticas['duracion_segundos'] = duracion.total_seconds()
+        
+        self.registrar_evento(
+            "FINALIZACION",
+            "SISTEMA",
+            f"Proceso completado. Duración: {duracion}",
+            "INFO"
+        )
+
+
+# ============================================================================
+# NORMALIZADOR DE TEXTO
+# ============================================================================
+class NormalizadorTexto:
+    """Normaliza texto eliminando acentos y caracteres especiales"""
+    
+    @staticmethod
+    def eliminar_acentos(texto: str) -> str:
+        """Elimina acentos de un texto"""
+        if pd.isna(texto):
+            return ""
+        try:
+            texto_nfd = unicodedata.normalize('NFD', str(texto))
+            return re.sub(r'[\u0300-\u036f]', '', texto_nfd)
+        except Exception:
+            return str(texto)
+    
+    @staticmethod
+    def normalizar_texto_completo(texto: str) -> str:
+        """Normaliza texto: elimina acentos, convierte a mayúsculas, limpia espacios"""
+        if pd.isna(texto) or texto == "":
+            return ""
+        try:
+            texto = str(texto).strip()
+            texto = re.sub(r'[_\s]+', ' ', texto)
+            texto = NormalizadorTexto.eliminar_acentos(texto)
+            return texto.upper()
+        except Exception:
+            return str(texto).upper()
+
+
+# ============================================================================
+# NORMALIZADOR DE FECHAS AVANZADO
+# ============================================================================
+# ============================================================================
+# NORMALIZADOR DE FECHAS AVANZADO - VERSIÓN COMPLETA (IGUAL A LABORATORIO)
+# ============================================================================
+
+class NormalizadorFechasAvanzado:
+    """Normalizador de fechas con patrones múltiples y Excel de excepciones"""
+    
+    def __init__(self, excel_excepciones: Optional[str], hoja_excepciones: str, gestor_logs: GestorLogs):
+        self.gestor_logs = gestor_logs
+        self.excepciones = self._cargar_excepciones(excel_excepciones, hoja_excepciones)
+        self.stats = {'total': 0, 'normalizadas': 0, 'errores': 0}
+        self.FECHA_MIN = datetime(2012, 1, 1)
+        self.FECHA_MAX = datetime.now()
+        
+        gestor_logs.logger.info(f"Normalizador de fechas inicializado con {len(self.excepciones)} excepciones")
+    
+    def _cargar_excepciones(self, excel_path: Optional[str], hoja: str) -> Dict[str, str]:
+        """Carga excepciones desde Excel"""
+        if not excel_path or not os.path.exists(excel_path):
+            self.gestor_logs.registrar_evento(
+                "ADVERTENCIA_CONFIG",
+                "SISTEMA",
+                f"Excel de excepciones no encontrado: {excel_path}",
+                "WARNING"
+            )
+            return {}
+        
+        try:
+            df = pd.read_excel(excel_path, sheet_name=hoja)
+            columna_error = 'Error Encontrado'
+            columna_normalizado = 'Valor Normalizado (DD/MM/YYYY)'
+            
+            if columna_error not in df.columns or columna_normalizado not in df.columns:
+                self.gestor_logs.registrar_evento(
+                    "ERROR_EXCEL_EXCEPCIONES",
+                    "SISTEMA",
+                    f"El Excel no tiene las columnas requeridas en hoja '{hoja}'",
+                    "ERROR"
+                )
+                return {}
+            
+            excepciones = {}
+            for _, row in df.iterrows():
+                error = str(row[columna_error]).strip()
+                normalizado = str(row[columna_normalizado]).strip()
+                
+                if self._validar_formato_ddmmyyyy(normalizado):
+                    excepciones[error] = normalizado
+            
+            self.gestor_logs.logger.info(f"Cargadas {len(excepciones)} excepciones de fechas desde Excel")
+            return excepciones
+            
+        except Exception as e:
+            self.gestor_logs.registrar_evento(
+                "ERROR_CARGAR_EXCEPCIONES",
+                "SISTEMA",
+                f"Error al cargar Excel de excepciones: {e}",
+                "ERROR"
+            )
+            return {}
+    
+    def _validar_formato_ddmmyyyy(self, fecha_str: str) -> bool:
+        """Valida formato DD/MM/YYYY"""
+        try:
+            datetime.strptime(fecha_str, '%d/%m/%Y')
+            return True
+        except:
+            return False
+    
+    def _es_fecha_valida(self, dia: int, mes: int, anio: int) -> bool:
+        """Verifica si una fecha es válida"""
+        try:
+            datetime(anio, mes, dia)
+            return True
+        except:
+            return False
+    
+    def normalizar(self, valor: any, archivo: str = "", fila: int = 0, columna: str = "") -> Dict[str, any]:
+        """Normaliza una fecha usando excepciones y patrones"""
+        self.stats['total'] += 1
+        
+        if pd.isna(valor) or valor == '' or valor is None:
+            return {
+                'normalizado': '',
+                'metodo': 'Valor vacío',
+                'patron': 'nulo',
+                'valido': False
+            }
+        
+        valor_str = str(valor).strip()
+        
+        # 1. Verificar en excepciones Excel (prioridad máxima)
+        if valor_str in self.excepciones:
+            resultado = self.excepciones[valor_str]
+            self.stats['normalizadas'] += 1
+            self.gestor_logs.incrementar_contador('fechas_normalizadas')
+            
+            return {
+                'normalizado': resultado,
+                'metodo': 'Excepción Excel',
+                'patron': 'excepcion_excel',
+                'valido': self._validar_fecha_contra_politicas(resultado)
+            }
+        
+        # 2. Aplicar patrones automáticos (COMPLETOS - 14 PATRONES)
+        patrones = [
+            ('serial_excel', 'Serial de Excel', self._patron_serial_excel),
+            ('aaaa_mm_dd', 'Formato AAAA/MM/DD o AAAA-MM-DD', self._patron_aaaa_mm_dd),
+            ('dd_mm_aa_especial', 'Formato DD_ X _ MM X_ AA_XXXX', self._patron_dd_mm_aa_especial),
+            ('dd_mm_aa', 'Formato DD XX MM YY AA YYYY', self._patron_dd_mm_aa),
+            ('rango_espacios', 'Rango con espacios', self._patron_rango_espacios),
+            ('rango_guion', 'Rango con guión', self._patron_rango_guion),
+            ('rango_A', 'Rango con "A"', self._patron_rango_a),
+            ('rango_AL', 'Rango con "AL"', self._patron_rango_al),
+            ('rango_y', 'Rango con "y"', self._patron_rango_y),
+            ('hora', 'Fecha con hora', self._patron_hora),
+            ('parentesis', 'Paréntesis', self._patron_parentesis),
+            ('formato_us', 'Formato US', self._patron_formato_us),
+            ('iso8601', 'Formato ISO 8601', self._patron_iso8601),
+            ('formato_estandar', 'Formato estándar', self._patron_formato_estandar),
+        ]
+        
+        for nombre_patron, descripcion, funcion_patron in patrones:
+            resultado = funcion_patron(valor_str)
+            if resultado:
+                self.stats['normalizadas'] += 1
+                self.gestor_logs.incrementar_contador('fechas_normalizadas')
+                
+                return {
+                    'normalizado': resultado,
+                    'metodo': descripcion,
+                    'patron': nombre_patron,
+                    'valido': self._validar_fecha_contra_politicas(resultado)
+                }
+        
+        # No se pudo normalizar
+        self.stats['errores'] += 1
+        return {
+            'normalizado': valor_str,
+            'metodo': 'Sin cambios - no se pudo normalizar',
+            'patron': 'error',
+            'valido': False
+        }
+    
+    # ========================================================================
+    # MÉTODOS DE PATRONES (COMPLETOS - 14 PATRONES)
+    # ========================================================================
+    
+    def _patron_serial_excel(self, valor: str) -> Optional[str]:
+        """Convierte serial de Excel a fecha"""
+        try:
+            if valor.isdigit():
+                serial = int(valor)
+                if 1 <= serial <= 73050:
+                    fecha_base = datetime(1899, 12, 30)
+                    fecha_calculada = fecha_base + timedelta(days=serial)
+                    return fecha_calculada.strftime('%d/%m/%Y')
+        except:
+            pass
+        return None
+    
+    def _patron_dd_mm_aa(self, valor: str) -> Optional[str]:
+        """Convierte formato 'DD XX MM YY AA YYYY' a DD/MM/YYYY"""
+        match = re.search(r'DD\s+(\d{1,2})\s+MM\s+(\d{1,2})\s+AA\s+(\d{4})', valor, re.IGNORECASE)
+        if match:
+            dia = match.group(1).zfill(2)
+            mes = match.group(2).zfill(2)
+            anio = match.group(3)
+            resultado = f"{dia}/{mes}/{anio}"
+            
+            try:
+                datetime.strptime(resultado, '%d/%m/%Y')
+                return resultado
+            except:
+                return None
+        return None
+    
+    def _patron_aaaa_mm_dd(self, valor: str) -> Optional[str]:
+        """
+        Convierte formato AAAA/MM/DD o AAAA-MM-DD a DD/MM/YYYY
+        Soporta:
+        - 2024/10/15 → 15/10/2024
+        - 2024-10-15 → 15/10/2024
+        - 2024/10/15 14:30:00 → 15/10/2024 (ignora hora)
+        - 2024-10-15T14:30:00 → 15/10/2024 (formato ISO completo)
+        - 2024/1/5 → 05/01/2024 (con dígitos simples)
+        """
+        # Patrón 1: AAAA/MM/DD o AAAA-MM-DD con posible hora
+        patron1 = r'^(\d{4})[/-](\d{1,2})[/-](\d{1,2})(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$'
+        match = re.match(patron1, valor.strip())
+        
+        if match:
+            anio = match.group(1)
+            mes = match.group(2).zfill(2)
+            dia = match.group(3).zfill(2)
+            
+            resultado = f"{dia}/{mes}/{anio}"
+            
+            try:
+                fecha_obj = datetime.strptime(resultado, '%d/%m/%Y')
+                if self.FECHA_MIN <= fecha_obj <= self.FECHA_MAX:
+                    return resultado
+            except:
+                return None
+        
+        # Patrón 2: Formato ISO 8601 con T
+        patron2 = r'^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}:\d{2}'
+        match2 = re.match(patron2, valor.strip())
+        
+        if match2:
+            anio = match2.group(1)
+            mes = match2.group(2)
+            dia = match2.group(3)
+            
+            resultado = f"{dia}/{mes}/{anio}"
+            
+            try:
+                fecha_obj = datetime.strptime(resultado, '%d/%m/%Y')
+                if self.FECHA_MIN <= fecha_obj <= self.FECHA_MAX:
+                    return resultado
+            except:
+                return None
+        
+        return None
+    
+    def _patron_dd_mm_aa_especial(self, valor: str) -> Optional[str]:
+        """
+        Convierte formato 'DD_ X _ MM X_ AA_XXXX' a DD/MM/YYYY
+        
+        Ejemplos:
+        - DD_ 18 _ MM 12_ AA_2023 → 18/12/2023
+        - DD_05_MM 3_AA_2024 → 05/03/2024
+        - DD_ 1 _ MM 1_ AA_2025 → 01/01/2025
+        """
+        patron = r'DD[_\s]*(\d{1,2})[_\s]*MM[_\s]*(\d{1,2})[_\s]*AA[_\s]*(\d{4})'
+        
+        match = re.search(patron, valor, re.IGNORECASE)
+        
+        if match:
+            dia = match.group(1).zfill(2)
+            mes = match.group(2).zfill(2)
+            anio = match.group(3)
+            
+            resultado = f"{dia}/{mes}/{anio}"
+            
+            try:
+                fecha_obj = datetime.strptime(resultado, '%d/%m/%Y')
+                if self.FECHA_MIN <= fecha_obj <= self.FECHA_MAX:
+                    return resultado
+            except:
+                return None
+        
+        return None
+    
+    def _extraer_fechas_de_rango(self, valor: str) -> Optional[str]:
+        """Extrae todas las fechas de un rango y retorna la última válida"""
+        patron_fecha = r'\d{1,2}[/\-\.]\d{1,2}[/\-\.]\d{2,4}'
+        fechas_encontradas = re.findall(patron_fecha, valor)
+        
+        fechas_normalizadas = []
+        for fecha in fechas_encontradas:
+            fecha_norm = self._normalizar_ddmmyyyy_flexible(fecha)
+            if fecha_norm:
+                try:
+                    partes = fecha_norm.split('/')
+                    if len(partes) == 3:
+                        dia, mes, anio = int(partes[0]), int(partes[1]), int(partes[2])
+                        if self._es_fecha_valida(dia, mes, anio):
+                            fechas_normalizadas.append(fecha_norm)
+                except:
+                    pass
+        
+        return fechas_normalizadas[-1] if fechas_normalizadas else None
+    
+    def _patron_rango_espacios(self, valor: str) -> Optional[str]:
+        """Extrae fecha final de rango separado por espacios"""
+        match = re.search(r'(\d{1,2}/\d{1,2}/\d{2,4})\s+(\d{1,2}/\d{1,2}/\d{2,4})$', valor)
+        if match:
+            return self._extraer_fechas_de_rango(valor)
+        return None
+    
+    def _patron_rango_guion(self, valor: str) -> Optional[str]:
+        """Extrae fecha final de rango separado por guión"""
+        match = re.search(r'(\d{1,2}/\d{1,2}/\d{2,4})\s*-\s*(\d{1,2}/\d{1,2}/\d{2,4})', valor)
+        if match:
+            return self._extraer_fechas_de_rango(valor)
+        return None
+    
+    def _patron_rango_a(self, valor: str) -> Optional[str]:
+        """Extrae fecha final de rango separado por A"""
+        match = re.search(r'(\d{1,2}/\d{1,2}/\d{2,4})\s+[aA]\s+(\d{1,2}/\d{1,2}/\d{2,4})', valor, re.IGNORECASE)
+        if match:
+            return self._extraer_fechas_de_rango(valor)
+        return None
+    
+    def _patron_rango_al(self, valor: str) -> Optional[str]:
+        """Extrae fecha final de rango separado por AL"""
+        match = re.search(r'(\d{1,2}/\d{1,2}/\d{2,4})\s+[aA][lL]\s+(\d{1,2}/\d{1,2}/\d{2,4})', valor, re.IGNORECASE)
+        if match:
+            return self._extraer_fechas_de_rango(valor)
+        return None
+    
+    def _patron_rango_y(self, valor: str) -> Optional[str]:
+        """Extrae fecha final de rango separado por y"""
+        match = re.search(r'(\d{1,2}/\d{1,2}/\d{2,4})\s+y\s+(\d{1,2}/\d{1,2}/\d{2,4})', valor, re.IGNORECASE)
+        if match:
+            return self._extraer_fechas_de_rango(valor)
+        return None
+    
+    def _patron_hora(self, valor: str) -> Optional[str]:
+        """Extrae solo la fecha ignorando la hora"""
+        match = re.match(r'(\d{1,2}/\d{1,2}/\d{2,4})\s+\d{1,2}:\d{2}', valor)
+        if match:
+            fecha = match.group(1)
+            return self._normalizar_ddmmyyyy_flexible(fecha)
+        return None
+    
+    def _patron_parentesis(self, valor: str) -> Optional[str]:
+        """Extrae fecha dentro de paréntesis"""
+        match = re.match(r'\((\d{1,2}/\d{1,2}/\d{2,4})\)', valor)
+        if match:
+            fecha = match.group(1)
+            return self._normalizar_ddmmyyyy_flexible(fecha)
+        return None
+    
+    def _patron_formato_us(self, valor: str) -> Optional[str]:
+        """Detecta y convierte formato MM/DD/YYYY a DD/MM/YYYY"""
+        match = re.match(r'(\d{1,2})/(\d{1,2})/(\d{4})$', valor)
+        if match:
+            parte1 = int(match.group(1))
+            parte2 = int(match.group(2))
+            anio = match.group(3)
+            
+            # Si parte1 <= 12 y parte2 > 12, es formato US
+            if parte1 <= 12 and parte2 > 12:
+                mes = str(parte1).zfill(2)
+                dia = str(parte2).zfill(2)
+                return f"{dia}/{mes}/{anio}"
+        return None
+    
+    def _patron_iso8601(self, valor: str) -> Optional[str]:
+        """Convierte formato ISO 8601 (YYYY-MM-DD) a DD/MM/YYYY"""
+        patterns = [
+            r'(\d{4})-(\d{2})-(\d{2})',
+            r'(\d{4})(\d{2})(\d{2})$'
+        ]
+        
+        for pattern in patterns:
+            match = re.match(pattern, valor)
+            if match:
+                anio = match.group(1)
+                mes = match.group(2)
+                dia = match.group(3)
+                return f"{dia}/{mes}/{anio}"
+        return None
+    
+    def _patron_formato_estandar(self, valor: str) -> Optional[str]:
+        """Normaliza formatos estándar con diferentes separadores"""
+        separadores = r'[/\-\\\.]'
+        match = re.match(rf'^(\d{{1,2}}){separadores}(\d{{1,2}}){separadores}(\d{{2,4}})$', valor)
+        
+        if match:
+            dia = match.group(1).zfill(2)
+            mes = match.group(2).zfill(2)
+            anio = match.group(3)
+            
+            if len(anio) == 2:
+                anio_int = int(anio)
+                anio = '20' + anio if anio_int <= 30 else '19' + anio
+            
+            resultado = f"{dia}/{mes}/{anio}"
+            
+            try:
+                datetime.strptime(resultado, '%d/%m/%Y')
+                return resultado
+            except:
+                return None
+        return None
+    
+    def _normalizar_ddmmyyyy_flexible(self, fecha: str) -> Optional[str]:
+        """Normaliza formato DD/MM/YYYY asegurando ceros a la izquierda y años completos"""
+        separadores = r'[/\-\\\.]'
+        match = re.match(rf'^(\d{{1,2}}){separadores}(\d{{1,2}}){separadores}(\d{{2,4}})$', fecha)
+        
+        if match:
+            dia = match.group(1).zfill(2)
+            mes = match.group(2).zfill(2)
+            anio = match.group(3)
+            
+            if len(anio) == 2:
+                anio_int = int(anio)
+                anio = '20' + anio if anio_int <= 30 else '19' + anio
+            
+            return f"{dia}/{mes}/{anio}"
+        return fecha
+    
+    def _validar_fecha_contra_politicas(self, fecha_str: str) -> bool:
+        """Valida que la fecha esté en el rango permitido (2012-actual)"""
+        try:
+            fecha = datetime.strptime(fecha_str, '%d/%m/%Y')
+            return self.FECHA_MIN <= fecha <= self.FECHA_MAX
+        except:
+            return False
+
+# ============================================================================
+# VALIDADOR NUMÉRICO
+# ============================================================================
+class ValidadorNumerico:
+    """Valida y convierte valores numéricos con limpieza de caracteres especiales"""
+    
+    def __init__(self, gestor_logs: GestorLogs):
+        self.gestor_logs = gestor_logs
+        self.stats = {'total': 0, 'convertidos': 0, 'errores': 0}
+    
+    def limpiar_y_convertir(self, valor: any, es_nit_cedula: bool = False) -> Tuple[Optional[float], str]:
+        """
+        Intenta convertir un valor a numérico
+        Retorna: (valor_numerico, tipo_error)
+        tipo_error puede ser: "", "no_numerico"
+        """
+        self.stats['total'] += 1
+        
+        if pd.isna(valor) or valor == '' or valor is None:
+            return None, ""
+        
+        valor_str = str(valor).strip()
+        
+        # Para NITs/Cédulas, limpiar caracteres especiales
+        if es_nit_cedula:
+            valor_limpio = re.sub(r'[^\d]', '', valor_str)
+            if valor_limpio:
+                try:
+                    valor_numerico = float(valor_limpio)
+                    self.stats['convertidos'] += 1
+                    self.gestor_logs.incrementar_contador('conversiones_numericas')
+                    return valor_numerico, ""
+                except:
+                    self.stats['errores'] += 1
+                    return None, "no_numerico"
+            else:
+                self.stats['errores'] += 1
+                return None, "no_numerico"
+        
+        # Para otras columnas numéricas
+        try:
+            valor_numerico = float(valor_str)
+            self.stats['convertidos'] += 1
+            self.gestor_logs.incrementar_contador('conversiones_numericas')
+            return valor_numerico, ""
+        except:
+            self.stats['errores'] += 1
+            return None, "no_numerico"
+
+
+# ============================================================================
+# CARGADOR DE CONFIGURACIONES
+# ============================================================================
+class CargadorConfiguraciones:
+    """Carga archivos de configuración desde Excel"""
+    
+    def __init__(self, config_dir: str, gestor_logs: GestorLogs):
+        self.config_dir = config_dir
+        self.gestor_logs = gestor_logs
+        self.validaciones_rangos = {}
+        self.columnas_obligatorias = {}
+        
+        # DataFrames de normalización
+        self.norm_dept_mun_df = pd.DataFrame()
+        self.norm_tipo_proveedor_df = pd.DataFrame()
+        self.norm_tipo_planta_df = pd.DataFrame()
+    
+    def verificar_archivos_config(self) -> Tuple[bool, List[str]]:
+        """Verifica existencia de archivos de configuración"""
+        if not os.path.exists(self.config_dir):
+            return False, [f"❌ ERROR CRÍTICO: Carpeta '{self.config_dir}' no existe"]
+        
+        archivos_requeridos = [
+            ConfiguracionConsolidacion.MAPEO_CABECEROS_FILE,
+            ConfiguracionConsolidacion.VALIDACIONES_RANGOS_FILE,
+            ConfiguracionConsolidacion.EXCEPCIONES_FECHAS_FILE,
+            ConfiguracionConsolidacion.NORMALIZADOR_DEPT_MUN_FILE,
+            ConfiguracionConsolidacion.NORMALIZADOR_TIPO_PROVEEDOR_FILE,
+            ConfiguracionConsolidacion.NORMALIZADOR_TIPO_PLANTA_FILE
+        ]
+        
+        faltantes = []
+        for archivo in archivos_requeridos:
+            path_completo = os.path.join(self.config_dir, archivo)
+            if not os.path.exists(path_completo):
+                faltantes.append(f"❌ ERROR: Falta archivo: {archivo}")
+        
+        return (len(faltantes) == 0, faltantes)
+    
+    def cargar_normalizacion_dept_mun(self) -> bool:
+        """Carga normalización de departamentos y municipios"""
+        archivo_path = os.path.join(
+            self.config_dir,
+            ConfiguracionConsolidacion.NORMALIZADOR_DEPT_MUN_FILE
+        )
+        
+        try:
+            self.norm_dept_mun_df = pd.read_excel(archivo_path)
+            
+            # Verificar columnas requeridas (nombres reales del archivo)
+            columnas_req = ['DEPARTAMEN_PREDIO/MUNICIPIO_PREDIO', 'DEPARTAMENTO_predio_norm', 'MUNICIPIO_predio_norm']
+            if not all(col in self.norm_dept_mun_df.columns for col in columnas_req):
+                self.gestor_logs.registrar_evento(
+                    "ERROR_CONFIG",
+                    ConfiguracionConsolidacion.NORMALIZADOR_DEPT_MUN_FILE,
+                    f"Faltan columnas requeridas: {columnas_req}. Columnas encontradas: {list(self.norm_dept_mun_df.columns)}",
+                    "ERROR"
+                )
+                return False
+
+            # Renombrar columnas a los nombres esperados por el código
+            self.norm_dept_mun_df = self.norm_dept_mun_df.rename(columns={
+                'DEPARTAMENTO_predio_norm': 'DEPARTAMENTO_NORMALIZADO',
+                'MUNICIPIO_predio_norm': 'MUNICIPIO_NORMALIZADO'
+            })
+            
+            # Normalizar clave de búsqueda
+            self.norm_dept_mun_df['DEPARTAMEN_PREDIO/MUNICIPIO_PREDIO'] = (
+                self.norm_dept_mun_df['DEPARTAMEN_PREDIO/MUNICIPIO_PREDIO']
+                .astype(str)
+                .apply(NormalizadorTexto.normalizar_texto_completo)
+            )
+            
+            self.gestor_logs.logger.info(
+                f"✅ Cargadas {len(self.norm_dept_mun_df)} normalizaciones de departamento/municipio"
+            )
+            return True
+            
+        except Exception as e:
+            self.gestor_logs.registrar_evento(
+                "ERROR_CARGAR_DEPT_MUN",
+                ConfiguracionConsolidacion.NORMALIZADOR_DEPT_MUN_FILE,
+                f"Error: {str(e)}",
+                "ERROR"
+            )
+            return False
+    
+    def cargar_normalizacion_tipo_proveedor(self) -> bool:
+        """Carga normalización de tipo de proveedor"""
+        archivo_path = os.path.join(
+            self.config_dir,
+            ConfiguracionConsolidacion.NORMALIZADOR_TIPO_PROVEEDOR_FILE
+        )
+        
+        try:
+            self.norm_tipo_proveedor_df = pd.read_excel(archivo_path)
+            
+            # Verificar columnas requeridas
+            columnas_req = ['TIPO DE PROVEEDOR DE LECHE CRUDA', 'CORECCION TIPO DE PROVEEDOR']
+            if not all(col in self.norm_tipo_proveedor_df.columns for col in columnas_req):
+                self.gestor_logs.registrar_evento(
+                    "ERROR_CONFIG",
+                    ConfiguracionConsolidacion.NORMALIZADOR_TIPO_PROVEEDOR_FILE,
+                    f"Faltan columnas requeridas: {columnas_req}",
+                    "ERROR"
+                )
+                return False
+            
+            # Normalizar clave de búsqueda
+            self.norm_tipo_proveedor_df['TIPO DE PROVEEDOR DE LECHE CRUDA'] = (
+                self.norm_tipo_proveedor_df['TIPO DE PROVEEDOR DE LECHE CRUDA']
+                .astype(str)
+                .apply(NormalizadorTexto.normalizar_texto_completo)
+            )
+            
+            self.gestor_logs.logger.info(
+                f"✅ Cargadas {len(self.norm_tipo_proveedor_df)} normalizaciones de tipo proveedor"
+            )
+            return True
+            
+        except Exception as e:
+            self.gestor_logs.registrar_evento(
+                "ERROR_CARGAR_TIPO_PROV",
+                ConfiguracionConsolidacion.NORMALIZADOR_TIPO_PROVEEDOR_FILE,
+                f"Error: {str(e)}",
+                "ERROR"
+            )
+            return False
+    
+    def cargar_normalizacion_tipo_planta(self) -> bool:
+        """Carga normalización de tipo de planta (cruce por NIT)"""
+        archivo_path = os.path.join(
+            self.config_dir,
+            ConfiguracionConsolidacion.NORMALIZADOR_TIPO_PLANTA_FILE
+        )
+        
+        try:
+            self.norm_tipo_planta_df = pd.read_excel(archivo_path)
+            
+            # Verificar columnas requeridas
+            columnas_req = ['NIT', 'TIPO DE PLANTA']
+            if not all(col in self.norm_tipo_planta_df.columns for col in columnas_req):
+                self.gestor_logs.registrar_evento(
+                    "ERROR_CONFIG",
+                    ConfiguracionConsolidacion.NORMALIZADOR_TIPO_PLANTA_FILE,
+                    f"Faltan columnas requeridas: {columnas_req}",
+                    "ERROR"
+                )
+                return False
+            
+            # Limpiar NITs (solo dígitos)
+            self.norm_tipo_planta_df['NIT'] = (
+                self.norm_tipo_planta_df['NIT']
+                .astype(str)
+                .str.replace(r'[^\d]', '', regex=True)
+            )
+            
+            self.gestor_logs.logger.info(
+                f"✅ Cargadas {len(self.norm_tipo_planta_df)} normalizaciones de tipo planta (NIT)"
+            )
+            return True
+            
+        except Exception as e:
+            self.gestor_logs.registrar_evento(
+                "ERROR_CARGAR_TIPO_PLANTA",
+                ConfiguracionConsolidacion.NORMALIZADOR_TIPO_PLANTA_FILE,
+                f"Error: {str(e)}",
+                "ERROR"
+            )
+            return False
+    
+    def cargar_columnas_obligatorias(self) -> bool:
+        """Carga definición de columnas obligatorias desde cabeceros_mapeo.xlsx"""
+        archivo_path = os.path.join(
+            self.config_dir,
+            ConfiguracionConsolidacion.MAPEO_CABECEROS_FILE
+        )
+        
+        try:
+            # Configuración por defecto para liquidación
+            self.columnas_obligatorias = {
+                'COMPROBANTE DE PAGO': {'severidad': 'CRITICA', 'accion': 'ELIMINAR_FILA'},
+                'NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA': {'severidad': 'CRITICA', 'accion': 'ELIMINAR_FILA'},
+                'NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA': {'severidad': 'CRITICA', 'accion': 'ELIMINAR_FILA'},
+                'FECHA DE LIQUIDACIÓN': {'severidad': 'CRITICA', 'accion': 'ELIMINAR_FILA'},
+                'TOTAL A PAGAR ($)': {'severidad': 'CRITICA', 'accion': 'ELIMINAR_FILA'}
+            }
+            
+            self.gestor_logs.logger.info(
+                f"Cargadas {len(self.columnas_obligatorias)} columnas obligatorias (configuración por defecto)"
+            )
+            return True
+            
+        except Exception as e:
+            self.gestor_logs.registrar_evento(
+                "ERROR_CARGAR_COLUMNAS_OBLIGATORIAS",
+                "cabeceros_mapeo.xlsx",
+                f"Error: {str(e)}",
+                "ERROR"
+            )
+            return False
+    
+    def cargar_validaciones_rangos(self) -> bool:
+        """Carga validaciones de rangos desde validaciones_rangos.xlsx"""
+        # Por simplicidad, usar configuración por defecto
+        self.validaciones_rangos = {}
+        self.gestor_logs.logger.info("Validaciones de rangos: usando configuración por defecto (sin validaciones)")
+        return True
+    
+    def obtener_path_excepciones_fechas(self) -> str:
+        """Retorna path del archivo de excepciones de fechas"""
+        return os.path.join(
+            self.config_dir,
+            ConfiguracionConsolidacion.EXCEPCIONES_FECHAS_FILE
+        )
+    
+    def obtener_columnas_criticas(self) -> List[str]:
+        """Retorna lista de columnas con severidad CRITICA"""
+        return [
+            col for col, info in self.columnas_obligatorias.items()
+            if info['severidad'] == 'CRITICA'
+        ]
+    
+    def obtener_columnas_advertencia(self) -> List[str]:
+        """Retorna lista de columnas con severidad ADVERTENCIA"""
+        return [
+            col for col, info in self.columnas_obligatorias.items()
+            if info['severidad'] == 'ADVERTENCIA'
+        ]
+
+
+# ============================================================================
+# PROCESADOR DE ARCHIVOS
+# ============================================================================
+class ProcesadorArchivos:
+    """Procesa archivos Excel aplicando todas las validaciones"""
+    
+    def __init__(self, configuraciones: CargadorConfiguraciones, gestor_logs: GestorLogs):
+        self.config = ConfiguracionConsolidacion()
+        self.configuraciones = configuraciones
+        self.gestor_logs = gestor_logs
+        
+        # Obtener columnas desde configuración
+        self.columnas_criticas = configuraciones.obtener_columnas_criticas()
+        self.columnas_advertencia = configuraciones.obtener_columnas_advertencia()
+        
+        # Inicializar normalizadores
+        self.normalizador_fechas = NormalizadorFechasAvanzado(
+            configuraciones.obtener_path_excepciones_fechas(),
+            self.config.HOJA_EXCEPCIONES_FECHAS,
+            gestor_logs
+        )
+        
+        self.validador_numerico = ValidadorNumerico(gestor_logs)
+    
+    def verificar_hoja_requerida(self, filepath: str) -> Tuple[bool, str]:
+        """Verifica si el archivo contiene la hoja requerida"""
+        try:
+            xls = pd.ExcelFile(filepath)
+            hojas = xls.sheet_names
+            
+            variaciones = [
+                self.config.HOJA_REQUERIDA,
+                "REG.LIQUIDACIÓN LECHE",
+                "REG LIQUIDACION LECHE"
+            ]
+            
+            for hoja in hojas:
+                hoja_norm = " ".join(hoja.split()).upper()
+                for variacion in variaciones:
+                    if hoja_norm == variacion.upper():
+                        return True, hoja
+            
+            return False, ""
+        except:
+            return False, ""
+    
+    def procesar_archivo(self, filepath: str) -> Dict:
+        """Procesa un archivo Excel completo"""
+        filename = os.path.basename(filepath)
+        
+        resultado = {
+            'filename': filename,
+            'filepath': filepath,
+            'procesado': False,
+            'registros_leidos': 0,
+            'registros_validos': 0,
+            'filas_eliminadas': 0,
+            'advertencias': 0,
+            'errores_conversion_numerica': [],
+            'errores_fechas': [],
+            'errores_validacion': [],
+            'errores_dept_mun': 0,
+            'errores_tipo_proveedor': 0,
+            'errores_tipo_planta': 0,
+            'errores_nit_comprador': 0,
+            'dataframe': None
+        }
+        
+        try:
+            # 1. Verificar hoja requerida
+            tiene_hoja, nombre_hoja = self.verificar_hoja_requerida(filepath)
+            if not tiene_hoja:
+                resultado['errores_conversion_numerica'].append({
+                    'tipo': 'HOJA_NO_ENCONTRADA',
+                    'mensaje': f"No contiene la hoja '{self.config.HOJA_REQUERIDA}'"
+                })
+                return resultado
+            
+            # 2. Leer archivo
+            df_pandas = pd.read_excel(
+                filepath,
+                sheet_name=nombre_hoja,
+                dtype=str,
+                na_values=[''],
+                keep_default_na=False
+            )
+            
+            # Eliminar filas completamente vacías
+            df_pandas = df_pandas.dropna(how='all')
+            
+            if df_pandas.empty:
+                resultado['errores_conversion_numerica'].append({
+                    'tipo': 'ARCHIVO_VACIO',
+                    'mensaje': 'El archivo no contiene datos'
+                })
+                return resultado
+            
+            resultado['registros_leidos'] = len(df_pandas)
+            self.gestor_logs.incrementar_contador('registros_totales_leidos', len(df_pandas))
+            
+            # 3. Convertir a Polars
+            try:
+                df = pl.from_pandas(df_pandas)
+            except Exception as e:
+                self.gestor_logs.logger.error(f"Error convirtiendo a Polars: {str(e)}")
+                df_pandas_str = df_pandas.astype(str)
+                df = pl.from_pandas(df_pandas_str)
+            
+            # 4. Validar columnas críticas presentes
+            columnas_faltantes = [
+                col for col in self.columnas_criticas
+                if col not in df.columns
+            ]
+            
+            if columnas_faltantes:
+                resultado['errores_conversion_numerica'].append({
+                    'tipo': 'COLUMNAS_CRITICAS_FALTANTES',
+                    'mensaje': f"Faltan columnas críticas: {', '.join(columnas_faltantes)}"
+                })
+                return resultado
+            
+            # 5. Validar y convertir columnas numéricas
+            df, errores_numericos = self._validar_y_convertir_numericas(df, filename)
+            resultado['errores_conversion_numerica'].extend(errores_numericos)
+            resultado['filas_eliminadas'] += len(errores_numericos)
+            
+            if df.is_empty():
+                return resultado
+            
+            # 6. Normalizar fechas
+            df, errores_fechas = self._normalizar_fechas(df, filename)
+            resultado['errores_fechas'].extend(errores_fechas)
+            
+            if df.is_empty():
+                return resultado
+            
+            # 7. Validar columnas críticas NO vacías
+            df = self._validar_columnas_criticas(df, filename)
+            
+            if df.is_empty():
+                return resultado
+            
+            # 8. Agregar columnas EXTRACT del nombre del archivo
+            df = self._agregar_columnas_extract(df, filename)
+            
+            # 9. Aplicar normalizaciones de liquidación
+            df, errores_norm = self._aplicar_normalizaciones_liquidacion(df, filename)
+            resultado['errores_dept_mun'] = errores_norm['dept_mun']
+            resultado['errores_tipo_proveedor'] = errores_norm['tipo_proveedor']
+            resultado['errores_tipo_planta'] = errores_norm['tipo_planta']
+            resultado['errores_nit_comprador'] = errores_norm['nit_comprador']
+            
+            # Éxito
+            resultado['procesado'] = True
+            resultado['registros_validos'] = len(df)
+            resultado['dataframe'] = df
+            
+            self.gestor_logs.incrementar_contador('archivos_procesados')
+            self.gestor_logs.registrar_evento(
+                "ARCHIVO_PROCESADO",
+                filename,
+                f"Procesado: {len(df)} registros válidos de {resultado['registros_leidos']} leídos",
+                "INFO"
+            )
+            
+        except Exception as e:
+            resultado['errores_conversion_numerica'].append({
+                'tipo': 'ERROR_PROCESAMIENTO',
+                'archivo': filename,
+                'mensaje': f"Error crítico: {str(e)}"
+            })
+            self.gestor_logs.registrar_evento(
+                "ERROR_CRITICO",
+                filename,
+                f"Error: {str(e)}",
+                "ERROR",
+                traceback.format_exc()
+            )
+        
+        return resultado
+    
+    def _validar_y_convertir_numericas(self, df: pl.DataFrame, filename: str) -> Tuple[pl.DataFrame, List[Dict]]:
+        """Valida y convierte columnas numéricas"""
+        errores = []
+        indices_eliminar = set()
+        
+        for col in self.config.COLUMNAS_NUMERICAS:
+            if col not in df.columns:
+                continue
+            
+            es_nit_cedula = col in self.config.COLUMNAS_NIT_CEDULA
+            
+            for idx in range(len(df)):
+                valor = df[col][idx]
+                
+                if pd.isna(valor) or str(valor).strip() == '':
+                    continue
+                
+                # Intentar convertir
+                valor_numerico, tipo_error = self.validador_numerico.limpiar_y_convertir(valor, es_nit_cedula)
+                
+                if tipo_error:
+                    # No se pudo convertir - ELIMINAR FILA
+                    indices_eliminar.add(idx)
+                    
+                    try:
+                        row_data = dict(zip(df.columns, df.row(idx)))
+                    except:
+                        row_data = {}
+                    
+                    self.gestor_logs.registrar_fila_eliminada(
+                        filename,
+                        idx,
+                        f"Valor no numérico en '{col}': '{valor}'",
+                        "NUMERICA",
+                        row_data
+                    )
+                    
+                    errores.append({
+                        'tipo': 'NO_NUMERICO',
+                        'archivo': filename,
+                        'fila': idx + 2,
+                        'columna': col,
+                        'valor_original': str(valor),
+                        'mensaje': 'Valor contiene texto o caracteres especiales no convertibles'
+                    })
+                    
+                    self.gestor_logs.incrementar_contador('errores_conversion_numerica')
+                    self.gestor_logs.incrementar_contador('filas_eliminadas_numericas')
+        
+        # Eliminar filas problemáticas
+        if indices_eliminar:
+            mask = [i not in indices_eliminar for i in range(len(df))]
+            df = df.filter(pl.Series(mask))
+            
+            self.gestor_logs.logger.info(
+                f"Eliminadas {len(indices_eliminar)} filas por valores no numéricos en {filename}"
+            )
+        
+        # Limpiar columnas numéricas restantes (NITs principalmente)
+        for col in self.config.COLUMNAS_NIT_CEDULA:
+            if col in df.columns:
+                try:
+                    df = df.with_columns(
+                        pl.col(col)
+                        .cast(pl.Utf8)
+                        .str.replace_all(r'[^\d]', '')
+                        .alias(col)
+                    )
+                    self.gestor_logs.incrementar_contador('conversiones_numericas', len(df))
+                except:
+                    pass
+        
+        return df, errores
+    
+    def _normalizar_fechas(self, df: pl.DataFrame, filename: str) -> Tuple[pl.DataFrame, List[Dict]]:
+        """Normaliza fechas"""
+        errores = []
+        indices_eliminar = set()
+        
+        for col_fecha in self.config.COLUMNAS_FECHAS:
+            if col_fecha not in df.columns:
+                continue
+            
+            es_critica = (col_fecha == "FECHA DE LIQUIDACIÓN")
+            
+            for idx in range(len(df)):
+                if idx in indices_eliminar:
+                    continue
+                
+                valor = df[col_fecha][idx]
+                
+                if pd.isna(valor) or str(valor).strip() == '':
+                    if es_critica:
+                        indices_eliminar.add(idx)
+                        try:
+                            row_data = dict(zip(df.columns, df.row(idx)))
+                        except:
+                            row_data = {}
+                        
+                        self.gestor_logs.registrar_fila_eliminada(
+                            filename,
+                            idx,
+                            "FECHA DE LIQUIDACIÓN vacía",
+                            "FECHA",
+                            row_data
+                        )
+                    continue
+                
+                # Intentar normalizar
+                resultado_norm = self.normalizador_fechas.normalizar(valor)
+                
+                if resultado_norm['valido']:
+                    # Actualizar con fecha normalizada
+                    df = df.with_columns(
+                        pl.when(pl.arange(0, len(df)) == idx)
+                        .then(pl.lit(resultado_norm['normalizado']))
+                        .otherwise(pl.col(col_fecha))
+                        .alias(col_fecha)
+                    )
+                    self.gestor_logs.incrementar_contador('fechas_normalizadas')
+                else:
+                    # No se pudo normalizar
+                    if es_critica:
+                        # ELIMINAR FILA
+                        indices_eliminar.add(idx)
+                        try:
+                            row_data = dict(zip(df.columns, df.row(idx)))
+                        except:
+                            row_data = {}
+                        
+                        self.gestor_logs.registrar_fila_eliminada(
+                            filename,
+                            idx,
+                            f"FECHA DE LIQUIDACIÓN no válida: '{valor}'",
+                            "FECHA",
+                            row_data
+                        )
+                        
+                        errores.append({
+                            'tipo': 'FECHA_INVALIDA',
+                            'archivo': filename,
+                            'fila': idx + 2,
+                            'columna': col_fecha,
+                            'valor_original': str(valor),
+                            'metodo_aplicado': resultado_norm['metodo'],
+                            'mensaje': 'No se pudo normalizar o está fuera de rango (2012-actual)'
+                        })
+                        
+                        self.gestor_logs.incrementar_contador('errores_fechas')
+                        self.gestor_logs.incrementar_contador('filas_eliminadas_fechas')
+        
+        # Eliminar filas problemáticas
+        if indices_eliminar:
+            mask = [i not in indices_eliminar for i in range(len(df))]
+            df = df.filter(pl.Series(mask))
+            
+            self.gestor_logs.logger.info(
+                f"Eliminadas {len(indices_eliminar)} filas por fechas inválidas en {filename}"
+            )
+        
+        return df, errores
+    
+    def _validar_columnas_criticas(self, df: pl.DataFrame, filename: str) -> pl.DataFrame:
+        """Valida que columnas críticas no estén vacías"""
+        indices_eliminar = set()
+        
+        for col in self.columnas_criticas:
+            if col not in df.columns:
+                continue
+            
+            for idx in range(len(df)):
+                if idx in indices_eliminar:
+                    continue
+                
+                valor = df[col][idx]
+                
+                if pd.isna(valor) or str(valor).strip() == '':
+                    indices_eliminar.add(idx)
+                    
+                    try:
+                        row_data = dict(zip(df.columns, df.row(idx)))
+                    except:
+                        row_data = {}
+                    
+                    self.gestor_logs.registrar_fila_eliminada(
+                        filename,
+                        idx,
+                        f"Columna crítica '{col}' está vacía",
+                        "CRITICA",
+                        row_data
+                    )
+                    
+                    self.gestor_logs.incrementar_contador('filas_eliminadas_criticas')
+        
+        # Eliminar filas
+        if indices_eliminar:
+            mask = [i not in indices_eliminar for i in range(len(df))]
+            df = df.filter(pl.Series(mask))
+            
+            self.gestor_logs.logger.info(
+                f"Eliminadas {len(indices_eliminar)} filas por columnas críticas vacías en {filename}"
+            )
+        
+        return df
+    
+    def _agregar_columnas_extract(self, df: pl.DataFrame, filename: str) -> pl.DataFrame:
+        """Agrega columnas EXTRACT del nombre del archivo"""
+        # Patrón: NIT-DIVIPOLA-CODUSP-TIPO-FECHAINICIO-FECHAFINAL
+        patron = r'^(\d+)-(\d+)-(\d+)-([A-Z]+)-(\d{4}-\d{2}-\d{2})-(\d{4}-\d{2}-\d{2})'
+        match = re.match(patron, filename)
+        
+        if match:
+            df = df.with_columns([
+                pl.lit(int(match.group(1))).alias("Extracted_NIT"),
+                pl.lit(int(match.group(2))).alias("Extracted_divipola"),
+                pl.lit(match.group(3)).alias("Extracted_usp_codigo"),
+                pl.lit(match.group(5)).alias("Extracted_fecha_inicio"),
+                pl.lit(match.group(6)).alias("Extracted_fecha_final"),
+                pl.lit(f"{match.group(5)} a {match.group(6)}").alias("Extracted_periodo_liquidacion_archivo"),
+                pl.lit(filename).alias("Source.Name")
+            ])
+        else:
+            # Valores por defecto
+            df = df.with_columns([
+                pl.lit(None).alias("Extracted_NIT"),
+                pl.lit(None).alias("Extracted_divipola"),
+                pl.lit(None).alias("Extracted_usp_codigo"),
+                pl.lit(None).alias("Extracted_fecha_inicio"),
+                pl.lit(None).alias("Extracted_fecha_final"),
+                pl.lit(None).alias("Extracted_periodo_liquidacion_archivo"),
+                pl.lit(filename).alias("Source.Name")
+            ])
+        
+        return df
+    
+    def _aplicar_normalizaciones_liquidacion(self, df: pl.DataFrame, filename: str) -> Tuple[pl.DataFrame, Dict]:
+        """
+        Aplica normalizaciones específicas de liquidación:
+        1. Departamento/Municipio
+        2. Tipo de Proveedor
+        3. Tipo de Planta (cruce por NIT)
+        
+        Retorna: (df_normalizado, dict_errores)
+        """
+        errores = {
+            'dept_mun': 0,
+            'tipo_proveedor': 0,
+            'tipo_planta': 0,
+            'nit_comprador': 0
+        }
+        
+        # 1. Crear clave geográfica
+        df = df.with_columns([
+            (pl.col("DEPARTAMENTO DEL PREDIO").fill_null("DESCONOCIDO").cast(pl.Utf8).str.strip_chars().str.to_uppercase() +
+             pl.lit("/") +
+             pl.col("MUNICIPIO DEL PREDIO").fill_null("DESCONOCIDO").cast(pl.Utf8).str.strip_chars().str.to_uppercase())
+            .alias("CLAVE_GEO")
+        ])
+        
+        # Normalizar clave geográfica (quitar acentos, mayúsculas)
+        df = df.with_columns([
+            pl.col("CLAVE_GEO").map_elements(
+                lambda x: NormalizadorTexto.normalizar_texto_completo(x) if x else "",
+                return_dtype=pl.Utf8
+            ).alias("CLAVE_GEO")
+        ])
+        
+        # 2. Normalización Departamento/Municipio
+        df, errores_dept_mun = self._normalizar_departamento_municipio(df, filename)
+        errores['dept_mun'] = errores_dept_mun
+        
+        # 3. Normalización Tipo de Proveedor
+        df, errores_tipo_prov = self._normalizar_tipo_proveedor(df, filename)
+        errores['tipo_proveedor'] = errores_tipo_prov
+        
+        # 4. Normalización Tipo de Planta (cruce por NIT)
+        df, errores_tipo_planta = self._normalizar_tipo_planta(df, filename)
+        errores['tipo_planta'] = errores_tipo_planta
+        
+        return df, errores
+    
+    def _normalizar_departamento_municipio(self, df: pl.DataFrame, filename: str) -> Tuple[pl.DataFrame, int]:
+        """Normaliza departamento y municipio mediante cruce con base de normalización"""
+        norm_df = self.configuraciones.norm_dept_mun_df
+        
+        if norm_df.empty:
+            self.gestor_logs.logger.warning("⚠️ Base de normalización Dept/Mun vacía, saltando normalización")
+            df = df.with_columns([
+                pl.lit(None).alias("DEPARTAMENTO"),
+                pl.lit(None).alias("MUNICIPIO")
+            ])
+            return df, 0
+        
+        # Convertir base de normalización a Polars
+        norm_pl = pl.from_pandas(norm_df)
+        
+        # Join
+        df = df.join(
+            norm_pl.select([
+                "DEPARTAMEN_PREDIO/MUNICIPIO_PREDIO",
+                "DEPARTAMENTO_NORMALIZADO",
+                "MUNICIPIO_NORMALIZADO"
+            ]),
+            left_on="CLAVE_GEO",
+            right_on="DEPARTAMEN_PREDIO/MUNICIPIO_PREDIO",
+            how="left"
+        )
+        
+        # Renombrar columnas
+        df = df.rename({
+            "DEPARTAMENTO_NORMALIZADO": "DEPARTAMENTO",
+            "MUNICIPIO_NORMALIZADO": "MUNICIPIO"
+        })
+        
+        # Registrar errores (valores sin normalizar)
+        errores_dept_mun = df.filter(pl.col("DEPARTAMENTO").is_null())
+        num_errores = len(errores_dept_mun)
+        
+        if num_errores > 0:
+            self.gestor_logs.logger.warning(
+                f"⚠️ {num_errores} registros sin normalización Dept/Mun en {filename}"
+            )
+            self.gestor_logs.incrementar_contador('errores_normalizacion_dept_mun', num_errores)
+            
+            # Guardar errores para reporte
+            for idx in range(min(num_errores, 1000)):
+                row = errores_dept_mun.row(idx, named=True)
+                self.gestor_logs.errores_dept_mun.append({
+                    'Archivo': filename,
+                    'DEPARTAMENTO DEL PREDIO': row.get('DEPARTAMENTO DEL PREDIO', ''),
+                    'MUNICIPIO DEL PREDIO': row.get('MUNICIPIO DEL PREDIO', '')
+                })
+        
+        self.gestor_logs.incrementar_contador('normalizaciones_departamento', len(df) - num_errores)
+        self.gestor_logs.incrementar_contador('normalizaciones_municipio', len(df) - num_errores)
+        
+        return df, num_errores
+    
+    def _normalizar_tipo_proveedor(self, df: pl.DataFrame, filename: str) -> Tuple[pl.DataFrame, int]:
+        """Normaliza tipo de proveedor mediante cruce con base de normalización"""
+        norm_df = self.configuraciones.norm_tipo_proveedor_df
+        
+        if norm_df.empty:
+            self.gestor_logs.logger.warning("⚠️ Base de normalización Tipo Proveedor vacía, saltando normalización")
+            df = df.with_columns([
+                pl.lit(None).alias("TIPO DE PLANTA")
+            ])
+            return df, 0
+        
+        # Normalizar columna TIPO DE PROVEEDOR
+        df = df.with_columns([
+            pl.col("TIPO DE PROVEEDOR").map_elements(
+                lambda x: NormalizadorTexto.normalizar_texto_completo(x) if x else "",
+                return_dtype=pl.Utf8
+            ).alias("TIPO_PROV_NORMALIZADO")
+        ])
+        
+        # Convertir base de normalización a Polars
+        norm_pl = pl.from_pandas(norm_df)
+        
+        # Join
+        df = df.join(
+            norm_pl.select([
+                "TIPO DE PROVEEDOR DE LECHE CRUDA",
+                "CORECCION TIPO DE PROVEEDOR"
+            ]),
+            left_on="TIPO_PROV_NORMALIZADO",
+            right_on="TIPO DE PROVEEDOR DE LECHE CRUDA",
+            how="left"
+        )
+        
+        # Renombrar columna
+        df = df.rename({
+            "CORECCION TIPO DE PROVEEDOR": "TIPO DE PLANTA"
+        })
+        
+        # Rellenar valores sin coincidencia con "SIN IDENTIFICAR"
+        df = df.with_columns([
+            pl.col("TIPO DE PLANTA").fill_null("SIN IDENTIFICAR")
+        ])
+        
+        # Registrar errores
+        errores_tipo_prov = df.filter(pl.col("TIPO DE PLANTA") == "SIN IDENTIFICAR")
+        num_errores = len(errores_tipo_prov)
+        
+        if num_errores > 0:
+            self.gestor_logs.logger.warning(
+                f"⚠️ {num_errores} registros sin normalización Tipo Proveedor en {filename}"
+            )
+            self.gestor_logs.incrementar_contador('errores_normalizacion_tipo_proveedor', num_errores)
+            
+            # Guardar errores para reporte
+            for idx in range(min(num_errores, 1000)):
+                row = errores_tipo_prov.row(idx, named=True)
+                self.gestor_logs.errores_tipo_proveedor.append({
+                    'Archivo': filename,
+                    'TIPO DE PROVEEDOR Original': row.get('TIPO DE PROVEEDOR', '')
+                })
+        
+        self.gestor_logs.incrementar_contador('normalizaciones_tipo_proveedor', len(df) - num_errores)
+        
+        # Limpiar columna temporal
+        df = df.drop("TIPO_PROV_NORMALIZADO")
+        
+        return df, num_errores
+    
+    def _normalizar_tipo_planta(self, df: pl.DataFrame, filename: str) -> Tuple[pl.DataFrame, int]:
+        """Normaliza tipo de planta mediante cruce de NIT proveedor con base de normalización"""
+        norm_df = self.configuraciones.norm_tipo_planta_df
+        
+        if norm_df.empty:
+            self.gestor_logs.logger.warning("⚠️ Base de normalización Tipo Planta vacía, saltando normalización")
+            df = df.with_columns([
+                pl.lit(None).alias("tipo de planta usp")
+            ])
+            return df, 0
+        
+        # Convertir base de normalización a Polars
+        norm_pl = pl.from_pandas(norm_df)
+        
+        # Limpiar NIT proveedor (solo dígitos)
+        df = df.with_columns([
+            pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA")
+            .cast(pl.Utf8)
+            .str.replace_all(r'[^\d]', '')
+            .alias("NIT_PROVEEDOR_LIMPIO")
+        ])
+        
+        # Join
+        df = df.join(
+            norm_pl.select(["NIT", "TIPO DE PLANTA"]),
+            left_on="NIT_PROVEEDOR_LIMPIO",
+            right_on="NIT",
+            how="left"
+        )
+        
+        # Renombrar columna (evitar duplicado)
+        if "TIPO DE PLANTA_right" in df.columns:
+            df = df.rename({"TIPO DE PLANTA_right": "tipo de planta usp"})
+        else:
+            df = df.with_columns([
+                pl.lit(None).alias("tipo de planta usp")
+            ])
+        
+        # Registrar errores (NITs no encontrados)
+        errores_tipo_planta = df.filter(pl.col("tipo de planta usp").is_null())
+        num_errores = len(errores_tipo_planta)
+        
+        if num_errores > 0:
+            self.gestor_logs.logger.warning(
+                f"⚠️ {num_errores} NITs de proveedor no encontrados en NormalizarTipoPlanta en {filename}"
+            )
+            self.gestor_logs.incrementar_contador('errores_normalizacion_tipo_planta', num_errores)
+            
+            # Guardar errores para reporte
+            for idx in range(min(num_errores, 1000)):
+                row = errores_tipo_planta.row(idx, named=True)
+                self.gestor_logs.errores_tipo_planta.append({
+                    'Archivo': filename,
+                    'NIT Proveedor': row.get('NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA', '')
+                })
+        
+        # Limpiar columna temporal
+        df = df.drop("NIT_PROVEEDOR_LIMPIO")
+        
+        return df, num_errores
+
+
+# ============================================================================
+# CONSOLIDADOR
+# ============================================================================
+class Consolidador:
+    """Consolida múltiples DataFrames de Polars en uno solo"""
+    
+    def __init__(self, procesador: ProcesadorArchivos, gestor_logs: GestorLogs):
+        self.procesador = procesador
+        self.gestor_logs = gestor_logs
+        self.config = ConfiguracionConsolidacion()
+    
+    def consolidar_dataframes(self, resultados: List[Dict]) -> pl.DataFrame:
+        """Consolida los DataFrames procesados en uno solo"""
+        dataframes_armonizados = []
+        
+        # Filtrar solo resultados exitosos
+        resultados_exitosos = [r for r in resultados if r['procesado'] and r['dataframe'] is not None]
+        
+        if not resultados_exitosos:
+            raise Exception("No hay DataFrames válidos para consolidar")
+        
+        self.gestor_logs.logger.info(f"🔗 Consolidando {len(resultados_exitosos)} DataFrames...")
+        
+        # Determinar columnas finales (unión de todas las columnas)
+        todas_las_columnas = set()
+        for resultado in resultados_exitosos:
+            todas_las_columnas.update(resultado['dataframe'].columns)
+        
+        columnas_a_usar = sorted(list(todas_las_columnas))
+        
+        self.gestor_logs.logger.info(f"📊 Total de columnas únicas: {len(columnas_a_usar)}")
+        
+        # Armonizar cada DataFrame
+        for resultado in resultados_exitosos:
+            df = resultado['dataframe']
+            
+            # Agregar columnas faltantes con None
+            columnas_faltantes = set(columnas_a_usar) - set(df.columns)
+            
+            if columnas_faltantes:
+                for col in columnas_faltantes:
+                    df = df.with_columns(pl.lit(None).alias(col))
+            
+            # Asegurar que todas las columnas sean String
+            columnas_a_convertir = {}
+            for col in columnas_a_usar:
+                if col in df.columns:
+                    columnas_a_convertir[col] = pl.col(col).cast(pl.Utf8, strict=False)
+            
+            if columnas_a_convertir:
+                df = df.with_columns(**columnas_a_convertir)
+            
+            # Seleccionar SOLO las columnas finales en el orden correcto
+            df_seleccionado = df.select(columnas_a_usar)
+            dataframes_armonizados.append(df_seleccionado)
+        
+        # Concatenar DataFrames armonizados
+        self.gestor_logs.logger.info("🔗 Concatenando DataFrames armonizados...")
+        
+        try:
+            df_consolidado = pl.concat(dataframes_armonizados, how='vertical')
+
+            self.gestor_logs.logger.info(
+                f"✅ Consolidación exitosa: {len(df_consolidado):,} registros, "
+                f"{len(df_consolidado.columns)} columnas"
+            )
+
+            # Eliminar duplicados basándose en columnas clave
+            registros_antes = len(df_consolidado)
+            df_consolidado = self._eliminar_duplicados(df_consolidado)
+            registros_despues = len(df_consolidado)
+            duplicados_eliminados = registros_antes - registros_despues
+
+            if duplicados_eliminados > 0:
+                self.gestor_logs.logger.info(
+                    f"🗑️ Duplicados eliminados: {duplicados_eliminados:,} registros "
+                    f"({registros_despues:,} registros únicos restantes)"
+                )
+            else:
+                self.gestor_logs.logger.info("✅ No se encontraron duplicados")
+
+            # Agregar columnas derivadas
+            df_consolidado = self._agregar_columnas_derivadas(df_consolidado)
+
+            return df_consolidado
+            
+        except Exception as e:
+            self.gestor_logs.logger.error(f"❌ Error concatenando DataFrames: {str(e)}")
+            self.gestor_logs.logger.error(f"   Detalles técnicos: {traceback.format_exc()}")
+            raise
+    
+    def _agregar_columnas_derivadas(self, df_consolidado: pl.DataFrame) -> pl.DataFrame:
+        """
+        Agrega columnas derivadas después de la consolidación:
+        - agente_provedor_comprador
+        - TIPO DE PROVEEDOR FINAL
+        - CREACION_TIPO_PROVEEDOR_FINAL
+        """
+        self.gestor_logs.logger.info("🔧 Agregando columnas derivadas...")
+        
+        # 1. COLUMNA: agente_provedor_comprador
+        # Si NIT proveedor == Extracted_NIT (NIT comprador del archivo), usa 'tipo de planta usp'; sino, vacío
+        df_consolidado = df_consolidado.with_columns([
+            pl.when(
+                pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA").cast(pl.Utf8).str.replace_all(r'[^\d]', '') ==
+                pl.col("Extracted_NIT").cast(pl.Utf8)
+            )
+            .then(pl.col("tipo de planta usp"))
+            .otherwise(None)
+            .alias("agente_provedor_comprador")
+        ])
+        
+        # Contar coincidencias
+        coincidencias = df_consolidado.filter(pl.col("agente_provedor_comprador").is_not_null()).height
+        self.gestor_logs.incrementar_contador('coincidencias_agente_proveedor', coincidencias)
+        self.gestor_logs.logger.info(f"   ✅ agente_provedor_comprador: {coincidencias} coincidencias")
+        
+        # 2. COLUMNA: TIPO DE PROVEEDOR FINAL
+        # Lógica (CORREGIDA según versión antigua):
+        # - Si agente_provedor_comprador tiene valor → 'AGENTE COMPRADOR'
+        # - Si agente_provedor_comprador está vacío:
+        #   * TIPO DE PLANTA = DIRECTO → DIRECTO
+        #   * TIPO DE PLANTA = INDIRECTO → INDIRECTO
+        #   * TIPO DE PLANTA = SIN IDENTIFICAR → INDIRECTO
+        #   * TIPO DE PLANTA es nulo/vacío → vacío
+        #   * Cualquier otro valor → INDIRECTO
+        df_consolidado = df_consolidado.with_columns([
+            pl.when(pl.col("agente_provedor_comprador").is_not_null())
+            .then(pl.lit("AGENTE COMPRADOR"))  # ← CAMBIO: retorna 'AGENTE COMPRADOR'
+            .otherwise(
+                pl.when(pl.col("TIPO DE PLANTA").is_null())
+                .then(None)  # ← AÑADIDO: Si TIPO DE PLANTA es nulo, dejar vacío
+                .when(pl.col("TIPO DE PLANTA") == "DIRECTO")
+                .then(pl.lit("DIRECTO"))
+                .when(pl.col("TIPO DE PLANTA") == "INDIRECTO")
+                .then(pl.lit("INDIRECTO"))
+                .when(pl.col("TIPO DE PLANTA") == "SIN IDENTIFICAR")
+                .then(pl.lit("INDIRECTO"))
+                .otherwise(pl.lit("INDIRECTO"))  # Cualquier otro valor → INDIRECTO
+            )
+            .alias("TIPO DE PROVEEDOR FINAL")
+        ])
+        
+        self.gestor_logs.logger.info("   ✅ TIPO DE PROVEEDOR FINAL creada")
+        
+        # 3. COLUMNA: CREACION_TIPO_PROVEEDOR_FINAL
+        # Indica el origen del valor en TIPO DE PROVEEDOR FINAL
+        # - "AGENTE" si vino de agente_provedor_comprador
+        # - "TIPO_PLANTA" si vino de TIPO DE PLANTA
+        df_consolidado = df_consolidado.with_columns([
+            pl.when(pl.col("agente_provedor_comprador").is_not_null())
+            .then(pl.lit("AGENTE"))
+            .otherwise(pl.lit("TIPO_PLANTA"))
+            .alias("CREACION_TIPO_PROVEEDOR_FINAL")
+        ])
+        
+        self.gestor_logs.logger.info("   ✅ CREACION_TIPO_PROVEEDOR_FINAL creada")
+
+        return df_consolidado
+
+    def _eliminar_duplicados(self, df_consolidado: pl.DataFrame) -> pl.DataFrame:
+        """
+        Elimina duplicados basándose en las columnas clave de liquidación.
+        Mantiene la primera ocurrencia de cada registro duplicado.
+        """
+        # Definir columnas para identificar duplicados
+        columnas_clave = [
+            "COMPROBANTE DE PAGO",
+            "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA",
+            "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA",
+            "DEPARTAMENTO DEL PREDIO",
+            "MUNICIPIO DEL PREDIO",
+            "VEREDA DEL PREDIO",
+            "CÓDIGO DE PREDIO",
+            "TIPO DE PROVEEDOR",
+            "PERIODO LIQUIDADO",
+            "FECHA DE LIQUIDACIÓN",
+            "PROMEDIO MÓVIL % PROTEÍNA",
+            "PROMEDIO MÓVIL % GRASA",
+            "PROMEDIO MÓVIL % SOLIDOS TOTALES",
+            "PROMEDIO MÓVIL % UFC/ML X 1000",
+            "PROMEDIO MÓVIL % RCS/ML X 1000",
+            "CERTIFICACIÓN HATO LIBRE DE TUBERCULOSIS ($/LT)",
+            "CERTIFICACIÓN HATO LIBRE DE BRUCELOSIS ($/LT)",
+            "HATO CERTIFICADO EN BPG ($/LT)",
+            "CERTIFICACIÓN NTC 6550 (SI/NO)",
+            "CONCEPTO DE PAGO",
+            "BONIFICACIÓN POR FRIO ($/LT)",
+            "BONIFICACIONES HIGIÉNICAS ($/LT) ",
+            "BONIFICACIONES VOLUNTARIAS ($/LT) ",
+            "DESCUENTO POR TRANSPORTE ($/LT)",
+            "PRECIO PAGADO CALIDAD COMPOSICIONAL POR LITRO DE LECHE CRUDA ($/LT)",
+            "PRECIO POR LITRO DE LECHE CRUDA RESOLUCION 017 DE 2012 ($/LT)",
+            "NÚMERO TOTAL DE LITROS COMPRADOS",
+            "CUOTA DE FOMENTO GANADERO Y LECHERO (CFGL) LEY 89 DE 1993",
+            "TOTAL A PAGAR ($)"
+        ]
+
+        # Filtrar solo las columnas que existen en el DataFrame
+        columnas_existentes = [col for col in columnas_clave if col in df_consolidado.columns]
+
+        if not columnas_existentes:
+            self.gestor_logs.logger.warning(
+                "⚠️ No se encontraron columnas clave para eliminar duplicados. Se omite la eliminación."
+            )
+            return df_consolidado
+
+        self.gestor_logs.logger.info(
+            f"🔍 Eliminando duplicados basándose en {len(columnas_existentes)} columnas clave..."
+        )
+
+        # Eliminar duplicados usando Polars (mantiene la primera ocurrencia)
+        df_sin_duplicados = df_consolidado.unique(subset=columnas_existentes, keep='first')
+
+        return df_sin_duplicados
+
+
+# ============================================================================
+# GENERADOR DE REPORTES
+# ============================================================================
+class GeneradorReportes:
+    """Genera reportes en Excel con múltiples hojas"""
+    
+    def __init__(self, gestor_logs: GestorLogs):
+        self.gestor_logs = gestor_logs
+    
+    def generar_archivos_salida(self, df_consolidado: pl.DataFrame, resultados_procesamiento: List[Dict],
+                                info_archivos_descartados: List[Dict], directorio_salida: str, nombre_base: str) -> Tuple[str, str]:
+        """
+        Genera 2 archivos Excel separados:
+        1. DATOS: Solo la hoja de consolidado
+        2. REPORTE: Múltiples hojas con errores y estadísticas
+        
+        Retorna: (ruta_datos, ruta_reporte)
+        """
+        
+        # Timestamp para ambos archivos
+        fecha_consolidado = datetime.now().strftime("%Y%m%d")
+        fecha_datos = datetime.now().strftime("%Y%m%d_%H%M%S")
+        
+        # Nombres de archivos
+        nombre_datos = f"{nombre_base}_{fecha_consolidado}_DATOS_{fecha_datos}.xlsx"
+        nombre_reporte = f"{nombre_base}_{fecha_consolidado}_REPORTE_{fecha_datos}.xlsx"
+        
+        ruta_datos = os.path.join(directorio_salida, nombre_datos)
+        ruta_reporte = os.path.join(directorio_salida, nombre_reporte)
+        
+        self.gestor_logs.logger.info("=" * 70)
+        self.gestor_logs.logger.info("📁 GENERANDO ARCHIVOS DE SALIDA")
+        self.gestor_logs.logger.info("=" * 70)
+        
+        # 1. GENERAR ARCHIVO DE DATOS
+        self.gestor_logs.logger.info(f"📊 Generando archivo de DATOS: {nombre_datos}")
+        self._generar_archivo_datos(df_consolidado, ruta_datos)
+        
+        # 2. GENERAR ARCHIVO DE REPORTE
+        self.gestor_logs.logger.info(f"📋 Generando archivo de REPORTE: {nombre_reporte}")
+        self._generar_archivo_reporte(resultados_procesamiento, info_archivos_descartados, ruta_reporte)
+        
+        self.gestor_logs.logger.info("=" * 70)
+        self.gestor_logs.logger.info("✅ ARCHIVOS GENERADOS EXITOSAMENTE")
+        self.gestor_logs.logger.info("=" * 70)
+        
+        return ruta_datos, ruta_reporte
+    
+    def _generar_archivo_datos(self, df_consolidado: pl.DataFrame, ruta_archivo: str):
+        """Genera archivo Excel con solo los datos consolidados"""
+        try:
+            self.gestor_logs.logger.info("   • Convirtiendo a pandas...")
+            df_pandas = df_consolidado.to_pandas()
+
+            # Definir orden prioritario de columnas (como en laboratorio)
+            columnas_orden_prioritario = ConfiguracionConsolidacion.COLUMNAS_ESPERADAS
+
+            # Obtener columnas que existen en el DataFrame
+            columnas_existentes_prioritarias = [col for col in columnas_orden_prioritario if col in df_pandas.columns]
+
+            # Obtener las columnas restantes que no están en la lista prioritaria
+            columnas_restantes = [col for col in df_pandas.columns if col not in columnas_orden_prioritario]
+
+            # Crear el orden final: prioritarias + restantes
+            orden_final = columnas_existentes_prioritarias + columnas_restantes
+
+            # Reordenar el DataFrame
+            df_pandas = df_pandas[orden_final]
+
+            # Convertir valores numéricos a texto con coma decimal
+            self.gestor_logs.logger.info("   • Formateando decimales con coma...")
+            for col in df_pandas.columns:
+                # Intentar convertir columnas numéricas a texto con coma
+                if df_pandas[col].dtype in ['float64', 'float32', 'int64', 'int32']:
+                    # Convertir a string reemplazando punto por coma
+                    df_pandas[col] = df_pandas[col].apply(
+                        lambda x: str(x).replace('.', ',') if pd.notna(x) else ''
+                    )
+
+            self.gestor_logs.logger.info(f"   • Escribiendo Excel ({len(df_pandas):,} registros)...")
+
+            with pd.ExcelWriter(ruta_archivo, engine='xlsxwriter') as writer:
+                df_pandas.to_excel(writer, sheet_name="consolidado liquidacion", index=False)
+
+            self.gestor_logs.logger.info(f"✅ Archivo DATOS generado: {os.path.basename(ruta_archivo)}")
+
+        except Exception as e:
+            self.gestor_logs.registrar_evento(
+                "ERROR_GENERAR_DATOS",
+                ruta_archivo,
+                f"Error: {str(e)}",
+                "ERROR",
+                traceback.format_exc()
+            )
+            raise
+    
+    def _generar_archivo_reporte(self, resultados: List[Dict], info_archivos_descartados: List[Dict], ruta_archivo: str):
+        """Genera archivo Excel con reporte completo de errores y estadísticas"""
+        try:
+            # 1. CREAR HOJA RESUMEN
+            self.gestor_logs.logger.info("   • Creando hoja RESUMEN...")
+            resumen_archivos = []
+            
+            for r in resultados:
+                registros_leidos = r.get('registros_leidos', 0)
+                registros_validos = r.get('registros_validos', 0)
+                filas_eliminadas = r.get('filas_eliminadas', 0)
+                
+                # Calcular porcentaje de error
+                if registros_leidos > 0:
+                    porcentaje_error = round((filas_eliminadas / registros_leidos) * 100, 2)
+                else:
+                    porcentaje_error = 0.0
+                
+                resumen_archivos.append({
+                    'Archivo': r['filename'],
+                    'Procesado': 'Sí' if r['procesado'] else 'No',
+                    'Registros Leídos': registros_leidos,
+                    'Registros Válidos': registros_validos,
+                    'Filas Eliminadas': filas_eliminadas,
+                    'Advertencias': r.get('advertencias', 0),
+                    'Errores Conversión': len(r.get('errores_conversion_numerica', [])),
+                    'Errores Fechas': len(r.get('errores_fechas', [])),
+                    'Errores Validación': len(r.get('errores_validacion', [])),
+                    'Errores Dept/Mun': r.get('errores_dept_mun', 0),
+                    'Errores Tipo Proveedor': r.get('errores_tipo_proveedor', 0),
+                    'Errores Tipo Planta': r.get('errores_tipo_planta', 0),
+                    'Errores NIT Comprador': r.get('errores_nit_comprador', 0),
+                    'Porcentaje Error (%)': porcentaje_error
+                })
+            
+            df_resumen = pd.DataFrame(resumen_archivos)
+            
+            # 2. PREPARAR OTRAS HOJAS
+            self.gestor_logs.logger.info("   • Preparando hojas de errores...")
+            
+            # Consolidar errores de fechas de todos los archivos
+            todos_errores_fechas = []
+            for r in resultados:
+                todos_errores_fechas.extend(r.get('errores_fechas', []))
+            
+            # Consolidar errores numéricos
+            todos_errores_numericos = []
+            for r in resultados:
+                todos_errores_numericos.extend(r.get('errores_conversion_numerica', []))
+            
+            # Consolidar errores de validación
+            todos_errores_validacion = []
+            for r in resultados:
+                todos_errores_validacion.extend(r.get('errores_validacion', []))
+            
+            # Crear DataFrames
+            df_errores_fechas = pd.DataFrame(todos_errores_fechas) if todos_errores_fechas else pd.DataFrame()
+            df_errores_numericos = pd.DataFrame(todos_errores_numericos) if todos_errores_numericos else pd.DataFrame()
+            df_errores_validacion = pd.DataFrame(todos_errores_validacion) if todos_errores_validacion else pd.DataFrame()
+            
+            # Errores dept/mun
+            df_errores_dept_mun = pd.DataFrame(self.gestor_logs.errores_dept_mun) if self.gestor_logs.errores_dept_mun else pd.DataFrame()
+            
+            # Errores tipo proveedor
+            df_errores_tipo_prov = pd.DataFrame(self.gestor_logs.errores_tipo_proveedor) if self.gestor_logs.errores_tipo_proveedor else pd.DataFrame()
+            
+            # Errores tipo planta (NITs no encontrados)
+            df_errores_tipo_planta = pd.DataFrame(self.gestor_logs.errores_tipo_planta) if self.gestor_logs.errores_tipo_planta else pd.DataFrame()
+            
+            # Filas eliminadas
+            df_filas_eliminadas = pd.DataFrame(self.gestor_logs.filas_eliminadas) if self.gestor_logs.filas_eliminadas else pd.DataFrame()
+            
+            # Archivos descartados
+            df_archivos_descartados = pd.DataFrame(info_archivos_descartados) if info_archivos_descartados else pd.DataFrame()
+            
+            # Advertencias
+            df_advertencias = pd.DataFrame(self.gestor_logs.advertencias) if self.gestor_logs.advertencias else pd.DataFrame()
+            
+            # Estadísticas
+            df_estadisticas = pd.DataFrame([self.gestor_logs.estadisticas])
+            
+            # 3. ESCRIBIR EXCEL CON TODAS LAS HOJAS
+            self.gestor_logs.logger.info("   • Escribiendo Excel con múltiples hojas...")
+            
+            with pd.ExcelWriter(ruta_archivo, engine='xlsxwriter') as writer:
+                # Hoja 1: RESUMEN
+                df_resumen.to_excel(writer, sheet_name="RESUMEN", index=False)
+                self.gestor_logs.logger.info(f"     ✓ Hoja RESUMEN: {len(df_resumen)} archivos")
+                
+                # Hoja 2: ERRORES FECHAS (NUEVA)
+                if not df_errores_fechas.empty:
+                    df_errores_fechas.to_excel(writer, sheet_name="ERRORES FECHAS", index=False)
+                    self.gestor_logs.logger.info(f"     ✓ Hoja ERRORES FECHAS: {len(df_errores_fechas)} registros")
+                
+                # Hoja 3: ERRORES CONVERSION NUMERICA
+                if not df_errores_numericos.empty:
+                    df_errores_numericos.to_excel(writer, sheet_name="ERRORES CONVERSION NUMERICA", index=False)
+                    self.gestor_logs.logger.info(f"     ✓ Hoja ERRORES CONVERSION NUMERICA: {len(df_errores_numericos)} registros")
+                
+                # Hoja 4: ERRORES VALIDACION
+                if not df_errores_validacion.empty:
+                    df_errores_validacion.to_excel(writer, sheet_name="ERRORES VALIDACION", index=False)
+                    self.gestor_logs.logger.info(f"     ✓ Hoja ERRORES VALIDACION: {len(df_errores_validacion)} registros")
+                
+                # Hoja 5: error departamento-municipio
+                if not df_errores_dept_mun.empty:
+                    df_errores_dept_mun.to_excel(writer, sheet_name="error departamento-municipio", index=False)
+                    self.gestor_logs.logger.info(f"     ✓ Hoja error departamento-municipio: {len(df_errores_dept_mun)} registros")
+                
+                # Hoja 6: error tipo de proveedor
+                if not df_errores_tipo_prov.empty:
+                    df_errores_tipo_prov.to_excel(writer, sheet_name="error tipo de proveedor", index=False)
+                    self.gestor_logs.logger.info(f"     ✓ Hoja error tipo de proveedor: {len(df_errores_tipo_prov)} registros")
+                
+                # Hoja 7: nit proveedor no encontrado
+                if not df_errores_tipo_planta.empty:
+                    df_errores_tipo_planta.to_excel(writer, sheet_name="nit proveedor no encontrado", index=False)
+                    self.gestor_logs.logger.info(f"     ✓ Hoja nit proveedor no encontrado: {len(df_errores_tipo_planta)} registros")
+                
+                # Hoja 8: filas eliminadas
+                if not df_filas_eliminadas.empty:
+                    df_filas_eliminadas.to_excel(writer, sheet_name="filas eliminadas", index=False)
+                    self.gestor_logs.logger.info(f"     ✓ Hoja filas eliminadas: {len(df_filas_eliminadas)} registros")
+                
+                # Hoja 9: archivos descartados
+                if not df_archivos_descartados.empty:
+                    df_archivos_descartados.to_excel(writer, sheet_name="archivos descartados", index=False)
+                    self.gestor_logs.logger.info(f"     ✓ Hoja archivos descartados: {len(df_archivos_descartados)} registros")
+                
+                # Hoja 10: advertencias
+                if not df_advertencias.empty:
+                    df_advertencias.to_excel(writer, sheet_name="advertencias", index=False)
+                    self.gestor_logs.logger.info(f"     ✓ Hoja advertencias: {len(df_advertencias)} registros")
+                
+                # Hoja 11: estadisticas
+                df_estadisticas.to_excel(writer, sheet_name="estadisticas", index=False)
+                self.gestor_logs.logger.info("     ✓ Hoja estadisticas creada")
+            
+            self.gestor_logs.logger.info(f"✅ Archivo REPORTE generado: {os.path.basename(ruta_archivo)}")
+            
+        except Exception as e:
+            self.gestor_logs.registrar_evento(
+                "ERROR_GENERAR_REPORTE",
+                ruta_archivo,
+                f"Error: {str(e)}",
+                "ERROR",
+                traceback.format_exc()
+            )
+            raise
+
+
+# ============================================================================
+# GESTOR DE ARCHIVOS
+# ============================================================================
+class GestorArchivos:
+    """Gestiona búsqueda y filtrado de archivos Excel"""
+    
+    def __init__(self, gestor_logs: GestorLogs):
+        self.gestor_logs = gestor_logs
+    
+    def obtener_archivos_excel(self, directorio: str) -> Tuple[List[str], List[Dict]]:
+        """Obtiene archivos Excel del directorio, priorizando versiones CORREGIDO"""
+        patron = os.path.join(directorio, "*.xlsx")
+        archivos_encontrados = glob.glob(patron)
+        
+        # Filtrar archivos ocultos y temporales
+        archivos_validos = [
+            f for f in archivos_encontrados
+            if not os.path.basename(f).startswith(('~', '.'))
+        ]
+        
+        self.gestor_logs.logger.info(f"📂 Encontrados {len(archivos_validos)} archivos Excel en {directorio}")
+        
+        # Aplicar filtro de archivos corregidos
+        archivos_finales, info_descartados = self._filtrar_archivos_corregidos(archivos_validos)
+        
+        self.gestor_logs.logger.info(
+            f"📊 Archivos a procesar: {len(archivos_finales)} "
+            f"(descartados: {len(info_descartados)})"
+        )
+        
+        return archivos_finales, info_descartados
+    
+    def _filtrar_archivos_corregidos(self, archivos: List[str]) -> Tuple[List[str], List[Dict]]:
+        """Filtra archivos priorizando versiones CORREGIDO"""
+        # Agrupar archivos por nombre base (hasta la fecha final)
+        grupos = {}
+        
+        for archivo in archivos:
+            nombre = os.path.basename(archivo)
+            nombre_base = self._extraer_nombre_base(nombre)
+            
+            if nombre_base not in grupos:
+                grupos[nombre_base] = []
+            
+            grupos[nombre_base].append(archivo)
+        
+        archivos_a_procesar = []
+        info_descartados = []
+        
+        for nombre_base, lista_archivos in grupos.items():
+            # Separar corregidos y no corregidos
+            corregidos = [a for a in lista_archivos if self._tiene_corregido(os.path.basename(a))]
+            no_corregidos = [a for a in lista_archivos if not self._tiene_corregido(os.path.basename(a))]
+            
+            if corregidos:
+                # Si hay corregidos, usar solo esos
+                archivos_a_procesar.extend(corregidos)
+                
+                # Registrar información de archivos descartados
+                # Registrar información de archivos descartados
+                for archivo_descartado in no_corregidos:
+                    info_descartados.append({
+                        'Nombre_Base': nombre_base,
+                        'Archivo_Descartado': os.path.basename(archivo_descartado),
+                        'Ruta_Completa': archivo_descartado,
+                        'Archivo_Corregido_Usado': ', '.join([os.path.basename(c) for c in corregidos]),
+                        'Motivo': 'Existe versión CORREGIDO'
+                    })
+                
+                if no_corregidos:
+                    self.gestor_logs.logger.info(
+                        f"   📋 Priorizando CORREGIDO para '{nombre_base}': "
+                        f"descartando {len(no_corregidos)} archivo(s)"
+                    )
+            else:
+                # Si no hay corregidos, usar los no corregidos
+                archivos_a_procesar.extend(no_corregidos)
+        
+        return archivos_a_procesar, info_descartados
+    
+    def _extraer_nombre_base(self, nombre_archivo: str) -> str:
+        """Extrae el nombre base del archivo hasta la fecha final"""
+        # Patrón: NIT-DIVIPOLA-CODUSP-TIPO-FECHAINICIO-FECHAFINAL
+        patron = r'^(\d+)-(\d+)-(\d+)-([A-Z]+)-(\d{4}-\d{2}-\d{2})-(\d{4}-\d{2}-\d{2})'
+        match = re.match(patron, nombre_archivo)
+        
+        if match:
+            return match.group(0)
+        
+        # Fallback: buscar hasta antes de "CORREGIDO"
+        nombre_normalizado = NormalizadorTexto.normalizar_texto_completo(nombre_archivo)
+        
+        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION']
+        
+        for variacion in variaciones:
+            if variacion in nombre_normalizado:
+                pos = nombre_normalizado.index(variacion)
+                return nombre_archivo[:pos].rstrip(' -_')
+        
+        return nombre_archivo
+    
+    def _tiene_corregido(self, nombre_archivo: str) -> bool:
+        """Verifica si el archivo contiene la palabra CORREGIDO"""
+        nombre_normalizado = NormalizadorTexto.normalizar_texto_completo(nombre_archivo)
+        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION']
+        return any(variacion in nombre_normalizado for variacion in variaciones)
+
+
+# ============================================================================
+# VENTANA DE PROGRESO
+# ============================================================================
+class VentanaProgreso:
+    """Ventana de progreso con estadísticas en tiempo real"""
+    
+    def __init__(self, total_archivos: int):
+        self.window = tk.Toplevel()
+        self.window.title("🔄 Consolidación de Liquidación V10.1")
+        self.window.geometry("700x500")
+        self.window.resizable(False, False)
+        
+        # Centrar
+        self.window.update_idletasks()
+        x = (self.window.winfo_screenwidth() // 2) - 350
+        y = (self.window.winfo_screenheight() // 2) - 250
+        self.window.geometry(f"700x500+{x}+{y}")
+        
+        self.window.protocol("WM_DELETE_WINDOW", self.on_cancel)
+        
+        self.total = total_archivos
+        self.current = 0
+        self.registros_count = 0
+        self.start_time = time.time()
+        self.cancelled = False
+        self.complete = False
+        
+        self.update_queue = queue.Queue()
+        
+        self._build_ui()
+        self.window.after(50, self._check_queue)
+    
+    def _build_ui(self):
+        """Construye la interfaz"""
+        main_frame = tk.Frame(self.window, padx=20, pady=20, bg="#f5f5f5")
+        main_frame.pack(fill=tk.BOTH, expand=True)
+        
+        # Título
+        title_label = tk.Label(
+            main_frame,
+            text="Consolidando Datos de Liquidación V10.1",
+            font=("Arial", 14, "bold"),
+            bg="#f5f5f5"
+        )
+        title_label.pack(pady=(0, 15))
+        
+        # Barra de progreso
+        self.progress = ttk.Progressbar(
+            main_frame,
+            length=660,
+            mode='determinate',
+            maximum=self.total
+        )
+        self.progress.pack()
+        
+        # Porcentaje
+        self.percent_label = tk.Label(
+            main_frame,
+            text="0% completado",
+            font=("Arial", 10, "bold"),
+            bg="#f5f5f5"
+        )
+        self.percent_label.pack(pady=(5, 10))
+        
+        # Estadísticas
+        stats_frame = tk.Frame(main_frame, bg="#f5f5f5")
+        stats_frame.pack(pady=(0, 10), fill=tk.X)
+        
+        stats_frame.columnconfigure(0, weight=1)
+        stats_frame.columnconfigure(1, weight=1)
+        stats_frame.columnconfigure(2, weight=1)
+        
+        self.stat_procesados = self._create_stat_box(stats_frame, "📁 Archivos", "0/0", 0, 0)
+        self.stat_registros = self._create_stat_box(stats_frame, "📊 Registros", "0", 0, 1)
+        self.stat_tiempo = self._create_stat_box(stats_frame, "⏱️ Tiempo", "0s", 0, 2)
+        
+        # Archivo actual
+        current_frame = tk.LabelFrame(
+            main_frame,
+            text="Archivo Actual",
+            font=("Arial", 9, "bold"),
+            padx=10,
+            pady=5,
+            bg="#f5f5f5"
+        )
+        current_frame.pack(fill=tk.X, pady=(10, 10))
+        
+        self.current_file_label = tk.Label(
+            current_frame,
+            text="Iniciando...",
+            font=("Arial", 8),
+            anchor="w",
+            wraplength=640,
+            bg="#f5f5f5"
+        )
+        self.current_file_label.pack(fill=tk.X)
+        
+        # Log
+        log_frame = tk.LabelFrame(
+            main_frame,
+            text="Log de Actividad",
+            font=("Arial", 9, "bold"),
+            padx=5,
+            pady=5,
+            bg="#f5f5f5"
+        )
+        log_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+        
+        self.log_text = scrolledtext.ScrolledText(
+            log_frame,
+            height=10,
+            width=82,
+            font=("Courier New", 8),
+            bg="#2d2d2d",
+            fg="#00ff00",
+            wrap=tk.WORD,
+            state=tk.DISABLED
+        )
+        self.log_text.pack(fill=tk.BOTH, expand=True)
+        
+        # Botón cancelar
+        self.cancel_button = tk.Button(
+            main_frame,
+            text="❌ Cancelar Proceso",
+            command=self.on_cancel,
+            bg="#f44336",
+            fg="white",
+            font=("Arial", 10, "bold"),
+            padx=20,
+            pady=10
+        )
+        self.cancel_button.pack(fill=tk.X)
+    
+    def _create_stat_box(self, parent, label, value, row, col):
+        """Crea caja de estadística"""
+        frame = tk.Frame(parent, relief=tk.RIDGE, borderwidth=1, padx=8, pady=8, bg="white")
+        frame.grid(row=row, column=col, padx=5, pady=5, sticky="nsew")
+        
+        label_widget = tk.Label(frame, text=label, font=("Arial", 8), fg="#666", bg="white")
+        label_widget.pack()
+        
+        value_widget = tk.Label(frame, text=value, font=("Arial", 11, "bold"), bg="white")
+        value_widget.pack()
+        
+        return value_widget
+    
+    def _check_queue(self):
+        """Verifica cola de actualizaciones"""
+        try:
+            while True:
+                msg = self.update_queue.get_nowait()
+                
+                if msg['type'] == 'update':
+                    self._update_ui(
+                        msg['filename'],
+                        msg['current'],
+                        msg['registros_nuevos']
+                    )
+                elif msg['type'] == 'complete':
+                    self.complete = True
+                    self._on_complete()
+                    return
+                elif msg['type'] == 'cancelled':
+                    self._on_cancelled()
+                    return
+        except queue.Empty:
+            pass
+        
+        if not self.cancelled and not self.complete:
+            self.window.after(50, self._check_queue)
+    
+    def _update_ui(self, filename, current, registros_nuevos):
+        """Actualiza UI"""
+        self.current = current
+        self.registros_count += registros_nuevos
+        
+        self.progress['value'] = current
+        percentage = int((current / self.total) * 100)
+        self.percent_label.config(text=f"{percentage}% completado")
+        
+        self.stat_procesados.config(text=f"{current}/{self.total}")
+        self.stat_registros.config(text=f"{self.registros_count:,}")
+        
+        elapsed = int(time.time() - self.start_time)
+        mins, secs = divmod(elapsed, 60)
+        self.stat_tiempo.config(text=f"{mins}m {secs}s")
+        
+        self.current_file_label.config(text=filename)
+        
+        timestamp = time.strftime("%H:%M:%S")
+        self._add_log_entry(f"[{timestamp}] ✓ {filename} ({registros_nuevos:,} registros)")
+        
+        self.window.update_idletasks()
+    
+    def _add_log_entry(self, text):
+        """Agrega entrada al log"""
+        self.log_text.config(state=tk.NORMAL)
+        self.log_text.insert(tk.END, text + "\n")
+        self.log_text.see(tk.END)
+        self.log_text.config(state=tk.DISABLED)
+    
+    def on_cancel(self):
+        """Maneja cancelación"""
+        if self.complete:
+            self.window.destroy()
+            return
+        
+        response = messagebox.askyesno(
+            "Confirmar Cancelación",
+            "¿Está seguro que desea cancelar?\n\nEl progreso actual se guardará.",
+            parent=self.window
+        )
+        
+        if response:
+            self.cancelled = True
+            self.cancel_button.config(text="⏳ Cancelando...", state=tk.DISABLED, bg="#999")
+            self._add_log_entry("\n⚠️ CANCELACIÓN SOLICITADA...")
+    
+    def _on_complete(self):
+        """Finalización exitosa"""
+        self.complete = True
+        self.cancel_button.config(text="✅ Completado", bg="#4caf50", state=tk.DISABLED)
+        self._add_log_entry("\n✅ PROCESO COMPLETADO EXITOSAMENTE")
+        self.window.after(1500, lambda: self._destruir_ventana())
+    
+    def _destruir_ventana(self):
+        """Destruye la ventana de forma segura"""
+        try:
+            if self.window.winfo_exists():
+                self.window.quit()
+                self.window.destroy()
+        except:
+            pass
+    
+    def _on_cancelled(self):
+        """Proceso cancelado"""
+        self._add_log_entry("❌ PROCESO CANCELADO")
+        self.window.after(1000, self.window.destroy)
+    
+    def update_from_thread(self, filename, current, registros_nuevos=0):
+        """Actualiza desde thread"""
+        self.update_queue.put({
+            'type': 'update',
+            'filename': filename,
+            'current': current,
+            'registros_nuevos': registros_nuevos
+        })
+    
+    def mark_complete(self):
+        """Marca como completado"""
+        self.update_queue.put({'type': 'complete'})
+    
+    def mark_cancelled(self):
+        """Marca como cancelado"""
+        self.update_queue.put({'type': 'cancelled'})
+    
+    def is_cancelled(self):
+        """Verifica si fue cancelado"""
+        return self.cancelled
+
+
+# ============================================================================
+# ORQUESTADOR PRINCIPAL
+# ============================================================================
+class OrquestadorPrincipal:
+    """Coordina todo el proceso de consolidación"""
+    
+    def __init__(self):
+        self.gestor_logs = None
+        self.configuraciones = None
+        self.procesador = None
+        self.consolidador = None
+        self.generador_reportes = None
+        self.gestor_archivos = None
+        self.interfaz = None
+    
+    def ejecutar(self):
+        """Ejecuta el proceso completo de consolidación"""
+        root = tk.Tk()
+        root.withdraw()
+        
+        try:
+            # 1. Seleccionar carpeta de archivos de liquidación
+            carpeta_entrada = filedialog.askdirectory(
+                title="Seleccione la carpeta con los archivos Excel de liquidación"
+            )
+
+            if not carpeta_entrada:
+                messagebox.showinfo("Cancelado", "No se seleccionó carpeta de entrada")
+                return
+
+            # 2. Seleccionar dónde guardar el consolidado (estilo laboratorio)
+            timestamp = datetime.now().strftime("%Y%m%d")
+            nombre_sugerido = f"CONSOLIDADO_LIQUIDACION_{timestamp}.xlsx"
+            
+            archivo_salida = filedialog.asksaveasfilename(
+                defaultextension=".xlsx",
+                initialfile=nombre_sugerido,
+                filetypes=[("Excel files", "*.xlsx")],
+                title="Guardar consolidado como"
+            )
+
+            if not archivo_salida:
+                messagebox.showinfo("Cancelado", "No se seleccionó archivo de salida")
+                return
+            
+            # Extraer directorio y nombre base
+            directorio_salida = os.path.dirname(archivo_salida)
+            nombre_base_completo = os.path.basename(archivo_salida)
+            nombre_base = os.path.splitext(nombre_base_completo)[0]
+
+            # 3. Carpeta de configuración: buscar en el directorio del script
+            script_dir = os.path.dirname(os.path.abspath(__file__))
+            config_dir = os.path.join(script_dir, "config")
+
+            # 4. Inicializar gestor de logs
+            self.gestor_logs = GestorLogs(carpeta_entrada)
+            self.gestor_logs.logger.info("="*80)
+            self.gestor_logs.logger.info("INICIANDO SISTEMA DE CONSOLIDACIÓN DE LIQUIDACIÓN")
+            self.gestor_logs.logger.info("="*80)
+            self.gestor_logs.logger.info(f"📂 Carpeta configuración: {config_dir}")
+            self.gestor_logs.logger.info(f"📂 Carpeta entrada: {carpeta_entrada}")
+            self.gestor_logs.logger.info(f"📂 Carpeta salida: {directorio_salida}")
+            self.gestor_logs.logger.info(f"📄 Nombre base: {nombre_base}")
+
+            # 5. Cargar configuraciones
+            self.gestor_logs.logger.info("\n📋 Cargando configuraciones...")
+
+            self.configuraciones = CargadorConfiguraciones(config_dir, self.gestor_logs)
+            
+            # Verificar archivos de config
+            config_ok, mensajes = self.configuraciones.verificar_archivos_config()
+            
+            if not config_ok:
+                mensaje_error = "\n".join(mensajes)
+                self.gestor_logs.logger.error(f"❌ ERROR: Archivos de configuración faltantes:\n{mensaje_error}")
+                messagebox.showerror(
+                    "Error de Configuración",
+                    f"Faltan archivos de configuración en carpeta 'config/':\n\n{mensaje_error}"
+                )
+                return
+            
+            # Cargar todos los archivos de configuración
+            if not self.configuraciones.cargar_columnas_obligatorias():
+                messagebox.showerror("Error", "No se pudieron cargar columnas obligatorias")
+                return
+            
+            if not self.configuraciones.cargar_validaciones_rangos():
+                messagebox.showerror("Error", "No se pudieron cargar validaciones de rangos")
+                return
+            
+            if not self.configuraciones.cargar_normalizacion_dept_mun():
+                messagebox.showerror("Error", "No se pudo cargar normalización Dept/Mun")
+                return
+            
+            if not self.configuraciones.cargar_normalizacion_tipo_proveedor():
+                messagebox.showerror("Error", "No se pudo cargar normalización Tipo Proveedor")
+                return
+            
+            if not self.configuraciones.cargar_normalizacion_tipo_planta():
+                messagebox.showerror("Error", "No se pudo cargar normalización Tipo Planta")
+                return
+            
+            self.gestor_logs.logger.info("✅ Todas las configuraciones cargadas correctamente")
+            
+            # 6. Inicializar componentes
+            self.procesador = ProcesadorArchivos(self.configuraciones, self.gestor_logs)
+            self.consolidador = Consolidador(self.procesador, self.gestor_logs)
+            self.generador_reportes = GeneradorReportes(self.gestor_logs)
+            self.gestor_archivos = GestorArchivos(self.gestor_logs)
+            
+            # 7. Obtener archivos Excel
+            self.gestor_logs.logger.info("\n📂 Buscando archivos Excel...")
+            
+            archivos, info_descartados = self.gestor_archivos.obtener_archivos_excel(carpeta_entrada)
+            
+            if not archivos:
+                messagebox.showwarning(
+                    "Sin archivos",
+                    "No se encontraron archivos Excel (.xlsx) en la carpeta seleccionada"
+                )
+                return
+            
+            self.gestor_logs.estadisticas['archivos_totales'] = len(archivos)
+            self.gestor_logs.estadisticas['archivos_descartados_correccion'] = len(info_descartados)
+            
+            # 8. Procesar archivos con ventana de progreso
+            self.gestor_logs.logger.info(f"\n⚙️ Procesando {len(archivos)} archivos...")
+            
+            ventana_progreso = VentanaProgreso(len(archivos))
+            
+            # Variable para capturar excepciones del thread
+            error_en_thread = {'error': None}
+            
+            # Procesar en thread
+            def worker():
+                try:
+                    self._procesar_archivos(
+                        archivos, 
+                        info_descartados, 
+                        directorio_salida, 
+                        nombre_base, 
+                        ventana_progreso
+                    )
+                except Exception as e:
+                    self.gestor_logs.logger.error(f"Error en worker: {str(e)}")
+                    error_en_thread['error'] = str(e)
+                    ventana_progreso.mark_cancelled()
+            
+            thread = threading.Thread(target=worker, daemon=False)
+            thread.start()
+            
+            ventana_progreso.window.mainloop()
+        
+            # Esperar a que el thread termine
+            thread.join(timeout=5.0)
+            
+            # Si hay error, mostrarlo
+            if error_en_thread['error']:
+                messagebox.showerror(
+                    "Error en Procesamiento",
+                    f"Ocurrió un error:\n{error_en_thread['error']}"
+                )
+            
+        except Exception as e:
+            mensaje_error = f"Error crítico en el proceso:\n\n{str(e)}\n\nRevise el archivo de log para más detalles."
+            
+            if self.gestor_logs:
+                self.gestor_logs.registrar_evento(
+                    "ERROR_CRITICO",
+                    "SISTEMA",
+                    f"Error crítico: {str(e)}",
+                    "ERROR",
+                    traceback.format_exc()
+                )
+            
+            messagebox.showerror("Error Crítico", mensaje_error)
+            
+            if self.gestor_logs:
+                self.gestor_logs.logger.error("\n" + "="*80)
+                self.gestor_logs.logger.error("PROCESO FINALIZADO CON ERRORES")
+                self.gestor_logs.logger.error("="*80)
+        
+        finally:
+            try:
+                root.destroy()
+            except:
+                pass
+    
+    def _procesar_archivos(self, archivos: List[str], info_descartados: List[Dict],
+                          directorio_salida: str, nombre_base: str, ventana: VentanaProgreso):
+        """Procesa todos los archivos"""
+        
+        resultados_procesamiento = []
+        
+        for idx, archivo in enumerate(archivos, 1):
+            if ventana.is_cancelled():
+                self.gestor_logs.logger.warning("Proceso cancelado por usuario")
+                ventana.mark_cancelled()
+                return
+            
+            filename = os.path.basename(archivo)
+            
+            # Procesar archivo
+            resultado = self.procesador.procesar_archivo(archivo)
+            resultados_procesamiento.append(resultado)
+            
+            # Log
+            if resultado['procesado']:
+                self.gestor_logs.logger.info(
+                    f"✓ {filename}: {resultado['registros_validos']} registros válidos"
+                )
+            else:
+                self.gestor_logs.logger.warning(f"✗ {filename}: NO procesado")
+                self.gestor_logs.incrementar_contador('archivos_descartados')
+            
+            # Actualizar ventana
+            registros = resultado['registros_validos'] if resultado['procesado'] else 0
+            ventana.update_from_thread(filename, idx, registros)
+        
+        # Verificar si hay resultados exitosos
+        resultados_exitosos = [r for r in resultados_procesamiento if r['procesado']]
+        
+        if not resultados_exitosos:
+            self.gestor_logs.logger.error("❌ NO HAY DATOS VÁLIDOS PARA CONSOLIDAR")
+            self.gestor_logs.finalizar_procesamiento()
+            ventana.mark_complete()
+            
+            messagebox.showerror(
+                "Sin Datos Válidos",
+                f"❌ No se pudo consolidar ningún archivo.\n\n"
+                f"Revise el archivo de log para detalles:\n{self.gestor_logs.archivo_log}"
+            )
+            return
+        
+        # Consolidar
+        self.gestor_logs.logger.info(f"Consolidando {len(resultados_exitosos)} DataFrames...")
+        
+        df_consolidado = self.consolidador.consolidar_dataframes(resultados_exitosos)
+        
+        self.gestor_logs.estadisticas['registros_consolidados'] = len(df_consolidado)
+        
+        # Finalizar
+        self.gestor_logs.finalizar_procesamiento()
+        
+        # Generar salidas (DATOS y REPORTE separados)
+        self.gestor_logs.logger.info("=" * 70)
+        self.gestor_logs.logger.info("GENERANDO ARCHIVOS DE SALIDA")
+        self.gestor_logs.logger.info("=" * 70)
+        
+        ruta_datos, ruta_reporte = self.generador_reportes.generar_archivos_salida(
+            df_consolidado,
+            resultados_procesamiento,
+            info_descartados,
+            directorio_salida,
+            nombre_base
+        )
+        
+        self.gestor_logs.logger.info("=" * 70)
+        self.gestor_logs.logger.info("✅ TODOS LOS ARCHIVOS GENERADOS EXITOSAMENTE")
+        self.gestor_logs.logger.info("=" * 70)
+        
+        ventana.mark_complete()
+        
+        # Mensaje final
+        self._mostrar_resumen_final(ruta_datos, ruta_reporte)
+    
+    def _mostrar_resumen_final(self, ruta_datos: str, ruta_reporte: str):
+        """Muestra resumen final"""
+        
+        stats = self.gestor_logs.estadisticas
+        
+        mensaje = f"""✅ CONSOLIDACIÓN COMPLETADA
+
+📊 ESTADÍSTICAS:
+  • Archivos procesados: {stats['archivos_procesados']}/{stats['archivos_totales']}
+  • Archivos descartados: {stats['archivos_descartados']}
+  • Registros consolidados: {stats['registros_consolidados']:,}
+  • Duplicados eliminados: {stats['duplicados_eliminados']:,}
+
+🗑️ FILAS ELIMINADAS:
+  • Por columnas críticas vacías: {stats['filas_eliminadas_criticas']}
+  • Por fechas inválidas: {stats['filas_eliminadas_fechas']}
+  • Por valores no numéricos: {stats['filas_eliminadas_numericas']}
+
+✅ NORMALIZACIONES:
+  • Departamento/Municipio: {stats['normalizaciones_departamento']}
+  • Tipo de Proveedor: {stats['normalizaciones_tipo_proveedor']}
+  • Coincidencias agente/proveedor: {stats['coincidencias_agente_proveedor']}
+
+⚠️ ERRORES DE NORMALIZACIÓN:
+  • Dept/Mun sin normalizar: {stats['errores_normalizacion_dept_mun']}
+  • Tipo Proveedor sin normalizar: {stats['errores_normalizacion_tipo_proveedor']}
+  • NITs no encontrados: {stats['errores_normalizacion_tipo_planta']}
+
+⏱️ Tiempo: {stats['duracion_total']}
+
+📁 ARCHIVOS GENERADOS:
+  • DATOS: {os.path.basename(ruta_datos)}
+  • REPORTE: {os.path.basename(ruta_reporte)}
+  • LOG: {self.gestor_logs.archivo_log}
+"""
+        
+        messagebox.showinfo("Consolidación Completada", mensaje)
+
+
+# ============================================================================
+# PUNTO DE ENTRADA
+# ============================================================================
+def main():
+    """Función principal"""
+    print("="*80)
+    print("SISTEMA DE CONSOLIDACIÓN DE LIQUIDACIÓN LÁCTEA - VERSIÓN POLARS OPTIMIZADA")
+    print("="*80)
+    print("\nCaracterísticas:")
+    print("  ✅ Procesamiento ultrarrápido con Polars")
+    print("  ✅ Normalización automática de Departamento/Municipio")
+    print("  ✅ Normalización automática de Tipo de Proveedor")
+    print("  ✅ Normalización automática de Tipo de Planta (por NIT)")
+    print("  ✅ Columnas derivadas: agente_provedor_comprador, TIPO DE PROVEEDOR FINAL")
+    print("  ✅ Configuración automática desde carpeta config/")
+    print("  ✅ Archivos separados: DATOS y REPORTE con múltiples hojas")
+    print("  ✅ Interfaz gráfica para selección de carpetas")
+    print("  ✅ Ventana de progreso con estadísticas en tiempo real")
+    print("\n" + "="*80)
+    print("\nIniciando aplicación...\n")
+    
+    try:
+        orquestador = OrquestadorPrincipal()
+        orquestador.ejecutar()
+    except Exception as e:
+        print(f"\n❌ Error fatal en la aplicación: {str(e)}")
+        print(f"\nDetalles técnicos:\n{traceback.format_exc()}")
+        input("\nPresione ENTER para salir...")
+
+
+if __name__ == "__main__":
+    main()
