@@ -60,7 +60,6 @@ class ConfiguracionPreprocesamiento:
     COLUMNAS_NUMERICAS = [
         "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA",
         "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA",
-        "CÓDIGO DE PREDIO",
         "PROMEDIO MÓVIL % PROTEÍNA",
         "PROMEDIO MÓVIL % GRASA",
         "PROMEDIO MÓVIL % SOLIDOS TOTALES",
@@ -1111,11 +1110,23 @@ class ProcesadorArchivos:
         """Convierte y valida todas las columnas numéricas"""
         errores_conversion = []
         errores_validacion = []
-        
+
+        # Limpiar caracteres especiales de CÓDIGO DE PREDIO
+        if "CÓDIGO DE PREDIO" in data.columns:
+            for idx, valor in data["CÓDIGO DE PREDIO"].items():
+                if pd.isna(valor) or valor == '':
+                    continue
+                try:
+                    # Eliminar caracteres especiales, dejar solo alfanuméricos y espacios
+                    valor_limpio = re.sub(r'[^A-Za-z0-9\s]', '', str(valor))
+                    data.at[idx, "CÓDIGO DE PREDIO"] = valor_limpio.strip()
+                except Exception:
+                    pass
+
         for columna in self.config.COLUMNAS_NUMERICAS:
             if columna not in data.columns:
                 continue
-            
+
             es_nit_cedula = columna in self.config.COLUMNAS_NIT_CEDULA
             
             for idx, valor in data[columna].items():

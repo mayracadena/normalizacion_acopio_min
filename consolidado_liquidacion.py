@@ -75,7 +75,6 @@ class ConfiguracionConsolidacion:
     COLUMNAS_NUMERICAS = [
         "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA",
         "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA",
-        "CÓDIGO DE PREDIO",
         "PROMEDIO MÓVIL % PROTEÍNA",
         "PROMEDIO MÓVIL % GRASA",
         "PROMEDIO MÓVIL % SOLIDOS TOTALES",
@@ -1412,7 +1411,7 @@ class ProcesadorArchivos:
     def _agregar_columnas_extract(self, df: pl.DataFrame, filename: str) -> pl.DataFrame:
         """Agrega columnas EXTRACT del nombre del archivo"""
         # Patrón: NIT-DIVIPOLA-CODUSP-TIPO-FECHAINICIO-FECHAFINAL
-        patron = r'^(\d+)-(\d+)-(\d+)-([A-Z]+)-(\d{4}-\d{2}-\d{2})-(\d{4}-\d{2}-\d{2})'
+        patron = r'^(\d+)-(\d+)-(\d+[^-]*)-([A-Z]+)-(\d{4}-\d{2}-\d{2})-(\d{4}-\d{2}-\d{2})'
         match = re.match(patron, filename)
         
         if match:
@@ -1934,16 +1933,39 @@ class GeneradorReportes:
         self.gestor_logs.logger.info("=" * 70)
         self.gestor_logs.logger.info("✅ ARCHIVOS GENERADOS EXITOSAMENTE")
         self.gestor_logs.logger.info("=" * 70)
-        
+
         return ruta_datos, ruta_reporte
-    
+
+    def _aplicar_formato_numerico(self, writer, sheet_name: str, df: pd.DataFrame, formato_decimal, formato_entero):
+        """Aplica formato numérico a columnas numéricas de una hoja Excel"""
+        if sheet_name not in writer.sheets:
+            return
+
+        worksheet = writer.sheets[sheet_name]
+
+        # Aplicar formato a columnas numéricas
+        for idx, col in enumerate(df.columns):
+            if df[col].dtype in ['float64', 'float32']:
+                # Para columnas con decimales
+                worksheet.set_column(idx, idx, None, formato_decimal)
+            elif df[col].dtype in ['int64', 'int32']:
+                # Para columnas enteras
+                worksheet.set_column(idx, idx, None, formato_entero)
+
     def _generar_archivo_datos(self, df_consolidado: pl.DataFrame, ruta_archivo: str):
         """Genera archivo Excel con solo los datos consolidados"""
         try:
-            self.gestor_logs.logger.info("   • Convirtiendo a pandas...")
+            self.gestor_logs.logger.info("Convirtiendo a pandas...")
             df_pandas = df_consolidado.to_pandas()
+            
+            # ⭐ AGREGAR ESTE BLOQUE AQUÍ ⭐
+            # Convertir columnas numéricas explícitamente a float
+            self.gestor_logs.logger.info("Convirtiendo columnas numéricas a tipo numérico...")
+            for col in ConfiguracionConsolidacion.COLUMNAS_NUMERICAS:
+                if col in df_pandas.columns:
+                    df_pandas[col] = pd.to_numeric(df_pandas[col], errors='coerce')
 
-            # Definir orden prioritario de columnas (como en laboratorio)
+            # Definir orden prioritario de columnas
             columnas_orden_prioritario = ConfiguracionConsolidacion.COLUMNAS_ESPERADAS
 
             # Obtener columnas que existen en el DataFrame
@@ -1958,20 +1980,33 @@ class GeneradorReportes:
             # Reordenar el DataFrame
             df_pandas = df_pandas[orden_final]
 
-            # Convertir valores numéricos a texto con coma decimal
-            self.gestor_logs.logger.info("   • Formateando decimales con coma...")
+            # Redondear columnas numéricas a máximo 4 decimales
+            self.gestor_logs.logger.info("   • Redondeando valores numéricos a máximo 4 decimales...")
             for col in df_pandas.columns:
-                # Intentar convertir columnas numéricas a texto con coma
-                if df_pandas[col].dtype in ['float64', 'float32', 'int64', 'int32']:
-                    # Convertir a string reemplazando punto por coma
-                    df_pandas[col] = df_pandas[col].apply(
-                        lambda x: str(x).replace('.', ',') if pd.notna(x) else ''
-                    )
+                if df_pandas[col].dtype in ['float64', 'float32']:
+                    df_pandas[col] = df_pandas[col].round(4)
 
             self.gestor_logs.logger.info(f"   • Escribiendo Excel ({len(df_pandas):,} registros)...")
 
             with pd.ExcelWriter(ruta_archivo, engine='xlsxwriter') as writer:
                 df_pandas.to_excel(writer, sheet_name="consolidado liquidacion", index=False)
+                
+                # Obtener workbook y worksheet
+                workbook = writer.book
+                worksheet = writer.sheets["consolidado liquidacion"]
+                
+                # Aplicar formato con coma decimal a columnas numéricas
+                for idx, col_name in enumerate(df_pandas.columns, start=1):
+                    if df_pandas[col_name].dtype in ['float64', 'float32']:
+                        for row in range(2, len(df_pandas) + 2):
+                            cell = worksheet.cell(row=row, column=idx)
+                            cell.number_format = '0.##'  # ✅ Muestra decimales solo cuando existen
+                    
+                    elif df_pandas[col_name].dtype in ['int64', 'int32']:
+                        for row in range(2, len(df_pandas) + 2):
+                            cell = worksheet.cell(row=row, column=idx)
+                            cell.number_format = '0'  # Enteros sin decimales
+
 
             self.gestor_logs.logger.info(f"✅ Archivo DATOS generado: {os.path.basename(ruta_archivo)}")
 
@@ -2068,59 +2103,79 @@ class GeneradorReportes:
             
             # 3. ESCRIBIR EXCEL CON TODAS LAS HOJAS
             self.gestor_logs.logger.info("   • Escribiendo Excel con múltiples hojas...")
-            
+
             with pd.ExcelWriter(ruta_archivo, engine='xlsxwriter') as writer:
+                workbook = writer.book
+
+                # Crear formatos numéricos con coma decimal (formato español) y punto separador de miles
+                # Formato para decimales variables: máximo 4 decimales, muestra solo los necesarios
+                # Ejemplo: 1.234,5678 (con miles), 123,45 (sin miles), 1.234 (entero con miles)
+                formato_decimal = workbook.add_format({'num_format': '0.0###'})
+                # Formato para enteros con separador de miles
+                formato_entero = workbook.add_format({'num_format': '0'})
+
                 # Hoja 1: RESUMEN
                 df_resumen.to_excel(writer, sheet_name="RESUMEN", index=False)
+                self._aplicar_formato_numerico(writer, "RESUMEN", df_resumen, formato_decimal, formato_entero)
                 self.gestor_logs.logger.info(f"     ✓ Hoja RESUMEN: {len(df_resumen)} archivos")
-                
+
                 # Hoja 2: ERRORES FECHAS (NUEVA)
                 if not df_errores_fechas.empty:
                     df_errores_fechas.to_excel(writer, sheet_name="ERRORES FECHAS", index=False)
+                    self._aplicar_formato_numerico(writer, "ERRORES FECHAS", df_errores_fechas, formato_decimal, formato_entero)
                     self.gestor_logs.logger.info(f"     ✓ Hoja ERRORES FECHAS: {len(df_errores_fechas)} registros")
-                
+
                 # Hoja 3: ERRORES CONVERSION NUMERICA
                 if not df_errores_numericos.empty:
                     df_errores_numericos.to_excel(writer, sheet_name="ERRORES CONVERSION NUMERICA", index=False)
+                    self._aplicar_formato_numerico(writer, "ERRORES CONVERSION NUMERICA", df_errores_numericos, formato_decimal, formato_entero)
                     self.gestor_logs.logger.info(f"     ✓ Hoja ERRORES CONVERSION NUMERICA: {len(df_errores_numericos)} registros")
-                
+
                 # Hoja 4: ERRORES VALIDACION
                 if not df_errores_validacion.empty:
                     df_errores_validacion.to_excel(writer, sheet_name="ERRORES VALIDACION", index=False)
+                    self._aplicar_formato_numerico(writer, "ERRORES VALIDACION", df_errores_validacion, formato_decimal, formato_entero)
                     self.gestor_logs.logger.info(f"     ✓ Hoja ERRORES VALIDACION: {len(df_errores_validacion)} registros")
-                
+
                 # Hoja 5: error departamento-municipio
                 if not df_errores_dept_mun.empty:
                     df_errores_dept_mun.to_excel(writer, sheet_name="error departamento-municipio", index=False)
+                    self._aplicar_formato_numerico(writer, "error departamento-municipio", df_errores_dept_mun, formato_decimal, formato_entero)
                     self.gestor_logs.logger.info(f"     ✓ Hoja error departamento-municipio: {len(df_errores_dept_mun)} registros")
-                
+
                 # Hoja 6: error tipo de proveedor
                 if not df_errores_tipo_prov.empty:
                     df_errores_tipo_prov.to_excel(writer, sheet_name="error tipo de proveedor", index=False)
+                    self._aplicar_formato_numerico(writer, "error tipo de proveedor", df_errores_tipo_prov, formato_decimal, formato_entero)
                     self.gestor_logs.logger.info(f"     ✓ Hoja error tipo de proveedor: {len(df_errores_tipo_prov)} registros")
-                
+
                 # Hoja 7: nit proveedor no encontrado
                 if not df_errores_tipo_planta.empty:
                     df_errores_tipo_planta.to_excel(writer, sheet_name="nit proveedor no encontrado", index=False)
+                    self._aplicar_formato_numerico(writer, "nit proveedor no encontrado", df_errores_tipo_planta, formato_decimal, formato_entero)
                     self.gestor_logs.logger.info(f"     ✓ Hoja nit proveedor no encontrado: {len(df_errores_tipo_planta)} registros")
-                
+
                 # Hoja 8: filas eliminadas
                 if not df_filas_eliminadas.empty:
                     df_filas_eliminadas.to_excel(writer, sheet_name="filas eliminadas", index=False)
+                    self._aplicar_formato_numerico(writer, "filas eliminadas", df_filas_eliminadas, formato_decimal, formato_entero)
                     self.gestor_logs.logger.info(f"     ✓ Hoja filas eliminadas: {len(df_filas_eliminadas)} registros")
-                
+
                 # Hoja 9: archivos descartados
                 if not df_archivos_descartados.empty:
                     df_archivos_descartados.to_excel(writer, sheet_name="archivos descartados", index=False)
+                    self._aplicar_formato_numerico(writer, "archivos descartados", df_archivos_descartados, formato_decimal, formato_entero)
                     self.gestor_logs.logger.info(f"     ✓ Hoja archivos descartados: {len(df_archivos_descartados)} registros")
-                
+
                 # Hoja 10: advertencias
                 if not df_advertencias.empty:
                     df_advertencias.to_excel(writer, sheet_name="advertencias", index=False)
+                    self._aplicar_formato_numerico(writer, "advertencias", df_advertencias, formato_decimal, formato_entero)
                     self.gestor_logs.logger.info(f"     ✓ Hoja advertencias: {len(df_advertencias)} registros")
-                
+
                 # Hoja 11: estadisticas
                 df_estadisticas.to_excel(writer, sheet_name="estadisticas", index=False)
+                self._aplicar_formato_numerico(writer, "estadisticas", df_estadisticas, formato_decimal, formato_entero)
                 self.gestor_logs.logger.info("     ✓ Hoja estadisticas creada")
             
             self.gestor_logs.logger.info(f"✅ Archivo REPORTE generado: {os.path.basename(ruta_archivo)}")
