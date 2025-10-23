@@ -15,6 +15,7 @@ from tkinter import filedialog, ttk, messagebox
 import traceback
 from openpyxl import load_workbook
 from fuzzywuzzy import fuzz
+from normalizador_periodo_liquidado import NormalizadorPeriodoLiquidado
 # ============================================================================
 # CONFIGURACIÓN DEL SISTEMA
 # ============================================================================
@@ -901,7 +902,7 @@ class ProcesadorArchivos:
         self.gestor_logs = gestor_logs
         self.configuraciones = configuraciones
         self.normalizador_cabeceros = NormalizadorCabeceros(
-        configuraciones.mapeo_cabeceros, 
+        configuraciones.mapeo_cabeceros,
         gestor_logs
     )
         self.normalizador_fechas = NormalizadorFechasAvanzado(
@@ -910,6 +911,7 @@ class ProcesadorArchivos:
             gestor_logs
         )
         self.normalizador_texto = NormalizadorTexto(gestor_logs)
+        self.normalizador_periodo = NormalizadorPeriodoLiquidado()
 
     def _es_valor_util(self, valor: any) -> bool:
         """
@@ -1106,6 +1108,49 @@ class ProcesadorArchivos:
         
         return data, errores_fechas
 
+    def normalizar_periodo_liquidado(self, data: pd.DataFrame, archivo: str) -> Tuple[pd.DataFrame, List[Dict]]:
+        """Normaliza la columna PERIODO LIQUIDADO al formato: dd/mm/aaaa a dd/mm/aaaa"""
+        errores_periodo = []
+
+        if 'PERIODO LIQUIDADO' not in data.columns:
+            return data, errores_periodo
+
+        self.gestor_logs.logger.info(f"   Normalizando columna PERIODO LIQUIDADO...")
+
+        # Normalizar la columna
+        data = self.normalizador_periodo.normalizar_columna(data, columna='PERIODO LIQUIDADO')
+
+        # Recopilar errores
+        for idx, row in data.iterrows():
+            if row.get('PERIODO LIQUIDADO_ERROR') == 'SI':
+                errores_periodo.append({
+                    'archivo': archivo,
+                    'fila': idx + 2,  # +2 porque Excel empieza en 1 y hay fila de encabezado
+                    'valor_original': str(row.get('PERIODO LIQUIDADO', '')),
+                    'valor_normalizado': str(row.get('PERIODO LIQUIDADO', '')),
+                    'tipo_error': str(row.get('PERIODO LIQUIDADO_TIPO_ERROR', '')),
+                    'descripcion': str(row.get('PERIODO LIQUIDADO_DESCRIPCION_ERROR', ''))
+                })
+
+        # Eliminar columnas auxiliares
+        columnas_auxiliares = [
+            'PERIODO LIQUIDADO_ERROR',
+            'PERIODO LIQUIDADO_TIPO_ERROR',
+            'PERIODO LIQUIDADO_DESCRIPCION_ERROR',
+            'PERIODO LIQUIDADO_NORMALIZADO'
+        ]
+
+        for col in columnas_auxiliares:
+            if col in data.columns:
+                data.drop(columns=[col], inplace=True)
+
+        if errores_periodo:
+            self.gestor_logs.logger.info(f"   ⚠️  {len(errores_periodo)} errores en PERIODO LIQUIDADO")
+        else:
+            self.gestor_logs.logger.info(f"   ✓ PERIODO LIQUIDADO normalizado sin errores")
+
+        return data, errores_periodo
+
     def convertir_y_validar_numericas(self, data: pd.DataFrame, archivo: str) -> Tuple[pd.DataFrame, List[Dict], List[Dict]]:
         """Convierte y valida todas las columnas numéricas"""
         errores_conversion = []
@@ -1228,6 +1273,7 @@ class ProcesadorArchivos:
             'error_encabezados': [],
             'error_conversion_numerica': [],
             'error_fechas': [],
+            'error_periodo_liquidado': [],
             'error_validaciones': [],
             'filas_eliminadas': [],
             'cabeceros_originales': [],
@@ -1297,7 +1343,11 @@ class ProcesadorArchivos:
             # Normalizar fechas
             data, errores_fechas = self.normalizar_fechas_columnas(data, file_name)
             resultado['error_fechas'] = errores_fechas
-            
+
+            # Normalizar período liquidado
+            data, errores_periodo = self.normalizar_periodo_liquidado(data, file_name)
+            resultado['error_periodo_liquidado'] = errores_periodo
+
             # Convertir y validar numéricas
             data, errores_conversion, errores_validacion = self.convertir_y_validar_numericas(data, file_name)
             resultado['error_conversion_numerica'] = errores_conversion
@@ -1414,6 +1464,7 @@ class GeneradorReportes:
             errores_cabeceros = []
             errores_conversion_numerica = []
             errores_fechas = []
+            errores_periodo_liquidado = []
             errores_validaciones = []
             filas_eliminadas = []
             resumen_archivos = []
@@ -1429,6 +1480,7 @@ class GeneradorReportes:
                     'Errores Cabeceros': len(resultado['error_encabezados']),
                     'Errores Conversión Numérica': len(resultado['error_conversion_numerica']),
                     'Errores Fechas': len(resultado['error_fechas']),
+                    'Errores Periodo Liquidado': len(resultado['error_periodo_liquidado']),
                     'Errores Validación': len(resultado['error_validaciones']),
                     'Procesado': 'Sí' if resultado['procesado'] else 'No',
                     'Error General': resultado['error_general'] or 'Ninguno'
@@ -1461,7 +1513,17 @@ class GeneradorReportes:
                         'Método Aplicado': error['metodo'],
                         'Problema': error['error']
                     })
-                
+
+                for error in resultado['error_periodo_liquidado']:
+                    errores_periodo_liquidado.append({
+                        'Archivo': file_name,
+                        'Fila': error['fila'],
+                        'Valor Original': error['valor_original'],
+                        'Valor Normalizado': error['valor_normalizado'],
+                        'Tipo de Error': error['tipo_error'],
+                        'Descripción': error['descripcion']
+                    })
+
                 for error in resultado['error_validaciones']:
                     errores_validaciones.append({
                         'Archivo': file_name,
@@ -1485,6 +1547,7 @@ class GeneradorReportes:
             df_errores_cabeceros = pd.DataFrame(errores_cabeceros)
             df_errores_numericos = pd.DataFrame(errores_conversion_numerica)
             df_errores_fechas = pd.DataFrame(errores_fechas)
+            df_errores_periodo = pd.DataFrame(errores_periodo_liquidado)
             df_errores_validacion = pd.DataFrame(errores_validaciones)
             df_eliminadas = pd.DataFrame(filas_eliminadas)
             df_estadisticas = pd.DataFrame([self.gestor_logs.estadisticas])
@@ -1509,7 +1572,11 @@ class GeneradorReportes:
                     if not df_errores_fechas.empty:
                         self.gestor_logs.logger.info("     - Hoja ERRORES FECHAS...")
                         df_errores_fechas.to_excel(writer, sheet_name="ERRORES FECHAS", index=False)
-                    
+
+                    if not df_errores_periodo.empty:
+                        self.gestor_logs.logger.info("     - Hoja ERRORES PERIODO LIQUIDADO...")
+                        df_errores_periodo.to_excel(writer, sheet_name="ERRORES PERIODO LIQUIDADO", index=False)
+
                     if not df_errores_validacion.empty:
                         self.gestor_logs.logger.info("     - Hoja ERRORES VALIDACION...")
                         df_errores_validacion.to_excel(writer, sheet_name="ERRORES VALIDACION", index=False)

@@ -1421,7 +1421,7 @@ class ProcesadorArchivos:
                 pl.lit(match.group(3)).alias("Extracted_usp_codigo"),
                 pl.lit(match.group(5)).alias("Extracted_fecha_inicio"),
                 pl.lit(match.group(6)).alias("Extracted_fecha_final"),
-                pl.lit(f"{match.group(5)} a {match.group(6)}").alias("Extracted_periodo_liquidacion_archivo"),
+                pl.lit(f"{match.group(5)}-{match.group(6)}").alias("Extracted_periodo_liquidacion_archivo"),
                 pl.lit(filename).alias("Source.Name")
             ])
         else:
@@ -1965,6 +1965,40 @@ class GeneradorReportes:
                 if col in df_pandas.columns:
                     df_pandas[col] = pd.to_numeric(df_pandas[col], errors='coerce')
 
+            # Crear columna "Identificacion Acopio"
+            self.gestor_logs.logger.info("Creando columna 'Identificacion Acopio'...")
+
+            # Verificar que todas las columnas necesarias existan
+            columnas_requeridas = [
+                'COMPROBANTE DE PAGO',
+                'Extracted_NIT',
+                'Extracted_divipola',
+                'Extracted_usp_codigo',
+                'NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA',
+                'Extracted_periodo_liquidacion_archivo'
+            ]
+
+            columnas_faltantes = [col for col in columnas_requeridas if col not in df_pandas.columns]
+            if columnas_faltantes:
+                self.gestor_logs.logger.warning(f"   ⚠️ Columnas faltantes para 'Identificacion Acopio': {columnas_faltantes}")
+
+            # Crear el segundo segmento concatenando las tres columnas con '-'
+            segundo_segmento = (
+                df_pandas['Extracted_NIT'].fillna('').astype(str) + '-' +
+                df_pandas['Extracted_divipola'].fillna('').astype(str) + '-' +
+                df_pandas['Extracted_usp_codigo'].fillna('').astype(str)
+            )
+
+            # Crear la columna final concatenando todos los segmentos con '|'
+            df_pandas['Identificacion Acopio'] = (
+                df_pandas['COMPROBANTE DE PAGO'].fillna('').astype(str) + '|' +
+                segundo_segmento + '|' +
+                df_pandas['NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA'].fillna('').astype(str) + '|' +
+                df_pandas['Extracted_periodo_liquidacion_archivo'].fillna('').astype(str)
+            )
+
+            self.gestor_logs.logger.info("   ✅ Columna 'Identificacion Acopio' creada exitosamente")
+
             # Definir orden prioritario de columnas
             columnas_orden_prioritario = ConfiguracionConsolidacion.COLUMNAS_ESPERADAS
 
@@ -1988,24 +2022,34 @@ class GeneradorReportes:
 
             self.gestor_logs.logger.info(f"   • Escribiendo Excel ({len(df_pandas):,} registros)...")
 
-            with pd.ExcelWriter(ruta_archivo, engine='xlsxwriter') as writer:
+            with pd.ExcelWriter(ruta_archivo, engine='openpyxl') as writer:
                 df_pandas.to_excel(writer, sheet_name="consolidado liquidacion", index=False)
-                
-                # Obtener workbook y worksheet
-                workbook = writer.book
                 worksheet = writer.sheets["consolidado liquidacion"]
                 
+                # ✅ AQUÍ VA TU CÓDIGO DE FORMATO
                 # Aplicar formato con coma decimal a columnas numéricas
                 for idx, col_name in enumerate(df_pandas.columns, start=1):
                     if df_pandas[col_name].dtype in ['float64', 'float32']:
                         for row in range(2, len(df_pandas) + 2):
                             cell = worksheet.cell(row=row, column=idx)
-                            cell.number_format = '0.##'  # ✅ Muestra decimales solo cuando existen
+                            valor = cell.value
+                            
+                            # Si el valor es None o NaN, saltar
+                            if valor is None or (isinstance(valor, float) and pd.isna(valor)):
+                                continue
+                            
+                            # Si el valor es un entero (sin decimales), formato sin decimales
+                            if isinstance(valor, (int, float)) and valor == int(valor):
+                                cell.number_format = '0'  # Entero sin coma
+                            else:
+                                cell.number_format = '0.####'  # Decimal con hasta 2 decimales
                     
                     elif df_pandas[col_name].dtype in ['int64', 'int32']:
                         for row in range(2, len(df_pandas) + 2):
                             cell = worksheet.cell(row=row, column=idx)
                             cell.number_format = '0'  # Enteros sin decimales
+            
+            self.gestor_logs.logger.info(f"Archivo DATOS generado: {os.path.basename(ruta_archivo)}")
 
 
             self.gestor_logs.logger.info(f"✅ Archivo DATOS generado: {os.path.basename(ruta_archivo)}")
