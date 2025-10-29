@@ -1308,9 +1308,11 @@ class ProcesadorArchivos:
                 )
                 return resultado
 
-            # Leer datos del Excel
+            # Leer datos del Excel (converters para evitar conversión automática de fechas)
             try:
-                data = pd.read_excel(file_path, sheet_name=self.config.HOJA_OBJETIVO, engine='openpyxl')
+                # Crear diccionario de converters para columnas de fecha
+                converters = {col: str for col in self.config.COLUMNAS_FECHAS}
+                data = pd.read_excel(file_path, sheet_name=self.config.HOJA_OBJETIVO, engine='openpyxl', converters=converters)
             except Exception as e:
                 resultado['categoria'] = 'no_compatibles'
                 resultado['error_general'] = f"Error al leer datos del Excel: {str(e)}"
@@ -1386,7 +1388,12 @@ class ProcesadorArchivos:
                 resultado['categoria'] = 'inconsistencias'
             else:
                 resultado['categoria'] = 'procesamiento'
-            
+
+            # Asegurar que las fechas se mantengan como strings en formato dd/mm/aaaa
+            for columna in self.config.COLUMNAS_FECHAS:
+                if columna in data.columns:
+                    data[columna] = data[columna].astype(str)
+
             # Guardar archivo procesado
             with pd.ExcelWriter(file_path, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
                 data.to_excel(writer, sheet_name=self.config.HOJA_OBJETIVO, index=False)
@@ -1782,7 +1789,7 @@ class InterfazUsuario:
         • Archivos no compatibles: {stats['archivos_no_compatibles']}
         • Archivos sin datos válidos: {stats['archivos_sin_datos_validos']}
         • Archivos con inconsistencias: {stats['archivos_inconsistencias']}
-        • Archivos descartados por corrección: {stats['archivos_descartados_correccion']}
+        
         🔧 NORMALIZACIONES:
         • Fechas normalizadas: {stats['normalizaciones_fechas']}
         • Cabeceros normalizados: {stats['normalizaciones_cabeceros']}
@@ -1931,48 +1938,50 @@ def main():
         
         gestor_logs.logger.info(f"📁 Archivos encontrados: {len(archivos_liquidacion)}")
         
-        # **Filtrar archivos corregidos**
-        gestor_logs.logger.info("=" * 70)
-        gestor_logs.logger.info("🔍 FILTRANDO ARCHIVOS DE CORRECCIÓN")
-        gestor_logs.logger.info("=" * 70)
-        
-        gestor_archivos = GestorArchivos(gestor_logs)
-        archivos_finales, info_descartados = gestor_archivos.filtrar_archivos_corregidos(archivos_liquidacion)
-        
-        gestor_logs.logger.info("=" * 70)
-        gestor_logs.logger.info(f"✓ Archivos finales a procesar: {len(archivos_finales)}")
-        gestor_logs.logger.info(f"✓ Archivos descartados (tienen versión CORREGIDA): {len(info_descartados)}")
-        gestor_logs.logger.info("=" * 70)
+        # **Filtrar archivos corregidos** - DESACTIVADO
+        # gestor_logs.logger.info("=" * 70)
+        # gestor_logs.logger.info("🔍 FILTRANDO ARCHIVOS DE CORRECCIÓN")
+        # gestor_logs.logger.info("=" * 70)
+        #
+        # gestor_archivos = GestorArchivos(gestor_logs)
+        # archivos_finales, info_descartados = gestor_archivos.filtrar_archivos_corregidos(archivos_liquidacion)
+        #
+        # gestor_logs.logger.info("=" * 70)
+        # gestor_logs.logger.info(f"✓ Archivos finales a procesar: {len(archivos_finales)}")
+        # gestor_logs.logger.info(f"✓ Archivos descartados (tienen versión CORREGIDA): {len(info_descartados)}")
+        # gestor_logs.logger.info("=" * 70)
+        #
+        # # Crear carpeta para archivos descartados y moverlos ahí
+        # if info_descartados:
+        #     carpeta_descartados = os.path.join(directorio, "Archivos DESCARTADOS (existe version corregida)")
+        #     if not os.path.exists(carpeta_descartados):
+        #         os.makedirs(carpeta_descartados)
+        #
+        #     gestor_logs.logger.info("📦 Moviendo archivos descartados a carpeta especial...")
+        #     for descartado in info_descartados:
+        #         try:
+        #             archivo_path = descartado['Ruta_Completa']
+        #             archivo_nombre = os.path.basename(archivo_path)
+        #             destino = os.path.join(carpeta_descartados, archivo_nombre)
+        #
+        #             if os.path.exists(archivo_path):
+        #                 shutil.move(archivo_path, destino)
+        #                 gestor_logs.logger.info(f"   ✓ Movido: {archivo_nombre}")
+        #                 gestor_logs.registrar_evento(
+        #                     "ARCHIVO_DESCARTADO_MOVIDO",
+        #                     archivo_nombre,
+        #                     f"Movido a carpeta de descartados (existe versión corregida)",
+        #                     "INFO"
+        #                 )
+        #         except Exception as e:
+        #             gestor_logs.logger.error(f"   ✗ Error moviendo {archivo_nombre}: {str(e)}")
 
-        # Crear carpeta para archivos descartados y moverlos ahí
-        if info_descartados:
-            carpeta_descartados = os.path.join(directorio, "Archivos DESCARTADOS (existe version corregida)")
-            if not os.path.exists(carpeta_descartados):
-                os.makedirs(carpeta_descartados)
-
-            gestor_logs.logger.info("📦 Moviendo archivos descartados a carpeta especial...")
-            for descartado in info_descartados:
-                try:
-                    archivo_path = descartado['Ruta_Completa']
-                    archivo_nombre = os.path.basename(archivo_path)
-                    destino = os.path.join(carpeta_descartados, archivo_nombre)
-
-                    if os.path.exists(archivo_path):
-                        shutil.move(archivo_path, destino)
-                        gestor_logs.logger.info(f"   ✓ Movido: {archivo_nombre}")
-                        gestor_logs.registrar_evento(
-                            "ARCHIVO_DESCARTADO_MOVIDO",
-                            archivo_nombre,
-                            f"Movido a carpeta de descartados (existe versión corregida)",
-                            "INFO"
-                        )
-                except Exception as e:
-                    gestor_logs.logger.error(f"   ✗ Error moviendo {archivo_nombre}: {str(e)}")
-
-        ventana_progreso = interfaz.mostrar_progreso(len(archivos_finales))
+        # Ahora todos los archivos pasan por el mismo proceso de validación
+        info_descartados = []  # Lista vacía ya que no se descartan archivos por corrección
+        ventana_progreso = interfaz.mostrar_progreso(len(archivos_liquidacion))
         
         procesador_paralelo = ProcesadorParalelo(config, gestor_logs, cargador_config)
-        resultados = procesador_paralelo.procesar_archivos(archivos_finales, interfaz, ventana_progreso)
+        resultados = procesador_paralelo.procesar_archivos(archivos_liquidacion, interfaz, ventana_progreso)
         
         ventana_progreso[0].destroy()
         

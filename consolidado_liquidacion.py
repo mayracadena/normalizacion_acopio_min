@@ -1111,7 +1111,25 @@ class ProcesadorArchivos:
             
             # Eliminar filas completamente vacías
             df_pandas = df_pandas.dropna(how='all')
-            
+
+            # Eliminar columnas con nombres numéricos (ej: 0, 0.1, 0.2) o 'Unnamed'
+            # Estas columnas se crean cuando el Excel tiene columnas sin encabezado
+            columnas_antes = len(df_pandas.columns)
+            columnas_a_mantener = []
+
+            for col in df_pandas.columns:
+                col_str = str(col)
+                # Verificar si la columna es numérica (ej: 0, 0.1, 0.2) o empieza con 'Unnamed'
+                if re.match(r'^\d+(\.\d+)?$', col_str) or col_str.startswith('Unnamed'):
+                    continue  # Saltar esta columna
+                columnas_a_mantener.append(col)
+
+            df_pandas = df_pandas[columnas_a_mantener]
+
+            columnas_despues = len(df_pandas.columns)
+            if columnas_antes > columnas_despues:
+                self.gestor_logs.logger.info(f"   • Columnas sin nombre eliminadas: {columnas_antes - columnas_despues}")
+
             if df_pandas.empty:
                 resultado['errores_conversion_numerica'].append({
                     'tipo': 'ARCHIVO_VACIO',
@@ -1957,7 +1975,26 @@ class GeneradorReportes:
         try:
             self.gestor_logs.logger.info("Convirtiendo a pandas...")
             df_pandas = df_consolidado.to_pandas()
-            
+
+            # Eliminar columnas con nombres numéricos o 'Unnamed' (filtro de seguridad adicional)
+            self.gestor_logs.logger.info("Eliminando columnas no deseadas...")
+            columnas_antes_final = len(df_pandas.columns)
+            columnas_a_mantener_final = []
+
+            for col in df_pandas.columns:
+                col_str = str(col)
+                # Verificar si la columna es numérica (ej: 0, 0.1, 0.2) o empieza con 'Unnamed'
+                if re.match(r'^\d+(\.\d+)?$', col_str) or col_str.startswith('Unnamed'):
+                    self.gestor_logs.logger.warning(f"   ⚠️ Columna sin nombre eliminada del consolidado: '{col_str}'")
+                    continue  # Saltar esta columna
+                columnas_a_mantener_final.append(col)
+
+            df_pandas = df_pandas[columnas_a_mantener_final]
+
+            columnas_despues_final = len(df_pandas.columns)
+            if columnas_antes_final > columnas_despues_final:
+                self.gestor_logs.logger.info(f"   ✅ Columnas sin nombre eliminadas del consolidado: {columnas_antes_final - columnas_despues_final}")
+
             # ⭐ AGREGAR ESTE BLOQUE AQUÍ ⭐
             # Convertir columnas numéricas explícitamente a float
             self.gestor_logs.logger.info("Convirtiendo columnas numéricas a tipo numérico...")
