@@ -1289,14 +1289,38 @@ class ProcesadorArchivos:
                 resultado['categoria'] = 'no_compatibles'
                 resultado['error_general'] = f"Formato no compatible: {file_extension}"
                 return resultado
-            
-            with pd.ExcelFile(file_path) as xls:
-                if self.config.HOJA_OBJETIVO not in xls.sheet_names:
-                    resultado['categoria'] = 'no_compatibles'
-                    resultado['error_general'] = f"Hoja '{self.config.HOJA_OBJETIVO}' no encontrada"
-                    return resultado
-            
-            data = pd.read_excel(file_path, sheet_name=self.config.HOJA_OBJETIVO, engine='openpyxl')
+
+            # Validar que el archivo no esté corrupto
+            try:
+                with pd.ExcelFile(file_path) as xls:
+                    if self.config.HOJA_OBJETIVO not in xls.sheet_names:
+                        resultado['categoria'] = 'no_compatibles'
+                        resultado['error_general'] = f"Hoja '{self.config.HOJA_OBJETIVO}' no encontrada"
+                        return resultado
+            except Exception as e:
+                resultado['categoria'] = 'no_compatibles'
+                resultado['error_general'] = f"Archivo Excel corrupto o dañado: {str(e)}"
+                self.gestor_logs.registrar_evento(
+                    "ARCHIVO_CORRUPTO",
+                    file_name,
+                    f"No se pudo abrir el archivo: {str(e)}",
+                    "ERROR"
+                )
+                return resultado
+
+            # Leer datos del Excel
+            try:
+                data = pd.read_excel(file_path, sheet_name=self.config.HOJA_OBJETIVO, engine='openpyxl')
+            except Exception as e:
+                resultado['categoria'] = 'no_compatibles'
+                resultado['error_general'] = f"Error al leer datos del Excel: {str(e)}"
+                self.gestor_logs.registrar_evento(
+                    "ERROR_LECTURA_EXCEL",
+                    file_name,
+                    f"No se pudieron leer los datos: {str(e)}",
+                    "ERROR"
+                )
+                return resultado
             data = data.dropna(how='all').reset_index(drop=True)
             
             if len(data) == 0:
@@ -1374,7 +1398,7 @@ class ProcesadorArchivos:
                 f"Procesado exitosamente - Categoría: {resultado['categoria']}",
                 "INFO"
             )
-            
+
         except Exception as e:
             resultado['categoria'] = 'no_compatibles'
             resultado['error_general'] = f"Error crítico: {str(e)}"
@@ -1385,7 +1409,19 @@ class ProcesadorArchivos:
                 "ERROR",
                 traceback.format_exc()
             )
-        
+
+        # GARANTÍA: Si por alguna razón no tiene categoría, asignar 'no_compatibles'
+        if resultado['categoria'] is None:
+            resultado['categoria'] = 'no_compatibles'
+            if not resultado['error_general']:
+                resultado['error_general'] = 'Archivo sin categoría asignada (error desconocido)'
+            self.gestor_logs.registrar_evento(
+                "ARCHIVO_SIN_CATEGORIA",
+                file_name,
+                "Archivo sin categoría detectado, clasificado como NO compatible",
+                "WARNING"
+            )
+
         return resultado
     
 # ============================================================================
@@ -1412,9 +1448,20 @@ class GestorSubcarpetas:
                 os.makedirs(path)
 
     def mover_archivo(self, file_path: str, categoria: str) -> bool:
+        file_name = os.path.basename(file_path)
+
         try:
-            file_name = os.path.basename(file_path)
-            
+            # Verificar que el archivo existe
+            if not os.path.exists(file_path):
+                self.gestor_logs.registrar_evento(
+                    "ERROR_ARCHIVO_NO_EXISTE",
+                    file_name,
+                    f"El archivo no existe: {file_path}",
+                    "ERROR"
+                )
+                return False
+
+            # Determinar carpeta de destino
             if categoria == 'no_compatibles':
                 destino = os.path.join(self.directorio_base, self.config.CARPETA_NO_COMPATIBLES, file_name)
             elif categoria == 'inconsistencias':
@@ -1422,25 +1469,39 @@ class GestorSubcarpetas:
             elif categoria == 'procesamiento':
                 destino = os.path.join(self.directorio_base, self.config.CARPETA_PROCESAMIENTO, file_name)
             else:
-                return False
-            
+                # Si la categoría no es válida, usar 'no_compatibles' por defecto
+                self.gestor_logs.registrar_evento(
+                    "CATEGORIA_INVALIDA",
+                    file_name,
+                    f"Categoría inválida '{categoria}', usando 'no_compatibles'",
+                    "WARNING"
+                )
+                destino = os.path.join(self.directorio_base, self.config.CARPETA_NO_COMPATIBLES, file_name)
+
+            # Verificar que la carpeta destino existe
+            carpeta_destino = os.path.dirname(destino)
+            if not os.path.exists(carpeta_destino):
+                os.makedirs(carpeta_destino)
+
+            # Mover archivo
             shutil.move(file_path, destino)
-            
+
             self.gestor_logs.registrar_evento(
                 "ARCHIVO_MOVIDO",
                 file_name,
                 f"Movido a: {categoria}",
                 "INFO"
             )
-            
+
             return True
-            
+
         except Exception as e:
             self.gestor_logs.registrar_evento(
                 "ERROR_MOVER_ARCHIVO",
                 file_name,
-                f"Error: {str(e)}",
-                "ERROR"
+                f"Error moviendo archivo: {str(e)}",
+                "ERROR",
+                traceback.format_exc()
             )
             return False
 
@@ -1880,8 +1941,34 @@ def main():
         
         gestor_logs.logger.info("=" * 70)
         gestor_logs.logger.info(f"✓ Archivos finales a procesar: {len(archivos_finales)}")
+        gestor_logs.logger.info(f"✓ Archivos descartados (tienen versión CORREGIDA): {len(info_descartados)}")
         gestor_logs.logger.info("=" * 70)
-        
+
+        # Crear carpeta para archivos descartados y moverlos ahí
+        if info_descartados:
+            carpeta_descartados = os.path.join(directorio, "Archivos DESCARTADOS (existe version corregida)")
+            if not os.path.exists(carpeta_descartados):
+                os.makedirs(carpeta_descartados)
+
+            gestor_logs.logger.info("📦 Moviendo archivos descartados a carpeta especial...")
+            for descartado in info_descartados:
+                try:
+                    archivo_path = descartado['Ruta_Completa']
+                    archivo_nombre = os.path.basename(archivo_path)
+                    destino = os.path.join(carpeta_descartados, archivo_nombre)
+
+                    if os.path.exists(archivo_path):
+                        shutil.move(archivo_path, destino)
+                        gestor_logs.logger.info(f"   ✓ Movido: {archivo_nombre}")
+                        gestor_logs.registrar_evento(
+                            "ARCHIVO_DESCARTADO_MOVIDO",
+                            archivo_nombre,
+                            f"Movido a carpeta de descartados (existe versión corregida)",
+                            "INFO"
+                        )
+                except Exception as e:
+                    gestor_logs.logger.error(f"   ✗ Error moviendo {archivo_nombre}: {str(e)}")
+
         ventana_progreso = interfaz.mostrar_progreso(len(archivos_finales))
         
         procesador_paralelo = ProcesadorParalelo(config, gestor_logs, cargador_config)
@@ -1891,9 +1978,44 @@ def main():
         
         # Mover archivos a subcarpetas
         gestor_subcarpetas = GestorSubcarpetas(directorio, gestor_logs)
+        archivos_no_movidos = []
+
         for resultado in resultados:
-            if resultado['categoria']:
-                gestor_subcarpetas.mover_archivo(resultado['file_path'], resultado['categoria'])
+            categoria = resultado.get('categoria')
+
+            # GARANTÍA: Si no tiene categoría, asignar 'no_compatibles'
+            if not categoria:
+                categoria = 'no_compatibles'
+                gestor_logs.registrar_evento(
+                    "ARCHIVO_SIN_CATEGORIA_MAIN",
+                    resultado['file_name'],
+                    "Archivo sin categoría en main(), moviendo a NO compatibles",
+                    "WARNING"
+                )
+                if not resultado.get('error_general'):
+                    resultado['error_general'] = 'Sin categoría asignada'
+
+            # Intentar mover el archivo
+            movido = gestor_subcarpetas.mover_archivo(resultado['file_path'], categoria)
+
+            if not movido:
+                archivos_no_movidos.append({
+                    'archivo': resultado['file_name'],
+                    'categoria': categoria,
+                    'error': resultado.get('error_general', 'Desconocido')
+                })
+                gestor_logs.registrar_evento(
+                    "ERROR_MOVER_ARCHIVO_MAIN",
+                    resultado['file_name'],
+                    f"No se pudo mover a categoría: {categoria}",
+                    "ERROR"
+                )
+
+        # Registrar archivos no movidos
+        if archivos_no_movidos:
+            gestor_logs.logger.warning(f"⚠️ {len(archivos_no_movidos)} archivo(s) no se pudieron mover")
+            for item in archivos_no_movidos:
+                gestor_logs.logger.warning(f"   - {item['archivo']} (categoría: {item['categoria']})")
         
         # Generar reportes
         generador_reportes = GeneradorReportes(directorio, nombre_carpeta, gestor_logs)

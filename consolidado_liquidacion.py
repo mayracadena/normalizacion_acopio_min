@@ -1912,8 +1912,8 @@ class GeneradorReportes:
         fecha_datos = datetime.now().strftime("%Y%m%d_%H%M%S")
         
         # Nombres de archivos
-        nombre_datos = f"{nombre_base}_{fecha_consolidado}_DATOS_{fecha_datos}.xlsx"
-        nombre_reporte = f"{nombre_base}_{fecha_consolidado}_REPORTE_{fecha_datos}.xlsx"
+        nombre_datos = f"{nombre_base}_DATOS_{fecha_datos}.xlsx"
+        nombre_reporte = f"{nombre_base}_REPORTE_{fecha_datos}.xlsx"
         
         ruta_datos = os.path.join(directorio_salida, nombre_datos)
         ruta_reporte = os.path.join(directorio_salida, nombre_reporte)
@@ -2635,8 +2635,8 @@ class OrquestadorPrincipal:
                 return
 
             # 2. Seleccionar dónde guardar el consolidado (estilo laboratorio)
-            timestamp = datetime.now().strftime("%Y%m%d")
-            nombre_sugerido = f"CONSOLIDADO_LIQUIDACION_{timestamp}.xlsx"
+            carpeta_padre = os.path.basename(os.path.dirname(carpeta_entrada))
+            nombre_sugerido = f"CONSOLIDADO_LIQUIDACION_{carpeta_padre}.xlsx"
             
             archivo_salida = filedialog.asksaveasfilename(
                 defaultextension=".xlsx",
