@@ -1296,42 +1296,37 @@ class ProcesadorArchivos:
         return df, errores
     
     def _normalizar_fechas(self, df: pl.DataFrame, filename: str) -> Tuple[pl.DataFrame, List[Dict]]:
-        """Normaliza fechas"""
+        """Normaliza fechas - MODIFICADO: Ya NO elimina filas por fechas inválidas"""
         errores = []
-        indices_eliminar = set()
-        
+        # CAMBIO: Ya no se eliminan filas por problemas de fecha
+        # indices_eliminar = set()
+
         for col_fecha in self.config.COLUMNAS_FECHAS:
             if col_fecha not in df.columns:
                 continue
-            
+
             es_critica = (col_fecha == "FECHA DE LIQUIDACIÓN")
-            
+
             for idx in range(len(df)):
-                if idx in indices_eliminar:
-                    continue
-                
                 valor = df[col_fecha][idx]
-                
+
+                # Si está vacía, solo registrar advertencia (NO eliminar)
                 if pd.isna(valor) or str(valor).strip() == '':
                     if es_critica:
-                        indices_eliminar.add(idx)
-                        try:
-                            row_data = dict(zip(df.columns, df.row(idx)))
-                        except:
-                            row_data = {}
-                        
-                        self.gestor_logs.registrar_fila_eliminada(
+                        # CAMBIO: Registrar advertencia en lugar de eliminar
+                        self.gestor_logs.registrar_advertencia(
                             filename,
                             idx,
-                            "FECHA DE LIQUIDACIÓN vacía",
-                            "FECHA",
-                            row_data
+                            col_fecha,
+                            "FECHA DE LIQUIDACIÓN vacía - Se consolida de todas formas",
+                            valor_encontrado=""
                         )
+                        self.gestor_logs.incrementar_contador('filas_con_advertencias')
                     continue
-                
+
                 # Intentar normalizar
                 resultado_norm = self.normalizador_fechas.normalizar(valor)
-                
+
                 if resultado_norm['valido']:
                     # Actualizar con fecha normalizada
                     df = df.with_columns(
@@ -1342,23 +1337,17 @@ class ProcesadorArchivos:
                     )
                     self.gestor_logs.incrementar_contador('fechas_normalizadas')
                 else:
-                    # No se pudo normalizar
+                    # CAMBIO: No se pudo normalizar - Registrar advertencia pero NO eliminar
                     if es_critica:
-                        # ELIMINAR FILA
-                        indices_eliminar.add(idx)
-                        try:
-                            row_data = dict(zip(df.columns, df.row(idx)))
-                        except:
-                            row_data = {}
-                        
-                        self.gestor_logs.registrar_fila_eliminada(
+                        # Registrar advertencia (NO eliminar)
+                        self.gestor_logs.registrar_advertencia(
                             filename,
                             idx,
-                            f"FECHA DE LIQUIDACIÓN no válida: '{valor}'",
-                            "FECHA",
-                            row_data
+                            col_fecha,
+                            f"FECHA DE LIQUIDACIÓN no válida o fuera de rango - Se consolida de todas formas",
+                            valor_encontrado=str(valor)
                         )
-                        
+
                         errores.append({
                             'tipo': 'FECHA_INVALIDA',
                             'archivo': filename,
@@ -1366,21 +1355,22 @@ class ProcesadorArchivos:
                             'columna': col_fecha,
                             'valor_original': str(valor),
                             'metodo_aplicado': resultado_norm['metodo'],
-                            'mensaje': 'No se pudo normalizar o está fuera de rango (2012-actual)'
+                            'mensaje': 'No se pudo normalizar o está fuera de rango (2012-actual) - CONSOLIDADO DE TODAS FORMAS'
                         })
-                        
+
                         self.gestor_logs.incrementar_contador('errores_fechas')
-                        self.gestor_logs.incrementar_contador('filas_eliminadas_fechas')
-        
-        # Eliminar filas problemáticas
-        if indices_eliminar:
-            mask = [i not in indices_eliminar for i in range(len(df))]
-            df = df.filter(pl.Series(mask))
-            
-            self.gestor_logs.logger.info(
-                f"Eliminadas {len(indices_eliminar)} filas por fechas inválidas en {filename}"
-            )
-        
+                        self.gestor_logs.incrementar_contador('filas_con_advertencias')
+                        # CAMBIO: Ya NO incrementa 'filas_eliminadas_fechas'
+
+        # CAMBIO: Ya no se eliminan filas por problemas de fecha
+        # if indices_eliminar:
+        #     mask = [i not in indices_eliminar for i in range(len(df))]
+        #     df = df.filter(pl.Series(mask))
+        #
+        #     self.gestor_logs.logger.info(
+        #         f"Eliminadas {len(indices_eliminar)} filas por fechas inválidas en {filename}"
+        #     )
+
         return df, errores
     
     def _validar_columnas_criticas(self, df: pl.DataFrame, filename: str) -> pl.DataFrame:
@@ -1434,8 +1424,8 @@ class ProcesadorArchivos:
         
         if match:
             df = df.with_columns([
-                pl.lit(int(match.group(1))).alias("Extracted_NIT"),
-                pl.lit(int(match.group(2))).alias("Extracted_divipola"),
+                pl.lit(match.group(1)).alias("Extracted_NIT"),
+                pl.lit(match.group(2)).alias("Extracted_divipola"),
                 pl.lit(match.group(3)).alias("Extracted_usp_codigo"),
                 pl.lit(match.group(5)).alias("Extracted_fecha_inicio"),
                 pl.lit(match.group(6)).alias("Extracted_fecha_final"),
