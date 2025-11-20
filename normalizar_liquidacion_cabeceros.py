@@ -49,7 +49,8 @@ class ConfiguracionPreprocesamiento:
         "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA",
         "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA",
         "FECHA DE LIQUIDACIÓN",
-        "TOTAL A PAGAR ($)"
+        "TOTAL A PAGAR ($)",
+        "NÚMERO TOTAL DE LITROS COMPRADOS",
     ]
 
     # Columnas de fechas a normalizar

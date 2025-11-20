@@ -334,14 +334,86 @@ def generar_detalle_no_coincidencias(df_merged):
     return df_detalle_acopio, df_detalle_liquidacion
 
 
+def generar_consolidado(df_merged, columnas_acopio, columnas_liquidacion):
+    """
+    Genera un DataFrame consolidado con:
+    - Coincidencias (ambos archivos)
+    - Solo Liquidación (columnas de Acopio vacías)
+
+    Args:
+        df_merged: DataFrame con el merge completo
+        columnas_acopio: Lista de columnas finales de acopio (incluye CLAVE_MERGE)
+        columnas_liquidacion: Lista de columnas finales de liquidación (incluye CLAVE_MERGE)
+
+    Returns:
+        DataFrame consolidado con columna ESTADO_REGISTRO
+    """
+    print("\n🔄 Generando datos consolidados...")
+
+    # Separar coincidencias y solo liquidación
+    coincidencias = df_merged[df_merged['_merge'] == 'both'].copy()
+    solo_liquidacion = df_merged[df_merged['_merge'] == 'right_only'].copy()
+
+    # Calcular comparaciones para coincidencias
+    if len(coincidencias) > 0:
+        coincidencias = calcular_comparaciones(coincidencias)
+        # Agregar columna de estado
+        coincidencias['ESTADO_REGISTRO'] = 'Coincide'
+
+    # Preparar registros de solo liquidación
+    if len(solo_liquidacion) > 0:
+        # Para solo liquidación, las columnas de comparación quedan vacías (NaN)
+        solo_liquidacion['Vol_Comparado'] = np.nan
+        solo_liquidacion['Depto_Igual'] = np.nan
+        solo_liquidacion['Muni_Igual'] = np.nan
+        solo_liquidacion['ESTADO_REGISTRO'] = 'Solo en Liquidación'
+
+    # Combinar ambos DataFrames
+    if len(coincidencias) > 0 and len(solo_liquidacion) > 0:
+        df_consolidado = pd.concat([coincidencias, solo_liquidacion], ignore_index=True)
+    elif len(coincidencias) > 0:
+        df_consolidado = coincidencias
+    elif len(solo_liquidacion) > 0:
+        df_consolidado = solo_liquidacion
+    else:
+        print("   ⚠ No hay datos para consolidar")
+        return pd.DataFrame()
+
+    # Ordenar columnas: ESTADO_REGISTRO, CLAVE_MERGE, Acopio, Liquidación, Comparaciones
+    # Filtrar columnas que existen en el DataFrame
+    cols_acopio_disponibles = [col for col in columnas_acopio if col in df_consolidado.columns and col != 'CLAVE_MERGE']
+    cols_liq_disponibles = [col for col in columnas_liquidacion if col in df_consolidado.columns and col != 'CLAVE_MERGE']
+
+    # Crear orden de columnas final
+    orden_columnas = ['ESTADO_REGISTRO', 'CLAVE_MERGE'] + cols_acopio_disponibles + cols_liq_disponibles
+
+    # Agregar columnas de comparación al final
+    if 'Vol_Comparado' in df_consolidado.columns:
+        orden_columnas.append('Vol_Comparado')
+    if 'Depto_Igual' in df_consolidado.columns:
+        orden_columnas.append('Depto_Igual')
+    if 'Muni_Igual' in df_consolidado.columns:
+        orden_columnas.append('Muni_Igual')
+
+    # Reordenar columnas
+    df_consolidado = df_consolidado[orden_columnas]
+
+    print(f"   ✓ Consolidado generado: {len(df_consolidado):,} registros")
+    print(f"     - Coincidencias: {len(coincidencias):,}")
+    print(f"     - Solo Liquidación: {len(solo_liquidacion):,}")
+
+    return df_consolidado
+
+
 def guardar_resultados(df_merged, df_sin_resolucion, archivo_resultado, archivo_resumen,
-                       columnas_acopio, columnas_liquidacion):
+                       archivo_consolidado, columnas_acopio, columnas_liquidacion):
     """
     Guarda los archivos de resultado
 
     Args:
         columnas_acopio: Lista de columnas finales de acopio (incluye CLAVE_MERGE)
         columnas_liquidacion: Lista de columnas finales de liquidación (incluye CLAVE_MERGE)
+        archivo_consolidado: Ruta para guardar el archivo consolidado
     """
     print("\n💾 Guardando archivos de resultados...")
 
@@ -379,7 +451,7 @@ def guardar_resultados(df_merged, df_sin_resolucion, archivo_resultado, archivo_
         no_match_liquidacion = no_match_liquidacion[cols_liq_disponibles].copy()
 
     # ARCHIVO 1: Resultado del cruce
-    
+
     with pd.ExcelWriter(archivo_resultado, engine='openpyxl') as writer:
         if len(coincidencias) > 0:
             coincidencias.to_excel(writer, sheet_name='Coincidencias', index=False)
@@ -387,21 +459,21 @@ def guardar_resultados(df_merged, df_sin_resolucion, archivo_resultado, archivo_
             pd.DataFrame({'Mensaje': ['No hay coincidencias']}).to_excel(
                 writer, sheet_name='Coincidencias', index=False
             )
-        
+
         if len(no_match_acopio) > 0:
             no_match_acopio.to_excel(writer, sheet_name='No_Match_Acopio', index=False)
         else:
             pd.DataFrame({'Mensaje': ['No hay registros sin coincidencia']}).to_excel(
                 writer, sheet_name='No_Match_Acopio', index=False
             )
-        
+
         if len(no_match_liquidacion) > 0:
             no_match_liquidacion.to_excel(writer, sheet_name='No_Match_Liquidacion', index=False)
         else:
             pd.DataFrame({'Mensaje': ['No hay registros sin coincidencia']}).to_excel(
                 writer, sheet_name='No_Match_Liquidacion', index=False
             )
-    
+
     print(f"   ✓ Archivo guardado: {archivo_resultado}")
 
     # ARCHIVO 2: Resumen
@@ -435,7 +507,17 @@ def guardar_resultados(df_merged, df_sin_resolucion, archivo_resultado, archivo_
 
     print(f"   ✓ Archivo guardado: {archivo_resumen}")
 
-    return archivo_resultado, archivo_resumen
+    # ARCHIVO 3: Consolidado
+    df_consolidado = generar_consolidado(df_merged, columnas_acopio, columnas_liquidacion)
+
+    if len(df_consolidado) > 0:
+        with pd.ExcelWriter(archivo_consolidado, engine='openpyxl') as writer:
+            df_consolidado.to_excel(writer, sheet_name='Datos_Consolidados', index=False)
+        print(f"   ✓ Archivo guardado: {archivo_consolidado}")
+    else:
+        print(f"   ⚠ No se generó archivo consolidado (sin datos)")
+
+    return archivo_resultado, archivo_resumen, archivo_consolidado
 
 
 # ============================================================================
@@ -511,12 +593,13 @@ class InterfazUsuario:
         """Cierra la ventana de progreso"""
         ventana.destroy()
 
-    def mostrar_exito(self, archivo_resultado: str, archivo_resumen: str):
+    def mostrar_exito(self, archivo_resultado: str, archivo_resumen: str, archivo_consolidado: str):
         """Muestra mensaje de éxito"""
         mensaje = "✅ PROCESO COMPLETADO EXITOSAMENTE\n\n"
         mensaje += "Archivos generados:\n\n"
         mensaje += f"1. {Path(archivo_resultado).name}\n"
         mensaje += f"2. {Path(archivo_resumen).name}\n"
+        mensaje += f"3. {Path(archivo_consolidado).name}\n"
         messagebox.showinfo("Proceso Completado", mensaje)
 
 
@@ -589,8 +672,21 @@ def main():
 
     print(f"   ✓ Se guardará en: {archivo_resumen}")
 
-    # Crear barra de progreso (5 pasos principales)
-    total_pasos = 5
+    print("\n💾 Seleccione dónde guardar el archivo CONSOLIDADO...")
+    nombre_consolidado_sugerido = f"CONSOLIDADO_CRUCE_{fecha_actual}.xlsx"
+    archivo_consolidado = interfaz.seleccionar_guardar(
+        nombre_consolidado_sugerido,
+        "Guardar archivo CONSOLIDADO"
+    )
+
+    if not archivo_consolidado:
+        print("❌ No se seleccionó ubicación para guardar. Proceso cancelado.")
+        return
+
+    print(f"   ✓ Se guardará en: {archivo_consolidado}")
+
+    # Crear barra de progreso (6 pasos principales)
+    total_pasos = 6
     ventana_progreso, _, barra, label_detalle, label_porcentaje = interfaz.mostrar_progreso(total_pasos)
 
     try:
@@ -613,12 +709,16 @@ def main():
         interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
                                      4, total_pasos, "📊 Calculando comparaciones...")
 
-        # Paso 5: Guardar resultados
+        # Paso 5: Generar consolidado
         interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
-                                     5, total_pasos, "💾 Guardando resultados...")
-        archivo_resultado, archivo_resumen = guardar_resultados(
+                                     5, total_pasos, "🔄 Generando datos consolidados...")
+
+        # Paso 6: Guardar resultados
+        interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
+                                     6, total_pasos, "💾 Guardando resultados...")
+        archivo_resultado, archivo_resumen, archivo_consolidado = guardar_resultados(
             df_merged, df_sin_resolucion, archivo_resultado, archivo_resumen,
-            cols_final_acopio, cols_final_liq
+            archivo_consolidado, cols_final_acopio, cols_final_liq
         )
 
         # Cerrar barra de progreso
@@ -631,10 +731,11 @@ def main():
         print(f"\n📁 Archivos generados:")
         print(f"   1. {archivo_resultado}")
         print(f"   2. {archivo_resumen}")
+        print(f"   3. {archivo_consolidado}")
         print("\n" + "=" * 70)
 
         # Mostrar mensaje de éxito
-        interfaz.mostrar_exito(archivo_resultado, archivo_resumen)
+        interfaz.mostrar_exito(archivo_resultado, archivo_resumen, archivo_consolidado)
 
     except Exception as e:
         # Cerrar barra de progreso en caso de error
