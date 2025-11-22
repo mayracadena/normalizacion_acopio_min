@@ -1,18 +1,416 @@
 #!/usr/bin/env python3
 """
 Script para cruce de datos entre archivos de Liquidación y Acopio
-Optimizado con pandas para máxima velocidad y eficiencia
+Versión integrada que combina:
+- Estructura original de comparaciones y análisis de coincidencias
+- Nueva lógica de negocio con validaciones según reglas específicas
+Optimizado con Polars para procesamiento y Pandas para salida
 """
 
+import polars as pl
 import pandas as pd
 import numpy as np
 from datetime import datetime
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, ttk, messagebox
+from typing import Tuple
 
 
-def normalizar_texto(df, columnas):
+# ============================================================================
+# CONSTANTES
+# ============================================================================
+FACTOR_CONVERSION = 10.32  # Factor fijo para cálculos de calidad
+
+# Mapeo de nombres de columnas según especificación
+COLUMNAS = {
+    # Departamentos
+    'DEPT_ACOPIO': 'DEPARTAMENTO_predio_norm NormalizarIdentificador',
+    'DEPT_LIQUIDACION': 'DEPTO_FINAL',
+
+    # Municipios
+    'MUNI_ACOPIO': 'MUNICIPIO_predio_norm NormalizarIdentificador',
+    'MUNI_LIQUIDACION': 'MUNI_FINAL',
+
+    # Volúmenes
+    'VOL_ACOPIO': 'Suma de Vol. Recibido DE LECHE CRUDA (Lts)',
+    'VOL_LIQUIDACION': 'NÚMERO TOTAL DE LITROS COMPRADOS',
+
+    # Destinos
+    'DESTINO_ACOPIO': 'DESTINO CENTRO DE ACOPIO',
+    'DESTINO_PLANTA': 'DESTINO PLANTA PROCESADORA',
+
+    # Vehículos
+    'VEHICULO_ACOPIO': 'VEHICULO UTILIZADO HASTA EL CENTRO DE ACOPIO',
+    'VEHICULO_PLANTA': 'VEHICULO UTILIZADO HASTA LA PLANTA PROCESADORA',
+
+    # Rangos KM
+    'RANGO_KM_ACOPIO': 'RANGO EN (KM) HASTA EL CENTRO DE ACOPIO',
+    'RANGO_KM_PLANTA': 'RANGO EN (KM) HASTA LA PLANTA PROCESADORA',
+
+    # Calidad
+    'PROTEINA': 'PROMEDIO MÓVIL % PROTEÍNA',
+    'GRASA': 'PROMEDIO MÓVIL % GRASA',
+    'SOLIDOS': 'PROMEDIO MÓVIL % SOLIDOS TOTALES',
+    'UFC': 'PROMEDIO MÓVIL % UFC/ML X 1000',
+    'RCS': 'PROMEDIO MÓVIL % RCS/ML X 1000',
+
+    # Bonificaciones y Descuentos
+    'BONIF_VOLUNTARIA': 'BONIFICACIONES VOLUNTARIAS ($/LT)',
+    'DESCUENTO_TRANSPORTE': 'DESCUENTO POR TRANSPORTE ($/LT)',
+    'BONIF_HIGIENICA': 'BONIFICACIONES HIGIÉNICAS ($/LT)',
+    'BONIF_FRIO': 'BONIFICACIÓN POR FRIO ($/LT)',
+
+    # Concepto y Precio
+    'CONCEPTO_PAGO': 'CONCEPTO DE PAGO',
+    'PRECIO_PAGADO_CALIDAD': 'PRECIO PAGADO CALIDAD COMPOSICIONAL POR LITRO DE LECHE CRUDA ($/LT)',
+
+    # Códigos de predio
+    'CODIGO_PREDIO_ACOPIO': 'CÓDIGO DE PREDIO NormalizarIdentificador',
+    'CODIGO_PREDIO_LIQUIDACION': 'CÓDIGO DE PREDIO',
+
+    # Claves de merge
+    'IDENTIFICADOR_ACOPIO': 'IDENTIFICADOR LIQUIDACIÓN',
+    'IDENTIFICADOR_LIQUIDACION': 'Identificacion Acopio',
+}
+
+
+# ============================================================================
+# CARGA DE CONFIGURACIÓN
+# ============================================================================
+class ConfiguracionCruce:
+    """Maneja la carga y acceso al archivo de configuración"""
+
+    def __init__(self, ruta_config: str = None):
+        """
+        Carga el archivo de configuración con las 4 hojas requeridas
+
+        Args:
+            ruta_config: Ruta al archivo regiones.xlsx. Si es None, busca en config/regiones.xlsx
+        """
+        if ruta_config is None:
+            # Buscar en la carpeta config/ relativa al script
+            script_dir = Path(__file__).parent
+            ruta_config = script_dir / 'config' / 'regiones.xlsx'
+
+        self.ruta_config = Path(ruta_config)
+
+        if not self.ruta_config.exists():
+            raise FileNotFoundError(
+                f"❌ No se encuentra el archivo de configuración:\n{self.ruta_config}\n\n"
+                f"Asegúrese de que existe la carpeta 'config/' con el archivo 'regiones.xlsx'"
+            )
+
+        print(f"📂 Cargando configuración desde: {self.ruta_config}")
+        self._cargar_configuracion()
+
+    def _cargar_configuracion(self):
+        """Carga las 4 hojas del archivo de configuración"""
+        try:
+            # Cargar con pandas primero para validar
+            excel_file = pd.ExcelFile(self.ruta_config)
+            hojas_requeridas = [
+                'DEPARTAMENTOS_REGIONES',
+                'PRECIOS_GRAMO',
+                'TABLA_TRANSPORTE',
+                'TABLA_HIGIENICA'
+            ]
+
+            hojas_faltantes = [h for h in hojas_requeridas if h not in excel_file.sheet_names]
+            if hojas_faltantes:
+                raise ValueError(
+                    f"❌ El archivo de configuración no tiene las hojas requeridas.\n"
+                    f"Hojas faltantes: {', '.join(hojas_faltantes)}"
+                )
+
+            # Cargar cada hoja con Polars para mejor performance
+            print("   ✓ Cargando DEPARTAMENTOS_REGIONES...")
+            self.departamentos_regiones = pl.read_excel(
+                self.ruta_config,
+                sheet_name='DEPARTAMENTOS_REGIONES'
+            )
+
+            print("   ✓ Cargando PRECIOS_GRAMO...")
+            self.precios_gramo = pl.read_excel(
+                self.ruta_config,
+                sheet_name='PRECIOS_GRAMO'
+            )
+
+            print("   ✓ Cargando TABLA_TRANSPORTE...")
+            self.tabla_transporte = pl.read_excel(
+                self.ruta_config,
+                sheet_name='TABLA_TRANSPORTE'
+            )
+
+            print("   ✓ Cargando TABLA_HIGIENICA...")
+            self.tabla_higienica = pl.read_excel(
+                self.ruta_config,
+                sheet_name='TABLA_HIGIENICA'
+            )
+
+            print("   ✓ Configuración cargada exitosamente")
+
+        except Exception as e:
+            raise Exception(f"❌ Error al cargar configuración: {str(e)}")
+
+    def obtener_region(self, departamento: str) -> str:
+        """
+        Obtiene la región para un departamento dado
+
+        Args:
+            departamento: Nombre del departamento
+
+        Returns:
+            "Region 1", "Region 2" o "SIN CLASIFICAR"
+        """
+        if not departamento or pd.isna(departamento):
+            return "SIN CLASIFICAR"
+
+        # Normalizar departamento (uppercase, strip)
+        dept_normalizado = str(departamento).strip().upper()
+
+        # Detectar el nombre de la columna de departamento
+        columnas_disponibles = self.departamentos_regiones.columns
+        columna_dept = None
+
+        for col in columnas_disponibles:
+            if col.upper() in ['DEPARTAMENTO', 'DEPARTAMENTOS']:
+                columna_dept = col
+                break
+
+        if not columna_dept:
+            raise ValueError(
+                f"❌ No se encuentra la columna de departamento en DEPARTAMENTOS_REGIONES.\n"
+                f"Columnas disponibles: {', '.join(columnas_disponibles)}"
+            )
+
+        # Detectar el nombre de la columna de región
+        columna_region = None
+        for col in columnas_disponibles:
+            if col.upper() in ['REGION', 'REGIONES']:
+                columna_region = col
+                break
+
+        if not columna_region:
+            raise ValueError(
+                f"❌ No se encuentra la columna de región en DEPARTAMENTOS_REGIONES.\n"
+                f"Columnas disponibles: {', '.join(columnas_disponibles)}"
+            )
+
+        # Buscar en la tabla
+        resultado = self.departamentos_regiones.filter(
+            pl.col(columna_dept).str.to_uppercase().str.strip_chars() == dept_normalizado
+        )
+
+        if resultado.height > 0:
+            region = resultado.row(0, named=True)[columna_region]
+            return f"Region {region}" if region in [1, 2] else "SIN CLASIFICAR"
+
+        return "SIN CLASIFICAR"
+
+    def obtener_precio_gramo(self, concepto: str, region: str) -> float:
+        """
+        Obtiene el precio por gramo según concepto y región
+
+        Args:
+            concepto: "Proteína", "Grasa", "Sólidos Totales" o "Precio Promedio Nacional"
+            region: "Region 1" o "Region 2"
+
+        Returns:
+            Precio por gramo o None si no se encuentra
+        """
+        if region == "SIN CLASIFICAR":
+            return None
+
+        # Normalizar concepto
+        concepto_normalizado = str(concepto).strip().upper()
+
+        # Detectar columna de concepto
+        columnas_disponibles = self.precios_gramo.columns
+        columna_concepto = None
+
+        for col in columnas_disponibles:
+            if col.upper() in ['CONCEPTO', 'CONCEPTOS']:
+                columna_concepto = col
+                break
+
+        if not columna_concepto:
+            raise ValueError(
+                f"❌ No se encuentra la columna de concepto en PRECIOS_GRAMO.\n"
+                f"Columnas disponibles: {', '.join(columnas_disponibles)}"
+            )
+
+        # Detectar columna de precio según región
+        columna_precio = None
+        for col in columnas_disponibles:
+            col_upper = col.upper().replace(' ', '')
+            col_original_upper = col.upper()
+
+            if region == "Region 1":
+                if any([
+                    'PRECIO_R1' in col_upper,
+                    'PRECIOR1' in col_upper,
+                    col_upper == 'R1',
+                    col_original_upper == 'REGION 1',
+                    col_original_upper == 'REGION1'
+                ]):
+                    columna_precio = col
+                    break
+            elif region == "Region 2":
+                if any([
+                    'PRECIO_R2' in col_upper,
+                    'PRECIOR2' in col_upper,
+                    col_upper == 'R2',
+                    col_original_upper == 'REGION 2',
+                    col_original_upper == 'REGION2'
+                ]):
+                    columna_precio = col
+                    break
+
+        if not columna_precio:
+            raise ValueError(
+                f"❌ No se encuentra la columna de precio para {region} en PRECIOS_GRAMO.\n"
+                f"Columnas disponibles: {', '.join(columnas_disponibles)}"
+            )
+
+        # Buscar en la tabla
+        resultado = self.precios_gramo.filter(
+            pl.col(columna_concepto).str.to_uppercase().str.strip_chars() == concepto_normalizado
+        )
+
+        if resultado.height > 0:
+            return resultado.row(0, named=True)[columna_precio]
+
+        return None
+
+    def buscar_tarifa_transporte(self, distancia: float, tipo_vehiculo: str, region: str) -> float:
+        """
+        Busca la tarifa de transporte según distancia, vehículo y región
+        """
+        if region == "SIN CLASIFICAR" or not tipo_vehiculo or pd.isna(tipo_vehiculo):
+            return None
+
+        vehiculo_normalizado = str(tipo_vehiculo).strip().upper()
+        columnas_disponibles = self.tabla_transporte.columns
+
+        # Buscar columnas dinámicamente
+        columna_rango_min = None
+        for col in columnas_disponibles:
+            if col.upper() in ['RANGO_MIN', 'RANGOMIN', 'RANGO MIN', 'MIN']:
+                columna_rango_min = col
+                break
+
+        columna_rango_max = None
+        for col in columnas_disponibles:
+            if col.upper() in ['RANGO_MAX', 'RANGOMAX', 'RANGO MAX', 'MAX']:
+                columna_rango_max = col
+                break
+
+        columna_vehiculo = None
+        for col in columnas_disponibles:
+            col_upper = col.upper()
+            if any(x in col_upper for x in ['TIPO_VEHICULO', 'TIPOVEHICULO', 'VEHICULO', 'TIPO VEHICULO']):
+                columna_vehiculo = col
+                break
+
+        columna_tarifa = None
+        for col in columnas_disponibles:
+            col_upper = col.upper().replace(' ', '')
+            col_original_upper = col.upper()
+
+            if region == "Region 1":
+                if any([
+                    'TARIFA_R1' in col_upper,
+                    'TARIFAR1' in col_upper,
+                    col_original_upper == 'TARIFA R1',
+                    col_original_upper == 'R1'
+                ]):
+                    columna_tarifa = col
+                    break
+            elif region == "Region 2":
+                if any([
+                    'TARIFA_R2' in col_upper,
+                    'TARIFAR2' in col_upper,
+                    col_original_upper == 'TARIFA R2',
+                    col_original_upper == 'R2'
+                ]):
+                    columna_tarifa = col
+                    break
+
+        if not all([columna_rango_min, columna_rango_max, columna_vehiculo, columna_tarifa]):
+            return None
+
+        try:
+            resultado = self.tabla_transporte.filter(
+                (pl.col(columna_rango_min) <= distancia) &
+                (pl.col(columna_rango_max) >= distancia) &
+                (pl.col(columna_vehiculo).str.to_uppercase().str.strip_chars() == vehiculo_normalizado)
+            )
+
+            if resultado.height > 0:
+                return resultado.row(0, named=True)[columna_tarifa]
+        except:
+            return None
+
+        return None
+
+    def buscar_bonificacion_higienica(self, ufc: float) -> Tuple[float, float]:
+        """
+        Busca las bonificaciones higiénicas según UFC
+        """
+        if ufc is None or pd.isna(ufc):
+            return (None, None)
+
+        columnas_disponibles = self.tabla_higienica.columns
+
+        columna_rango_min = None
+        for col in columnas_disponibles:
+            if col.upper() in ['RANGO_MIN', 'RANGOMIN', 'RANGO MIN', 'MIN']:
+                columna_rango_min = col
+                break
+
+        columna_rango_max = None
+        for col in columnas_disponibles:
+            if col.upper() in ['RANGO_MAX', 'RANGOMAX', 'RANGO MAX', 'MAX']:
+                columna_rango_max = col
+                break
+
+        columna_bonif_ufc = None
+        for col in columnas_disponibles:
+            col_upper = col.upper().replace(' ', '')
+            if any(x in col_upper for x in ['BONIFICACION_UFC', 'BONIFICACIONUFC', 'UFC']):
+                columna_bonif_ufc = col
+                break
+
+        columna_bonif_frio = None
+        for col in columnas_disponibles:
+            col_upper = col.upper().replace(' ', '')
+            if any(x in col_upper for x in ['BONIFICACION_FRIO', 'BONIFICACIONFRIO', 'FRIO']):
+                columna_bonif_frio = col
+                break
+
+        if not all([columna_rango_min, columna_rango_max, columna_bonif_ufc, columna_bonif_frio]):
+            return (None, None)
+
+        try:
+            resultado = self.tabla_higienica.filter(
+                (pl.col(columna_rango_min) <= ufc) &
+                (pl.col(columna_rango_max) >= ufc)
+            )
+
+            if resultado.height > 0:
+                fila = resultado.row(0, named=True)
+                return (fila[columna_bonif_ufc], fila[columna_bonif_frio])
+        except:
+            return (None, None)
+
+        return (None, None)
+
+
+# ============================================================================
+# FUNCIONES AUXILIARES
+# ============================================================================
+def normalizar_texto_pandas(df, columnas):
     """Normaliza texto: strip, uppercase"""
     for col in columnas:
         if col in df.columns:
@@ -20,228 +418,581 @@ def normalizar_texto(df, columnas):
     return df
 
 
-def cargar_y_preparar_liquidacion(ruta_archivo):
-    """
-    Carga el archivo de liquidación y prepara las columnas necesarias
-    """
-    print(f"📂 Cargando archivo de Liquidación: {ruta_archivo}")
-    df = pd.read_excel(ruta_archivo)
-    print(f"   ✓ {len(df):,} filas cargadas")
+# ============================================================================
+# PROCESAMIENTO DE DATOS
+# ============================================================================
+class ProcesadorCruce:
+    """Maneja el procesamiento completo del cruce de datos"""
 
-    # Guardar columnas originales antes de cualquier modificación
-    columnas_originales = df.columns.tolist()
+    def __init__(self, config: ConfiguracionCruce):
+        self.config = config
+        self.errores = []
 
-    # Crear columna de departamento con fallback
-    df['DEPTO_FINAL'] = df['DEPARTAMENTO'].fillna(df['DEPARTAMENTO DEL PREDIO'])
+    def cargar_y_preparar_liquidacion(self, ruta_archivo):
+        """Carga el archivo de liquidación y prepara las columnas necesarias"""
+        print(f"📂 Cargando archivo de Liquidación: {ruta_archivo}")
+        df = pd.read_excel(ruta_archivo)
+        print(f"   ✓ {len(df):,} filas cargadas")
 
-    # Crear columna de municipio con fallback
-    df['MUNI_FINAL'] = df['MUNICIPIO'].fillna(df['MUNICIPIO DEL PREDIO'])
+        # Guardar columnas originales
+        columnas_originales = df.columns.tolist()
 
-    # Normalizar
-    df = normalizar_texto(df, ['DEPTO_FINAL', 'MUNI_FINAL', 'CÓDIGO DE PREDIO'])
+        # Crear columna de departamento con fallback
+        df['DEPTO_FINAL'] = df['DEPARTAMENTO'].fillna(df['DEPARTAMENTO DEL PREDIO'])
 
-    # Renombrar la clave para el merge
-    df = df.rename(columns={'Identificacion Acopio': 'CLAVE_MERGE'})
+        # Crear columna de municipio con fallback
+        df['MUNI_FINAL'] = df['MUNICIPIO'].fillna(df['MUNICIPIO DEL PREDIO'])
 
-    # Agregar columnas creadas a la lista
-    columnas_finales = df.columns.tolist()
+        # Normalizar
+        df = normalizar_texto_pandas(df, ['DEPTO_FINAL', 'MUNI_FINAL', 'CÓDIGO DE PREDIO'])
 
-    return df, columnas_originales, columnas_finales
+        # Renombrar la clave para el merge
+        df = df.rename(columns={'Identificacion Acopio': 'CLAVE_MERGE'})
 
+        columnas_finales = df.columns.tolist()
+        return df, columnas_originales, columnas_finales
 
-def cargar_y_preparar_acopio(ruta_archivo):
-    """
-    Carga el archivo de acopio y prepara las columnas necesarias
-    """
-    print(f"📂 Cargando archivo de Acopio: {ruta_archivo}")
-    df = pd.read_excel(ruta_archivo)
-    print(f"   ✓ {len(df):,} filas cargadas")
+    def cargar_y_preparar_acopio(self, ruta_archivo):
+        """Carga el archivo de acopio y prepara las columnas necesarias"""
+        print(f"📂 Cargando archivo de Acopio: {ruta_archivo}")
+        df = pd.read_excel(ruta_archivo)
+        print(f"   ✓ {len(df):,} filas cargadas")
 
-    # Guardar columnas originales antes de cualquier modificación
-    columnas_originales = df.columns.tolist()
+        # Guardar columnas originales
+        columnas_originales = df.columns.tolist()
 
-    # Normalizar
-    df = normalizar_texto(df, [
-        'DEPARTAMENTO_predio_norm NormalizarIdentificador',
-        'MUNICIPIO_predio_norm NormalizarIdentificador',
-        'CÓDIGO DE PREDIO NormalizarIdentificador'
-    ])
+        # Normalizar
+        df = normalizar_texto_pandas(df, [
+            'DEPARTAMENTO_predio_norm NormalizarIdentificador',
+            'MUNICIPIO_predio_norm NormalizarIdentificador',
+            'CÓDIGO DE PREDIO NormalizarIdentificador'
+        ])
 
-    # Renombrar la clave para el merge
-    df = df.rename(columns={'IDENTIFICADOR LIQUIDACIÓN': 'CLAVE_MERGE'})
+        # Renombrar la clave para el merge
+        df = df.rename(columns={'IDENTIFICADOR LIQUIDACIÓN': 'CLAVE_MERGE'})
 
-    # Columnas finales después del rename
-    columnas_finales = df.columns.tolist()
+        columnas_finales = df.columns.tolist()
+        return df, columnas_originales, columnas_finales
 
-    return df, columnas_originales, columnas_finales
+    def resolver_multiples_coincidencias(self, df_merged, df_acopio, df_liquidacion):
+        """
+        Resuelve casos donde hay múltiples filas de Acopio para una misma clave.
+        Prioriza coincidencia por CÓDIGO DE PREDIO, sino toma la primera.
+        """
+        print("\n🔍 Analizando coincidencias múltiples...")
 
+        claves_multiples = df_acopio.groupby('CLAVE_MERGE').size()
+        claves_multiples = claves_multiples[claves_multiples > 1].index.tolist()
 
-def resolver_multiples_coincidencias(df_merged, df_acopio, df_liquidacion):
-    """
-    Resuelve casos donde hay múltiples filas de Acopio para una misma clave.
-    Prioriza coincidencia por CÓDIGO DE PREDIO, sino toma la primera.
-    """
-    print("\n🔍 Analizando coincidencias múltiples...")
-    
-    # Identificar claves con múltiples coincidencias en Acopio
-    claves_multiples = df_acopio.groupby('CLAVE_MERGE').size()
-    claves_multiples = claves_multiples[claves_multiples > 1].index.tolist()
-    
-    if not claves_multiples:
-        print("   ✓ No hay claves con múltiples coincidencias")
-        return df_merged, pd.DataFrame()
-    
-    print(f"   ⚠ Encontradas {len(claves_multiples)} claves con múltiples filas en Acopio")
-    
-    # DataFrame para registrar claves sin resolución
-    claves_sin_resolucion = []
-    
-    # Procesar cada clave múltiple
-    filas_a_mantener = []
-    
-    for clave in claves_multiples:
-        # Obtener todas las filas de esta clave en el merge
-        mask = df_merged['CLAVE_MERGE'] == clave
-        filas_clave = df_merged[mask].copy()
-        
-        if len(filas_clave) == 0:
-            continue
-        
-        # Obtener código de predio de liquidación (debería ser único por clave)
-        codigo_liq = filas_clave['CÓDIGO DE PREDIO'].iloc[0] if 'CÓDIGO DE PREDIO' in filas_clave.columns else None
-        
-        # Buscar coincidencia por código de predio
-        if codigo_liq and pd.notna(codigo_liq):
-            coincide_predio = filas_clave[
-                filas_clave['CÓDIGO DE PREDIO NormalizarIdentificador'] == codigo_liq
-            ]
-            
-            if len(coincide_predio) > 0:
-                # Hay coincidencia por predio, tomar la primera
-                filas_a_mantener.append(coincide_predio.iloc[0])
+        if not claves_multiples:
+            print("   ✓ No hay claves con múltiples coincidencias")
+            return df_merged, pd.DataFrame()
+
+        print(f"   ⚠ Encontradas {len(claves_multiples)} claves con múltiples filas en Acopio")
+
+        claves_sin_resolucion = []
+        filas_a_mantener = []
+
+        for clave in claves_multiples:
+            mask = df_merged['CLAVE_MERGE'] == clave
+            filas_clave = df_merged[mask].copy()
+
+            if len(filas_clave) == 0:
+                continue
+
+            codigo_liq = filas_clave['CÓDIGO DE PREDIO'].iloc[0] if 'CÓDIGO DE PREDIO' in filas_clave.columns else None
+
+            if codigo_liq and pd.notna(codigo_liq):
+                coincide_predio = filas_clave[
+                    filas_clave['CÓDIGO DE PREDIO NormalizarIdentificador'] == codigo_liq
+                ]
+
+                if len(coincide_predio) > 0:
+                    filas_a_mantener.append(coincide_predio.iloc[0])
+                else:
+                    filas_a_mantener.append(filas_clave.iloc[0])
+                    codigos_acopio = filas_clave['CÓDIGO DE PREDIO NormalizarIdentificador'].dropna().unique().tolist()
+                    claves_sin_resolucion.append({
+                        'Clave': clave,
+                        'Filas_en_Acopio': len(filas_clave),
+                        'Codigo_Predio_Liquidacion': codigo_liq,
+                        'Codigos_Predio_Acopio': ', '.join(map(str, codigos_acopio))
+                    })
             else:
-                # No hay coincidencia por predio, tomar la primera y registrar
                 filas_a_mantener.append(filas_clave.iloc[0])
-                
-                codigos_acopio = filas_clave['CÓDIGO DE PREDIO NormalizarIdentificador'].dropna().unique().tolist()
-                claves_sin_resolucion.append({
-                    'Clave': clave,
-                    'Filas_en_Acopio': len(filas_clave),
-                    'Codigo_Predio_Liquidacion': codigo_liq,
-                    'Codigos_Predio_Acopio': ', '.join(map(str, codigos_acopio))
-                })
+
+        if filas_a_mantener:
+            df_resuelto = pd.DataFrame(filas_a_mantener)
+            mask_simples = ~df_merged['CLAVE_MERGE'].isin(claves_multiples)
+            df_final = pd.concat([df_merged[mask_simples], df_resuelto], ignore_index=True)
         else:
-            # No hay código de predio en liquidación, tomar la primera
-            filas_a_mantener.append(filas_clave.iloc[0])
-    
-    # Crear DataFrame con las filas resueltas
-    if filas_a_mantener:
-        df_resuelto = pd.DataFrame(filas_a_mantener)
-        
-        # Mantener las filas que no tenían múltiples coincidencias
-        mask_simples = ~df_merged['CLAVE_MERGE'].isin(claves_multiples)
-        df_final = pd.concat([df_merged[mask_simples], df_resuelto], ignore_index=True)
-    else:
-        df_final = df_merged
-    
-    # DataFrame de claves sin resolución
-    df_sin_resolucion = pd.DataFrame(claves_sin_resolucion)
-    
-    print(f"   ✓ Resueltas {len(claves_multiples)} claves múltiples")
-    if len(claves_sin_resolucion) > 0:
-        print(f"   ⚠ {len(claves_sin_resolucion)} claves sin coincidencia por código de predio")
-    
-    return df_final, df_sin_resolucion
+            df_final = df_merged
+
+        df_sin_resolucion = pd.DataFrame(claves_sin_resolucion)
+
+        print(f"   ✓ Resueltas {len(claves_multiples)} claves múltiples")
+        if len(claves_sin_resolucion) > 0:
+            print(f"   ⚠ {len(claves_sin_resolucion)} claves sin coincidencia por código de predio")
+
+        return df_final, df_sin_resolucion
+
+    def realizar_cruce(self, df_liquidacion, df_acopio):
+        """
+        Realiza el cruce principal usando outer merge con indicator
+        IMPORTANTE: Merge con Acopio primero para mantener orden de columnas
+        """
+        print("\n🔗 Realizando cruce de datos...")
+
+        # Merge con indicator - ACOPIO PRIMERO para mantener orden original
+        df_merged = pd.merge(
+            df_acopio,
+            df_liquidacion,
+            on='CLAVE_MERGE',
+            how='outer',
+            indicator=True,
+            suffixes=('_acopio', '_liquidacion')
+        )
+
+        print(f"   ✓ Total filas después del merge: {len(df_merged):,}")
+
+        # Resolver múltiples coincidencias
+        df_merged, df_sin_resolucion = self.resolver_multiples_coincidencias(
+            df_merged, df_acopio, df_liquidacion
+        )
+
+        return df_merged, df_sin_resolucion
+
+    def calcular_comparaciones(self, df):
+        """
+        Calcula las comparaciones de volumen, departamento y municipio
+        Solo calcula para registros que tienen datos en ambos lados (_merge == 'both')
+        """
+        print("\n📊 Calculando comparaciones...")
+
+        # Inicializar columnas vacías
+        df['Vol_Comparado'] = ''
+        df['Depto_Igual'] = ''
+        df['Muni_Igual'] = ''
+
+        # Solo calcular para coincidencias (ambos lados tienen datos)
+        mask_coincidencias = df['_merge'] == 'both'
+
+        if mask_coincidencias.any():
+            # Comparación de volumen
+            vol_acopio = pd.to_numeric(df.loc[mask_coincidencias, 'Suma de Vol. Recibido DE LECHE CRUDA (Lts)'], errors='coerce')
+            vol_liquidacion = pd.to_numeric(df.loc[mask_coincidencias, 'NÚMERO TOTAL DE LITROS COMPRADOS'], errors='coerce')
+
+            df.loc[mask_coincidencias, 'Vol_Comparado'] = np.where(
+                vol_acopio == vol_liquidacion, 'igual',
+                np.where(vol_acopio > vol_liquidacion, 'más', 'menos')
+            )
+
+            # Comparación de departamento
+            df.loc[mask_coincidencias, 'Depto_Igual'] = np.where(
+                df.loc[mask_coincidencias, 'DEPARTAMENTO_predio_norm NormalizarIdentificador'] == df.loc[mask_coincidencias, 'DEPTO_FINAL'],
+                'Sí', 'No'
+            )
+
+            # Comparación de municipio
+            df.loc[mask_coincidencias, 'Muni_Igual'] = np.where(
+                df.loc[mask_coincidencias, 'MUNICIPIO_predio_norm NormalizarIdentificador'] == df.loc[mask_coincidencias, 'MUNI_FINAL'],
+                'Sí', 'No'
+            )
+
+        print("   ✓ Comparaciones calculadas (solo para coincidencias)")
+
+        return df
+
+    def procesar_logica_negocio(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Procesa la lógica de negocio nueva sobre el DataFrame ya cruzado
+        Convierte a Polars, procesa, y devuelve Pandas
+        """
+        print("\n⚙️ Procesando lógica de negocio...")
+
+        # Convertir a Polars para procesamiento rápido
+        df_pl = pl.from_pandas(df)
+
+        # Paso 1: Región y Volumen
+        df_pl = self.paso1_region_volumen(df_pl)
+
+        # Paso 2: Precio según concepto
+        df_pl = self.paso2_precio_concepto(df_pl)
+
+        # Paso 4: Validación transporte
+        df_pl = self.paso4_validacion_transporte(df_pl)
+
+        # Paso 5: Validación higiénica
+        df_pl = self.paso5_validacion_higienica(df_pl)
+
+        # Paso 6: Auditoría
+        df_pl = self.paso6_auditoria(df_pl)
+
+        # Convertir de vuelta a Pandas
+        df_procesado = df_pl.to_pandas()
+
+        print("   ✓ Lógica de negocio aplicada")
+
+        return df_procesado
+
+    def paso1_region_volumen(self, df: pl.DataFrame) -> pl.DataFrame:
+        """PASO 1: Calcular REGION_CALCULADA y VOLUMEN_FINAL"""
+        print("\n🔄 PASO 1: Calculando Región y Volumen...")
+
+        columnas_disponibles = df.columns
+
+        # Departamento usado (fallback)
+        if COLUMNAS['DEPT_ACOPIO'] in columnas_disponibles and COLUMNAS['DEPT_LIQUIDACION'] in columnas_disponibles:
+            df = df.with_columns([
+                pl.when(pl.col(COLUMNAS['DEPT_ACOPIO']).is_not_null())
+                .then(pl.col(COLUMNAS['DEPT_ACOPIO']))
+                .otherwise(pl.col(COLUMNAS['DEPT_LIQUIDACION']))
+                .alias('DEPARTAMENTO_USADO')
+            ])
+        elif COLUMNAS['DEPT_ACOPIO'] in columnas_disponibles:
+            df = df.with_columns([
+                pl.col(COLUMNAS['DEPT_ACOPIO']).alias('DEPARTAMENTO_USADO')
+            ])
+        elif COLUMNAS['DEPT_LIQUIDACION'] in columnas_disponibles:
+            df = df.with_columns([
+                pl.col(COLUMNAS['DEPT_LIQUIDACION']).alias('DEPARTAMENTO_USADO')
+            ])
+        else:
+            raise ValueError("❌ No se encontraron columnas de departamento")
+
+        # Calcular región
+        regiones = []
+        for dept in df['DEPARTAMENTO_USADO'].to_list():
+            regiones.append(self.config.obtener_region(dept))
+
+        df = df.with_columns([
+            pl.Series('REGION_CALCULADA', regiones)
+        ])
+
+        # Volumen final (fallback)
+        if COLUMNAS['VOL_ACOPIO'] in columnas_disponibles and COLUMNAS['VOL_LIQUIDACION'] in columnas_disponibles:
+            df = df.with_columns([
+                pl.when(pl.col(COLUMNAS['VOL_ACOPIO']).is_not_null())
+                .then(pl.col(COLUMNAS['VOL_ACOPIO']))
+                .otherwise(pl.col(COLUMNAS['VOL_LIQUIDACION']))
+                .alias('VOLUMEN_FINAL')
+            ])
+        elif COLUMNAS['VOL_ACOPIO'] in columnas_disponibles:
+            df = df.with_columns([
+                pl.col(COLUMNAS['VOL_ACOPIO']).alias('VOLUMEN_FINAL')
+            ])
+        elif COLUMNAS['VOL_LIQUIDACION'] in columnas_disponibles:
+            df = df.with_columns([
+                pl.col(COLUMNAS['VOL_LIQUIDACION']).alias('VOLUMEN_FINAL')
+            ])
+
+        conteo_regiones = df.group_by('REGION_CALCULADA').len()
+        print("   ✓ Regiones calculadas:")
+        for fila in conteo_regiones.iter_rows(named=True):
+            print(f"     - {fila['REGION_CALCULADA']}: {fila['len']:,} registros")
+
+        return df
+
+    def paso2_precio_concepto(self, df: pl.DataFrame) -> pl.DataFrame:
+        """PASO 2: Calcular PRECIO_CONCEPTO_CALCULADO según CONCEPTO DE PAGO"""
+        print("\n🔄 PASO 2: Calculando Precio según Concepto de Pago...")
+
+        precios_calculados = []
+        errores_precio = []
+
+        for idx, fila in enumerate(df.iter_rows(named=True)):
+            concepto = str(fila.get(COLUMNAS['CONCEPTO_PAGO'], '')).upper().strip()
+            region = fila['REGION_CALCULADA']
+            precio = None
+            error = None
+
+            # CASO A: Precio Promedio Nacional
+            if 'PRECIO PROMEDIO NACIONAL' in concepto:
+                proteina = fila.get(COLUMNAS['PROTEINA'])
+                grasa = fila.get(COLUMNAS['GRASA'])
+                solidos = fila.get(COLUMNAS['SOLIDOS'])
+                ufc = fila.get(COLUMNAS['UFC'])
+                rcs = fila.get(COLUMNAS['RCS'])
+
+                tiene_datos_calidad = any([
+                    proteina and not pd.isna(proteina) and proteina != 0,
+                    grasa and not pd.isna(grasa) and grasa != 0,
+                    solidos and not pd.isna(solidos) and solidos != 0,
+                    ufc and not pd.isna(ufc) and ufc != 0,
+                    rcs and not pd.isna(rcs) and rcs != 0,
+                ])
+
+                if tiene_datos_calidad:
+                    error = "ERROR: Precio Nacional con datos de calidad"
+                    errores_precio.append({
+                        'Fila': idx + 1,
+                        'Tipo_Error': 'PRECIO_NACIONAL_CON_CALIDAD',
+                        'Detalle': error
+                    })
+
+                if region != "SIN CLASIFICAR":
+                    precio = self.config.obtener_precio_gramo('PRECIO PROMEDIO NACIONAL', region)
+
+            # CASO B: Proteína y Grasa
+            elif 'PROTEINA' in concepto and 'GRASA' in concepto:
+                proteina = fila.get(COLUMNAS['PROTEINA'])
+                grasa = fila.get(COLUMNAS['GRASA'])
+
+                if proteina and grasa and region != "SIN CLASIFICAR":
+                    precio_prot = self.config.obtener_precio_gramo('PROTEÍNA', region)
+                    precio_grasa = self.config.obtener_precio_gramo('GRASA', region)
+
+                    if precio_prot and precio_grasa:
+                        precio = (proteina * FACTOR_CONVERSION * precio_prot) + \
+                                (grasa * FACTOR_CONVERSION * precio_grasa)
+
+            # CASO C: Sólidos Totales
+            elif 'SOLIDOS TOTALES' in concepto:
+                solidos = fila.get(COLUMNAS['SOLIDOS'])
+
+                if solidos and region != "SIN CLASIFICAR":
+                    precio_solidos = self.config.obtener_precio_gramo('SÓLIDOS TOTALES', region)
+
+                    if precio_solidos:
+                        precio = solidos * FACTOR_CONVERSION * precio_solidos
+
+            precios_calculados.append(precio)
+
+        df = df.with_columns([
+            pl.Series('PRECIO_CONCEPTO_CALCULADO', precios_calculados)
+        ])
+
+        print(f"   ✓ Precios calculados: {len([p for p in precios_calculados if p is not None]):,} registros")
+        if errores_precio:
+            print(f"   ⚠ Errores detectados: {len(errores_precio)}")
+            self.errores.extend(errores_precio)
+
+        return df
+
+    def paso4_validacion_transporte(self, df: pl.DataFrame) -> pl.DataFrame:
+        """PASO 4: Validar DESCUENTO POR TRANSPORTE"""
+        print("\n🔄 PASO 4: Validando Transporte...")
+
+        distancias_totales = []
+        errores_transporte = []
+
+        for idx, fila in enumerate(df.iter_rows(named=True)):
+            rango_acopio = fila.get(COLUMNAS['RANGO_KM_ACOPIO'])
+            rango_planta = fila.get(COLUMNAS['RANGO_KM_PLANTA'])
+
+            try:
+                rango_acopio = float(rango_acopio) if rango_acopio and not pd.isna(rango_acopio) else 0.0
+            except (ValueError, TypeError):
+                rango_acopio = 0.0
+
+            try:
+                rango_planta = float(rango_planta) if rango_planta and not pd.isna(rango_planta) else 0.0
+            except (ValueError, TypeError):
+                rango_planta = 0.0
+
+            distancia_total = rango_acopio + rango_planta
+            distancias_totales.append(distancia_total)
+
+            vehiculo = fila.get(COLUMNAS['VEHICULO_ACOPIO'])
+            if not vehiculo or pd.isna(vehiculo):
+                vehiculo = fila.get(COLUMNAS['VEHICULO_PLANTA'])
+
+            region = fila['REGION_CALCULADA']
+            tarifa_tabla = None
+
+            if distancia_total > 0 and vehiculo and region != "SIN CLASIFICAR":
+                tarifa_tabla = self.config.buscar_tarifa_transporte(
+                    distancia_total, vehiculo, region
+                )
+
+            descuento_aplicado = fila.get(COLUMNAS['DESCUENTO_TRANSPORTE'])
+
+            try:
+                descuento_aplicado = float(descuento_aplicado) if descuento_aplicado and not pd.isna(descuento_aplicado) else None
+            except (ValueError, TypeError):
+                descuento_aplicado = None
+
+            if tarifa_tabla is not None and descuento_aplicado is not None:
+                if descuento_aplicado < tarifa_tabla:
+                    errores_transporte.append({
+                        'Fila': idx + 1,
+                        'Tipo_Error': 'DESCUENTO_TRANSPORTE_INSUFICIENTE',
+                        'Valor_Esperado': f">= {tarifa_tabla}",
+                        'Valor_Real': descuento_aplicado,
+                        'Detalle': f"Descuento ({descuento_aplicado}) menor a tarifa tabla ({tarifa_tabla})"
+                    })
+
+        df = df.with_columns([
+            pl.Series('DISTANCIA_TOTAL_KM', distancias_totales)
+        ])
+
+        print(f"   ✓ Distancias calculadas")
+        if errores_transporte:
+            print(f"   ⚠ Errores de transporte detectados: {len(errores_transporte)}")
+            self.errores.extend(errores_transporte)
+
+        return df
+
+    def paso5_validacion_higienica(self, df: pl.DataFrame) -> pl.DataFrame:
+        """PASO 5: Validar BONIFICACIONES HIGIÉNICAS"""
+        print("\n🔄 PASO 5: Validando Bonificaciones Higiénicas...")
+
+        errores_higienica = []
+
+        for idx, fila in enumerate(df.iter_rows(named=True)):
+            ufc = fila.get(COLUMNAS['UFC'])
+
+            if ufc and not pd.isna(ufc):
+                bonif_ufc_tabla, _ = self.config.buscar_bonificacion_higienica(ufc)
+                bonif_ufc_real = fila.get(COLUMNAS['BONIF_HIGIENICA'])
+
+                if bonif_ufc_tabla is not None and bonif_ufc_real is not None:
+                    if bonif_ufc_real < bonif_ufc_tabla:
+                        errores_higienica.append({
+                            'Fila': idx + 1,
+                            'Tipo_Error': 'BONIFICACION_HIGIENICA_INSUFICIENTE',
+                            'Valor_Esperado': f">= {bonif_ufc_tabla}",
+                            'Valor_Real': bonif_ufc_real,
+                            'Detalle': f"Bonificación higiénica ({bonif_ufc_real}) menor a tabla ({bonif_ufc_tabla})"
+                        })
+
+        if errores_higienica:
+            print(f"   ⚠ Errores higiénicos detectados: {len(errores_higienica)}")
+            self.errores.extend(errores_higienica)
+        else:
+            print("   ✓ Validación higiénica completada")
+
+        return df
+
+    def paso6_auditoria(self, df: pl.DataFrame) -> pl.DataFrame:
+        """PASO 6: Generar columna OBSERVACIONES"""
+        print("\n🔄 PASO 6: Generando Auditoría...")
+
+        observaciones = []
+        errores_auditoria = []
+
+        for idx, fila in enumerate(df.iter_rows(named=True)):
+            obs = []
+
+            # 1. Integridad Acopio
+            destino_acopio = fila.get(COLUMNAS['DESTINO_ACOPIO'])
+            destino_planta = fila.get(COLUMNAS['DESTINO_PLANTA'])
+
+            if (not destino_acopio or pd.isna(destino_acopio)) and \
+               (not destino_planta or pd.isna(destino_planta)):
+                error_msg = "ERROR: Falta Destino Acopio y Destino Planta"
+                obs.append(error_msg)
+                errores_auditoria.append({
+                    'Fila': idx + 1,
+                    'Tipo_Error': 'INTEGRIDAD_DESTINOS',
+                    'Detalle': error_msg
+                })
+
+            # 2. Integridad Transporte
+            descuento_transp = fila.get(COLUMNAS['DESCUENTO_TRANSPORTE'])
+
+            try:
+                descuento_transp = float(descuento_transp) if descuento_transp and not pd.isna(descuento_transp) else 0.0
+            except (ValueError, TypeError):
+                descuento_transp = 0.0
+
+            if descuento_transp > 0:
+                columnas_transporte = [
+                    COLUMNAS['DESTINO_ACOPIO'],
+                    COLUMNAS['DESTINO_PLANTA'],
+                    COLUMNAS['VEHICULO_ACOPIO'],
+                    COLUMNAS['VEHICULO_PLANTA'],
+                    COLUMNAS['RANGO_KM_ACOPIO'],
+                    COLUMNAS['RANGO_KM_PLANTA'],
+                ]
+
+                columnas_faltantes = []
+                for col in columnas_transporte:
+                    valor = fila.get(col)
+                    if not valor or pd.isna(valor):
+                        columnas_faltantes.append(col)
+
+                if columnas_faltantes:
+                    error_msg = f"ERROR: Descuento de transporte > 0 pero faltan datos: {len(columnas_faltantes)} columnas"
+                    obs.append(error_msg)
+                    errores_auditoria.append({
+                        'Fila': idx + 1,
+                        'Tipo_Error': 'INTEGRIDAD_TRANSPORTE',
+                        'Detalle': error_msg,
+                        'Columnas_Faltantes': ', '.join(columnas_faltantes)
+                    })
+
+            # 3. Bonificación Voluntaria
+            bonif_vol = fila.get(COLUMNAS['BONIF_VOLUNTARIA'])
+
+            try:
+                bonif_vol = float(bonif_vol) if bonif_vol and not pd.isna(bonif_vol) else None
+            except (ValueError, TypeError):
+                bonif_vol = None
+
+            if bonif_vol is not None:
+                if bonif_vol < 0:
+                    error_msg = f"ERROR: Bonificación Voluntaria negativa ({bonif_vol})"
+                    obs.append(error_msg)
+                    errores_auditoria.append({
+                        'Fila': idx + 1,
+                        'Tipo_Error': 'BONIF_VOLUNTARIA_NEGATIVA',
+                        'Valor_Real': bonif_vol,
+                        'Detalle': error_msg
+                    })
+                elif bonif_vol > 3000:
+                    alerta_msg = f"ALERTA: Bonificación Voluntaria alta ({bonif_vol})"
+                    obs.append(alerta_msg)
+                    errores_auditoria.append({
+                        'Fila': idx + 1,
+                        'Tipo_Error': 'BONIF_VOLUNTARIA_ALTA',
+                        'Valor_Real': bonif_vol,
+                        'Detalle': alerta_msg
+                    })
+
+            observaciones.append("; ".join(obs) if obs else "")
+
+        df = df.with_columns([
+            pl.Series('OBSERVACIONES', observaciones)
+        ])
+
+        if errores_auditoria:
+            print(f"   ⚠ Errores/Alertas de auditoría: {len(errores_auditoria)}")
+            self.errores.extend(errores_auditoria)
+        else:
+            print("   ✓ No se detectaron errores de auditoría")
+
+        return df
 
 
-def realizar_cruce(df_liquidacion, df_acopio):
-    """
-    Realiza el cruce principal usando outer merge con indicator
-    """
-    print("\n🔗 Realizando cruce de datos...")
-    
-    # Merge con indicator
-    df_merged = pd.merge(
-        df_acopio,
-        df_liquidacion,
-        on='CLAVE_MERGE',
-        how='outer',
-        indicator=True,
-        suffixes=('_acopio', '_liquidacion')
-    )
-    
-    print(f"   ✓ Total filas después del merge: {len(df_merged):,}")
-    
-    # Resolver múltiples coincidencias
-    df_merged, df_sin_resolucion = resolver_multiples_coincidencias(
-        df_merged, df_acopio, df_liquidacion
-    )
-    
-    return df_merged, df_sin_resolucion
-
-
-def calcular_comparaciones(df):
-    """
-    Calcula las comparaciones de volumen, departamento y municipio
-    """
-    print("\n📊 Calculando comparaciones...")
-    
-    # Comparación de volumen
-    vol_acopio = pd.to_numeric(df['Suma de Vol. Recibido DE LECHE CRUDA (Lts)'], errors='coerce')
-    vol_liquidacion = pd.to_numeric(df['NÚMERO TOTAL DE LITROS COMPRADOS'], errors='coerce')
-    
-    df['Vol_Comparado'] = np.where(
-        vol_acopio == vol_liquidacion, 'igual',
-        np.where(vol_acopio > vol_liquidacion, 'más', 'menos')
-    )
-    
-    # Comparación de departamento
-    df['Depto_Igual'] = np.where(
-        df['DEPARTAMENTO_predio_norm NormalizarIdentificador'] == df['DEPTO_FINAL'],
-        'Sí', 'No'
-    )
-    
-    # Comparación de municipio
-    df['Muni_Igual'] = np.where(
-        df['MUNICIPIO_predio_norm NormalizarIdentificador'] == df['MUNI_FINAL'],
-        'Sí', 'No'
-    )
-    
-    print("   ✓ Comparaciones calculadas")
-    
-    return df
-
-
-def generar_resumen(df_merged):
-    """
-    Genera el resumen general de estadísticas
-    """
+# ============================================================================
+# GENERACIÓN DE ARCHIVOS
+# ============================================================================
+def generar_resumen_original(df_merged):
+    """Genera el resumen estadístico original"""
     print("\n📈 Generando resumen estadístico...")
-    
-    # Contar por tipo de match
+
     coincidencias = df_merged[df_merged['_merge'] == 'both']
     no_match_acopio = df_merged[df_merged['_merge'] == 'left_only']
     no_match_liquidacion = df_merged[df_merged['_merge'] == 'right_only']
-    
-    # Estadísticas de coincidencias
+
     total_coincidencias = len(coincidencias)
-    
+
     if total_coincidencias > 0:
         vol_igual = (coincidencias['Vol_Comparado'] == 'igual').sum()
         vol_mas = (coincidencias['Vol_Comparado'] == 'más').sum()
         vol_menos = (coincidencias['Vol_Comparado'] == 'menos').sum()
-        
+
         depto_igual = (coincidencias['Depto_Igual'] == 'Sí').sum()
         depto_diferente = (coincidencias['Depto_Igual'] == 'No').sum()
-        
+
         muni_igual = (coincidencias['Muni_Igual'] == 'Sí').sum()
         muni_diferente = (coincidencias['Muni_Igual'] == 'No').sum()
     else:
         vol_igual = vol_mas = vol_menos = 0
         depto_igual = depto_diferente = 0
         muni_igual = muni_diferente = 0
-    
-    # Crear DataFrame de resumen
+
     resumen = pd.DataFrame({
         'Métrica': [
             'Total Coincidencias',
@@ -292,17 +1043,13 @@ def generar_resumen(df_merged):
             f"{muni_diferente / total_coincidencias * 100:.1f}%" if total_coincidencias > 0 else 'N/A'
         ]
     })
-    
+
     print("   ✓ Resumen generado")
-    
     return resumen
 
 
 def generar_detalle_no_coincidencias(df_merged):
-    """
-    Genera el detalle de todas las claves sin coincidencia
-    Retorna dos DataFrames separados: uno para Acopio y otro para Liquidación
-    """
+    """Genera el detalle de claves sin coincidencia"""
     print("📋 Generando detalle de no coincidencias...")
 
     no_match_acopio = df_merged[df_merged['_merge'] == 'left_only']
@@ -334,87 +1081,38 @@ def generar_detalle_no_coincidencias(df_merged):
     return df_detalle_acopio, df_detalle_liquidacion
 
 
-def generar_consolidado(df_merged, columnas_acopio, columnas_liquidacion):
+def generar_consolidado(df_merged, archivo_consolidado):
     """
-    Genera un DataFrame consolidado con:
-    - Coincidencias (ambos archivos)
-    - Solo Liquidación (columnas de Acopio vacías)
-
-    Args:
-        df_merged: DataFrame con el merge completo
-        columnas_acopio: Lista de columnas finales de acopio (incluye CLAVE_MERGE)
-        columnas_liquidacion: Lista de columnas finales de liquidación (incluye CLAVE_MERGE)
-
-    Returns:
-        DataFrame consolidado con columna ESTADO_REGISTRO
+    Genera el archivo CONSOLIDADO con Coincidencias + No_Match_Liquidacion en una sola hoja
     """
-    print("\n🔄 Generando datos consolidados...")
+    print("\n💾 Generando archivo CONSOLIDADO...")
 
-    # Separar coincidencias y solo liquidación
+    # Obtener coincidencias y no_match_liquidacion
     coincidencias = df_merged[df_merged['_merge'] == 'both'].copy()
-    solo_liquidacion = df_merged[df_merged['_merge'] == 'right_only'].copy()
+    no_match_liquidacion = df_merged[df_merged['_merge'] == 'right_only'].copy()
 
-    # Calcular comparaciones para coincidencias
-    if len(coincidencias) > 0:
-        coincidencias = calcular_comparaciones(coincidencias)
-        # Agregar columna de estado
-        coincidencias['ESTADO_REGISTRO'] = 'Coincide'
+    # Unir ambos DataFrames
+    df_consolidado = pd.concat([coincidencias, no_match_liquidacion], ignore_index=True)
 
-    # Preparar registros de solo liquidación
-    if len(solo_liquidacion) > 0:
-        # Para solo liquidación, las columnas de comparación quedan vacías (NaN)
-        solo_liquidacion['Vol_Comparado'] = np.nan
-        solo_liquidacion['Depto_Igual'] = np.nan
-        solo_liquidacion['Muni_Igual'] = np.nan
-        solo_liquidacion['ESTADO_REGISTRO'] = 'Solo en Liquidación'
+    # Eliminar la columna _merge antes de guardar
+    if '_merge' in df_consolidado.columns:
+        df_consolidado = df_consolidado.drop(columns=['_merge'])
 
-    # Combinar ambos DataFrames
-    if len(coincidencias) > 0 and len(solo_liquidacion) > 0:
-        df_consolidado = pd.concat([coincidencias, solo_liquidacion], ignore_index=True)
-    elif len(coincidencias) > 0:
-        df_consolidado = coincidencias
-    elif len(solo_liquidacion) > 0:
-        df_consolidado = solo_liquidacion
-    else:
-        print("   ⚠ No hay datos para consolidar")
-        return pd.DataFrame()
+    # Guardar en Excel con una sola hoja
+    with pd.ExcelWriter(archivo_consolidado, engine='openpyxl') as writer:
+        df_consolidado.to_excel(writer, sheet_name='CONSOLIDADO', index=False)
 
-    # Ordenar columnas: ESTADO_REGISTRO, CLAVE_MERGE, Acopio, Liquidación, Comparaciones
-    # Filtrar columnas que existen en el DataFrame
-    cols_acopio_disponibles = [col for col in columnas_acopio if col in df_consolidado.columns and col != 'CLAVE_MERGE']
-    cols_liq_disponibles = [col for col in columnas_liquidacion if col in df_consolidado.columns and col != 'CLAVE_MERGE']
-
-    # Crear orden de columnas final
-    orden_columnas = ['ESTADO_REGISTRO', 'CLAVE_MERGE'] + cols_acopio_disponibles + cols_liq_disponibles
-
-    # Agregar columnas de comparación al final
-    if 'Vol_Comparado' in df_consolidado.columns:
-        orden_columnas.append('Vol_Comparado')
-    if 'Depto_Igual' in df_consolidado.columns:
-        orden_columnas.append('Depto_Igual')
-    if 'Muni_Igual' in df_consolidado.columns:
-        orden_columnas.append('Muni_Igual')
-
-    # Reordenar columnas
-    df_consolidado = df_consolidado[orden_columnas]
-
-    print(f"   ✓ Consolidado generado: {len(df_consolidado):,} registros")
+    print(f"   ✓ Archivo guardado: {archivo_consolidado}")
+    print(f"   ✓ Registros: {len(df_consolidado):,}")
     print(f"     - Coincidencias: {len(coincidencias):,}")
-    print(f"     - Solo Liquidación: {len(solo_liquidacion):,}")
+    print(f"     - No Match Liquidación: {len(no_match_liquidacion):,}")
 
-    return df_consolidado
+    return archivo_consolidado
 
 
-def guardar_resultados(df_merged, df_sin_resolucion, archivo_resultado, archivo_resumen,
-                       archivo_consolidado, columnas_acopio, columnas_liquidacion):
-    """
-    Guarda los archivos de resultado
-
-    Args:
-        columnas_acopio: Lista de columnas finales de acopio (incluye CLAVE_MERGE)
-        columnas_liquidacion: Lista de columnas finales de liquidación (incluye CLAVE_MERGE)
-        archivo_consolidado: Ruta para guardar el archivo consolidado
-    """
+def guardar_resultados(df_merged, df_sin_resolucion, errores, archivo_resultado, archivo_resumen,
+                       columnas_acopio, columnas_liquidacion):
+    """Guarda los archivos de resultado"""
     print("\n💾 Guardando archivos de resultados...")
 
     # Separar por tipo de match
@@ -422,36 +1120,20 @@ def guardar_resultados(df_merged, df_sin_resolucion, archivo_resultado, archivo_
     no_match_acopio = df_merged[df_merged['_merge'] == 'left_only'].copy()
     no_match_liquidacion = df_merged[df_merged['_merge'] == 'right_only'].copy()
 
-    # Calcular comparaciones solo para coincidencias
-    if len(coincidencias) > 0:
-        coincidencias = calcular_comparaciones(coincidencias)
-
-    # Crear copia de df_merged con las comparaciones calculadas para el resumen
-    df_merged_con_comparaciones = df_merged.copy()
-    if len(coincidencias) > 0:
-        # Actualizar las filas de coincidencias con las comparaciones
-        mask_coincidencias = df_merged_con_comparaciones['_merge'] == 'both'
-        df_merged_con_comparaciones.loc[mask_coincidencias, 'Vol_Comparado'] = coincidencias['Vol_Comparado'].values
-        df_merged_con_comparaciones.loc[mask_coincidencias, 'Depto_Igual'] = coincidencias['Depto_Igual'].values
-        df_merged_con_comparaciones.loc[mask_coincidencias, 'Muni_Igual'] = coincidencias['Muni_Igual'].values
-
-    # Eliminar la columna _merge antes de guardar
+    # Eliminar _merge antes de guardar
     if len(coincidencias) > 0:
         coincidencias = coincidencias.drop(columns=['_merge'])
 
-    # Filtrar columnas de no_match para que solo contengan sus columnas originales
+    # Filtrar columnas de no_match
     if len(no_match_acopio) > 0:
-        # Solo columnas de acopio que existen en el DataFrame
         cols_acopio_disponibles = [col for col in columnas_acopio if col in no_match_acopio.columns]
         no_match_acopio = no_match_acopio[cols_acopio_disponibles].copy()
 
     if len(no_match_liquidacion) > 0:
-        # Solo columnas de liquidación que existen en el DataFrame
         cols_liq_disponibles = [col for col in columnas_liquidacion if col in no_match_liquidacion.columns]
         no_match_liquidacion = no_match_liquidacion[cols_liq_disponibles].copy()
 
     # ARCHIVO 1: Resultado del cruce
-
     with pd.ExcelWriter(archivo_resultado, engine='openpyxl') as writer:
         if len(coincidencias) > 0:
             coincidencias.to_excel(writer, sheet_name='Coincidencias', index=False)
@@ -477,13 +1159,18 @@ def guardar_resultados(df_merged, df_sin_resolucion, archivo_resultado, archivo_
     print(f"   ✓ Archivo guardado: {archivo_resultado}")
 
     # ARCHIVO 2: Resumen
-    resumen_general = generar_resumen(df_merged_con_comparaciones)
+    resumen_general = generar_resumen_original(df_merged)
     detalle_acopio, detalle_liquidacion = generar_detalle_no_coincidencias(df_merged)
+
+    # DataFrame de errores de validación
+    if errores:
+        df_errores = pd.DataFrame(errores)
+    else:
+        df_errores = pd.DataFrame({'Mensaje': ['No se detectaron errores']})
 
     with pd.ExcelWriter(archivo_resumen, engine='openpyxl') as writer:
         resumen_general.to_excel(writer, sheet_name='Resumen_General', index=False)
 
-        # Guardar detalles separados de no coincidencias
         if len(detalle_acopio) > 0:
             detalle_acopio.to_excel(writer, sheet_name='Detalle_No_Match_Acopio', index=False)
         else:
@@ -505,19 +1192,12 @@ def guardar_resultados(df_merged, df_sin_resolucion, archivo_resultado, archivo_
                 writer, sheet_name='Claves_Multiples_Sin_Resolucion', index=False
             )
 
+        # Agregar hoja de errores de validación
+        df_errores.to_excel(writer, sheet_name='Errores_Validacion', index=False)
+
     print(f"   ✓ Archivo guardado: {archivo_resumen}")
 
-    # ARCHIVO 3: Consolidado
-    df_consolidado = generar_consolidado(df_merged, columnas_acopio, columnas_liquidacion)
-
-    if len(df_consolidado) > 0:
-        with pd.ExcelWriter(archivo_consolidado, engine='openpyxl') as writer:
-            df_consolidado.to_excel(writer, sheet_name='Datos_Consolidados', index=False)
-        print(f"   ✓ Archivo guardado: {archivo_consolidado}")
-    else:
-        print(f"   ⚠ No se generó archivo consolidado (sin datos)")
-
-    return archivo_resultado, archivo_resumen, archivo_consolidado
+    return archivo_resultado, archivo_resumen
 
 
 # ============================================================================
@@ -554,7 +1234,6 @@ class InterfazUsuario:
         ventana.resizable(False, False)
         ventana.protocol("WM_DELETE_WINDOW", lambda: None)
 
-        # Centrar ventana
         ventana.update_idletasks()
         x = (ventana.winfo_screenwidth() // 2) - (600 // 2)
         y = (ventana.winfo_screenheight() // 2) - (200 // 2)
@@ -593,152 +1272,179 @@ class InterfazUsuario:
         """Cierra la ventana de progreso"""
         ventana.destroy()
 
-    def mostrar_exito(self, archivo_resultado: str, archivo_resumen: str, archivo_consolidado: str):
-        """Muestra mensaje de éxito"""
+    def mostrar_exito(self, archivo_resultado: str, archivo_resumen: str):
+        """Muestra mensaje de éxito (versión para 2 archivos - deprecado)"""
         mensaje = "✅ PROCESO COMPLETADO EXITOSAMENTE\n\n"
         mensaje += "Archivos generados:\n\n"
         mensaje += f"1. {Path(archivo_resultado).name}\n"
         mensaje += f"2. {Path(archivo_resumen).name}\n"
-        mensaje += f"3. {Path(archivo_consolidado).name}\n"
+        messagebox.showinfo("Proceso Completado", mensaje)
+
+    def mostrar_exito_tres_archivos(self, archivo_resultado: str, archivo_consolidado: str, archivo_resumen: str):
+        """Muestra mensaje de éxito para los 3 archivos generados"""
+        mensaje = "✅ PROCESO COMPLETADO EXITOSAMENTE\n\n"
+        mensaje += "Archivos generados:\n\n"
+        mensaje += f"1. {Path(archivo_resultado).name}\n"
+        mensaje += f"   (Coincidencias, No_Match_Acopio, No_Match_Liquidacion)\n\n"
+        mensaje += f"2. {Path(archivo_consolidado).name}\n"
+        mensaje += f"   (Coincidencias + No_Match_Liquidacion)\n\n"
+        mensaje += f"3. {Path(archivo_resumen).name}\n"
+        mensaje += f"   (Estadísticas y errores de validación)\n"
         messagebox.showinfo("Proceso Completado", mensaje)
 
 
+# ============================================================================
+# FUNCIÓN PRINCIPAL
+# ============================================================================
 def main():
-    """
-    Función principal
-    """
+    """Función principal"""
     print("=" * 70)
-    print("  CRUCE DE DATOS: LIQUIDACIÓN vs ACOPIO")
+    print("  CRUCE DE LIQUIDACIÓN Y ACOPIO - VERSIÓN INTEGRADA")
     print("=" * 70)
 
-    # Crear interfaz
     interfaz = InterfazUsuario()
 
-    # Seleccionar archivo de liquidación
-    print("\n📂 Seleccione el archivo de Liquidación...")
-    archivo_liquidacion = interfaz.seleccionar_archivo("Seleccione el archivo de Liquidación")
-
-    if not archivo_liquidacion:
-        print("❌ No se seleccionó archivo de Liquidación. Proceso cancelado.")
-        return
-
-    print(f"   ✓ Archivo seleccionado: {Path(archivo_liquidacion).name}")
-
-    # Seleccionar archivo de acopio
-    print("\n📂 Seleccione el archivo de Acopio...")
-    archivo_acopio = interfaz.seleccionar_archivo("Seleccione el archivo de Acopio")
-
-    if not archivo_acopio:
-        print("❌ No se seleccionó archivo de Acopio. Proceso cancelado.")
-        return
-
-    print(f"   ✓ Archivo seleccionado: {Path(archivo_acopio).name}")
-
-    # Verificar que existan los archivos
-    if not Path(archivo_liquidacion).exists():
-        messagebox.showerror("Error", f"No se encuentra el archivo:\n{archivo_liquidacion}")
-        return
-
-    if not Path(archivo_acopio).exists():
-        messagebox.showerror("Error", f"No se encuentra el archivo:\n{archivo_acopio}")
-        return
-
-    # Solicitar ubicación para guardar archivos
-    fecha_actual = datetime.now().strftime("%Y%m%d_%H%M%S")
-
-    print("\n💾 Seleccione dónde guardar el archivo de RESULTADO...")
-    nombre_resultado_sugerido = f"RESULTADO_CRUCE_{fecha_actual}.xlsx"
-    archivo_resultado = interfaz.seleccionar_guardar(
-        nombre_resultado_sugerido,
-        "Guardar archivo de RESULTADO"
-    )
-
-    if not archivo_resultado:
-        print("❌ No se seleccionó ubicación para guardar. Proceso cancelado.")
-        return
-
-    print(f"   ✓ Se guardará en: {archivo_resultado}")
-
-    print("\n💾 Seleccione dónde guardar el archivo de RESUMEN...")
-    nombre_resumen_sugerido = f"RESUMEN_CRUCE_{fecha_actual}.xlsx"
-    archivo_resumen = interfaz.seleccionar_guardar(
-        nombre_resumen_sugerido,
-        "Guardar archivo de RESUMEN"
-    )
-
-    if not archivo_resumen:
-        print("❌ No se seleccionó ubicación para guardar. Proceso cancelado.")
-        return
-
-    print(f"   ✓ Se guardará en: {archivo_resumen}")
-
-    print("\n💾 Seleccione dónde guardar el archivo CONSOLIDADO...")
-    nombre_consolidado_sugerido = f"CONSOLIDADO_CRUCE_{fecha_actual}.xlsx"
-    archivo_consolidado = interfaz.seleccionar_guardar(
-        nombre_consolidado_sugerido,
-        "Guardar archivo CONSOLIDADO"
-    )
-
-    if not archivo_consolidado:
-        print("❌ No se seleccionó ubicación para guardar. Proceso cancelado.")
-        return
-
-    print(f"   ✓ Se guardará en: {archivo_consolidado}")
-
-    # Crear barra de progreso (6 pasos principales)
-    total_pasos = 6
-    ventana_progreso, _, barra, label_detalle, label_porcentaje = interfaz.mostrar_progreso(total_pasos)
-
     try:
+        # Cargar configuración
+        print("\n🔧 Cargando configuración...")
+        config = ConfiguracionCruce()
+
+        # Seleccionar archivo de liquidación
+        print("\n📂 Seleccione el archivo de LIQUIDACIÓN...")
+        archivo_liquidacion = interfaz.seleccionar_archivo("Seleccione el archivo de LIQUIDACIÓN")
+
+        if not archivo_liquidacion:
+            print("❌ No se seleccionó archivo de Liquidación. Proceso cancelado.")
+            return
+
+        print(f"   ✓ Archivo seleccionado: {Path(archivo_liquidacion).name}")
+
+        if not Path(archivo_liquidacion).exists():
+            messagebox.showerror("Error", f"No se encuentra el archivo:\n{archivo_liquidacion}")
+            return
+
+        # Seleccionar archivo de acopio
+        print("\n📂 Seleccione el archivo de ACOPIO...")
+        archivo_acopio = interfaz.seleccionar_archivo("Seleccione el archivo de ACOPIO")
+
+        if not archivo_acopio:
+            print("❌ No se seleccionó archivo de Acopio. Proceso cancelado.")
+            return
+
+        print(f"   ✓ Archivo seleccionado: {Path(archivo_acopio).name}")
+
+        if not Path(archivo_acopio).exists():
+            messagebox.showerror("Error", f"No se encuentra el archivo:\n{archivo_acopio}")
+            return
+
+        # Solicitar ubicación para guardar archivos
+        fecha_actual = datetime.now().strftime("%Y%m%d_%H%M%S")
+
+        print("\n💾 Seleccione dónde guardar el archivo de RESULTADO...")
+        nombre_resultado_sugerido = f"RESULTADO_CRUCE_{fecha_actual}.xlsx"
+        archivo_resultado = interfaz.seleccionar_guardar(
+            nombre_resultado_sugerido,
+            "Guardar archivo de RESULTADO"
+        )
+
+        if not archivo_resultado:
+            print("❌ No se seleccionó ubicación para guardar. Proceso cancelado.")
+            return
+
+        print(f"   ✓ Se guardará en: {archivo_resultado}")
+
+        print("\n💾 Seleccione dónde guardar el archivo CONSOLIDADO...")
+        nombre_consolidado_sugerido = f"CONSOLIDADO_CRUCE_{fecha_actual}.xlsx"
+        archivo_consolidado = interfaz.seleccionar_guardar(
+            nombre_consolidado_sugerido,
+            "Guardar archivo CONSOLIDADO"
+        )
+
+        if not archivo_consolidado:
+            print("❌ No se seleccionó ubicación para guardar. Proceso cancelado.")
+            return
+
+        print(f"   ✓ Se guardará en: {archivo_consolidado}")
+
+        print("\n💾 Seleccione dónde guardar el archivo de RESUMEN...")
+        nombre_resumen_sugerido = f"RESUMEN_CRUCE_{fecha_actual}.xlsx"
+        archivo_resumen = interfaz.seleccionar_guardar(
+            nombre_resumen_sugerido,
+            "Guardar archivo de RESUMEN"
+        )
+
+        if not archivo_resumen:
+            print("❌ No se seleccionó ubicación para guardar. Proceso cancelado.")
+            return
+
+        print(f"   ✓ Se guardará en: {archivo_resumen}")
+
+        # Crear barra de progreso (7 pasos ahora: agregamos paso para CONSOLIDADO)
+        total_pasos = 7
+        ventana_progreso, _, barra, label_detalle, label_porcentaje = interfaz.mostrar_progreso(total_pasos)
+
+        procesador = ProcesadorCruce(config)
+
         # Paso 1: Cargar liquidación
         interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
                                      1, total_pasos, "📂 Cargando archivo de Liquidación...")
-        df_liquidacion, cols_orig_liq, cols_final_liq = cargar_y_preparar_liquidacion(archivo_liquidacion)
+        df_liquidacion, cols_orig_liq, cols_final_liq = procesador.cargar_y_preparar_liquidacion(archivo_liquidacion)
 
         # Paso 2: Cargar acopio
         interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
                                      2, total_pasos, "📂 Cargando archivo de Acopio...")
-        df_acopio, cols_orig_acopio, cols_final_acopio = cargar_y_preparar_acopio(archivo_acopio)
+        df_acopio, cols_orig_acopio, cols_final_acopio = procesador.cargar_y_preparar_acopio(archivo_acopio)
 
         # Paso 3: Realizar cruce
         interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
                                      3, total_pasos, "🔗 Realizando cruce de datos...")
-        df_merged, df_sin_resolucion = realizar_cruce(df_liquidacion, df_acopio)
+        df_merged, df_sin_resolucion = procesador.realizar_cruce(df_liquidacion, df_acopio)
 
         # Paso 4: Calcular comparaciones
         interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
                                      4, total_pasos, "📊 Calculando comparaciones...")
+        df_merged = procesador.calcular_comparaciones(df_merged)
 
-        # Paso 5: Generar consolidado
+        # Paso 5: Procesar lógica de negocio
         interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
-                                     5, total_pasos, "🔄 Generando datos consolidados...")
+                                     5, total_pasos, "⚙️ Procesando lógica de negocio...")
+        df_merged = procesador.procesar_logica_negocio(df_merged)
 
-        # Paso 6: Guardar resultados
+        # Paso 6: Guardar archivo RESULTADO (3 hojas)
         interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
-                                     6, total_pasos, "💾 Guardando resultados...")
-        archivo_resultado, archivo_resumen, archivo_consolidado = guardar_resultados(
-            df_merged, df_sin_resolucion, archivo_resultado, archivo_resumen,
-            archivo_consolidado, cols_final_acopio, cols_final_liq
+                                     6, total_pasos, "💾 Guardando archivo RESULTADO...")
+        archivo_resultado, archivo_resumen = guardar_resultados(
+            df_merged, df_sin_resolucion, procesador.errores, archivo_resultado, archivo_resumen,
+            cols_final_acopio, cols_final_liq
         )
+
+        # Paso 7: Guardar archivo CONSOLIDADO (Coincidencias + No_Match_Liquidacion)
+        interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
+                                     7, total_pasos, "💾 Generando archivo CONSOLIDADO...")
+        archivo_consolidado = generar_consolidado(df_merged, archivo_consolidado)
 
         # Cerrar barra de progreso
         interfaz.cerrar_progreso(ventana_progreso)
 
-        # Resumen final en consola
+        # Resumen final
         print("\n" + "=" * 70)
         print("  ✅ PROCESO COMPLETADO EXITOSAMENTE")
         print("=" * 70)
         print(f"\n📁 Archivos generados:")
         print(f"   1. {archivo_resultado}")
-        print(f"   2. {archivo_resumen}")
-        print(f"   3. {archivo_consolidado}")
+        print(f"   2. {archivo_consolidado}")
+        print(f"   3. {archivo_resumen}")
+        print(f"\n📊 Estadísticas:")
+        print(f"   - Total registros procesados: {len(df_merged):,}")
+        print(f"   - Total errores/alertas detectados: {len(procesador.errores):,}")
         print("\n" + "=" * 70)
 
-        # Mostrar mensaje de éxito
-        interfaz.mostrar_exito(archivo_resultado, archivo_resumen, archivo_consolidado)
+        interfaz.mostrar_exito_tres_archivos(archivo_resultado, archivo_consolidado, archivo_resumen)
 
+    except FileNotFoundError as e:
+        print(f"\n❌ {str(e)}")
+        messagebox.showerror("Error de Configuración", str(e))
     except Exception as e:
-        # Cerrar barra de progreso en caso de error
         if 'ventana_progreso' in locals():
             interfaz.cerrar_progreso(ventana_progreso)
 
