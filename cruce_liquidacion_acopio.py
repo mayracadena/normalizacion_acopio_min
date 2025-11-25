@@ -72,6 +72,9 @@ COLUMNAS = {
     # Claves de merge
     'IDENTIFICADOR_ACOPIO': 'IDENTIFICADOR LIQUIDACIÓN',
     'IDENTIFICADOR_LIQUIDACION': 'Identificacion Acopio',
+
+    # Fecha
+    'FECHA_INICIO': 'Extracted_fecha_inicio',
 }
 
 
@@ -105,7 +108,7 @@ class ConfiguracionCruce:
         self._cargar_configuracion()
 
     def _cargar_configuracion(self):
-        """Carga las 4 hojas del archivo de configuración"""
+        """Carga las 5 hojas del archivo de configuración"""
         try:
             # Cargar con pandas primero para validar
             excel_file = pd.ExcelFile(self.ruta_config)
@@ -113,7 +116,8 @@ class ConfiguracionCruce:
                 'DEPARTAMENTOS_REGIONES',
                 'PRECIOS_GRAMO',
                 'TABLA_TRANSPORTE',
-                'TABLA_HIGIENICA'
+                'TABLA_HIGIENICA',
+                'PRECIO PROMEDIO NACIONAL'
             ]
 
             hojas_faltantes = [h for h in hojas_requeridas if h not in excel_file.sheet_names]
@@ -146,6 +150,12 @@ class ConfiguracionCruce:
             self.tabla_higienica = pl.read_excel(
                 self.ruta_config,
                 sheet_name='TABLA_HIGIENICA'
+            )
+
+            print("   ✓ Cargando PRECIO PROMEDIO NACIONAL...")
+            self.precio_promedio_nacional = pl.read_excel(
+                self.ruta_config,
+                sheet_name='PRECIO PROMEDIO NACIONAL'
             )
 
             print("   ✓ Configuración cargada exitosamente")
@@ -354,11 +364,27 @@ class ConfiguracionCruce:
 
         return None
 
-    def buscar_bonificacion_higienica(self, ufc: float) -> Tuple[float, float]:
+    def buscar_bonificacion_higienica(self, ufc: float, region: str) -> Tuple[float, float]:
         """
-        Busca las bonificaciones higiénicas según UFC
+        Busca las bonificaciones higiénicas según UFC y región
+
+        Args:
+            ufc: Valor de UFC/ML
+            region: "Region 1" o "Region 2"
+
+        Returns:
+            Tupla (bonificacion_ufc, bonificacion_frio)
         """
         if ufc is None or pd.isna(ufc):
+            return (None, None)
+
+        if region == "SIN CLASIFICAR":
+            return (None, None)
+
+        # Extraer número de región (1 o 2)
+        try:
+            region_num = int(region.split()[-1])  # "Region 1" -> 1
+        except:
             return (None, None)
 
         columnas_disponibles = self.tabla_higienica.columns
@@ -389,13 +415,20 @@ class ConfiguracionCruce:
                 columna_bonif_frio = col
                 break
 
-        if not all([columna_rango_min, columna_rango_max, columna_bonif_ufc, columna_bonif_frio]):
+        columna_region = None
+        for col in columnas_disponibles:
+            if col.upper() in ['REGION', 'REGIONES']:
+                columna_region = col
+                break
+
+        if not all([columna_rango_min, columna_rango_max, columna_bonif_ufc, columna_bonif_frio, columna_region]):
             return (None, None)
 
         try:
             resultado = self.tabla_higienica.filter(
                 (pl.col(columna_rango_min) <= ufc) &
-                (pl.col(columna_rango_max) >= ufc)
+                (pl.col(columna_rango_max) >= ufc) &
+                (pl.col(columna_region) == region_num)
             )
 
             if resultado.height > 0:
@@ -405,6 +438,82 @@ class ConfiguracionCruce:
             return (None, None)
 
         return (None, None)
+
+    def obtener_precio_promedio_nacional(self, fecha_inicio) -> float:
+        """
+        Obtiene el Precio Promedio Nacional según la fecha de inicio
+        Compara mes y año de fecha_inicio con la columna "Mes a Liquidar"
+
+        Args:
+            fecha_inicio: Fecha en formato string (ej: '2025-09-01') o datetime
+
+        Returns:
+            Precio Promedio Nacional o None si no se encuentra
+        """
+        if not fecha_inicio or pd.isna(fecha_inicio):
+            return None
+
+        # Convertir fecha_inicio a datetime si es string
+        try:
+            if isinstance(fecha_inicio, str):
+                fecha_dt = pd.to_datetime(fecha_inicio)
+            else:
+                fecha_dt = pd.Timestamp(fecha_inicio)
+        except:
+            return None
+
+        # Extraer mes y año de la fecha de inicio
+        mes_buscar = fecha_dt.month
+        anio_buscar = fecha_dt.year
+
+        columnas_disponibles = self.precio_promedio_nacional.columns
+
+        # Buscar columna de precio ($ P.P.N.)
+        columna_precio = None
+        for col in columnas_disponibles:
+            col_clean = col.strip().upper()
+            if any(x in col_clean for x in ['P.P.N', 'PPN', 'PRECIO PROMEDIO NACIONAL']):
+                columna_precio = col
+                break
+
+        # Buscar columna de mes
+        columna_mes = None
+        for col in columnas_disponibles:
+            col_clean = col.strip().upper()
+            if any(x in col_clean for x in ['MES A LIQUIDAR', 'MES', 'FECHA']):
+                columna_mes = col
+                break
+
+        if not columna_precio or not columna_mes:
+            return None
+
+        # Buscar coincidencia por mes y año
+        try:
+            # Convertir la columna de mes a pandas para trabajar con fechas
+            df_ppn = self.precio_promedio_nacional.to_pandas()
+
+            # Asegurar que la columna de mes sea datetime
+            df_ppn[columna_mes] = pd.to_datetime(df_ppn[columna_mes], errors='coerce')
+
+            # Filtrar por mes y año
+            mask = (df_ppn[columna_mes].dt.month == mes_buscar) & \
+                   (df_ppn[columna_mes].dt.year == anio_buscar)
+
+            resultado = df_ppn[mask]
+
+            if len(resultado) > 0:
+                precio = resultado[columna_precio].iloc[0]
+                # Limpiar el precio si viene como string con $
+                if isinstance(precio, str):
+                    precio = precio.replace('$', '').replace(',', '').strip()
+                    precio = float(precio)
+                return precio
+
+        except Exception as e:
+            print(f"   ⚠ Error al buscar precio promedio nacional: {str(e)}")
+            return None
+
+        return None
 
 
 # ============================================================================
@@ -641,13 +750,17 @@ class ProcesadorCruce:
 
         columnas_disponibles = df.columns
 
-        # Departamento usado (fallback)
+        # Departamento usado (fallback) - actualizar columnas originales
         if COLUMNAS['DEPT_ACOPIO'] in columnas_disponibles and COLUMNAS['DEPT_LIQUIDACION'] in columnas_disponibles:
+            # Actualizar la columna de Acopio con fallback a Liquidación
             df = df.with_columns([
-                pl.when(pl.col(COLUMNAS['DEPT_ACOPIO']).is_not_null())
+                pl.when(pl.col(COLUMNAS['DEPT_ACOPIO']).is_not_null() & (pl.col(COLUMNAS['DEPT_ACOPIO']) != "") & (pl.col(COLUMNAS['DEPT_ACOPIO']) != "(EN BLANCO)"))
                 .then(pl.col(COLUMNAS['DEPT_ACOPIO']))
                 .otherwise(pl.col(COLUMNAS['DEPT_LIQUIDACION']))
-                .alias('DEPARTAMENTO_USADO')
+                .alias(COLUMNAS['DEPT_ACOPIO'])
+            ])
+            df = df.with_columns([
+                pl.col(COLUMNAS['DEPT_ACOPIO']).alias('DEPARTAMENTO_USADO')
             ])
         elif COLUMNAS['DEPT_ACOPIO'] in columnas_disponibles:
             df = df.with_columns([
@@ -659,6 +772,16 @@ class ProcesadorCruce:
             ])
         else:
             raise ValueError("❌ No se encontraron columnas de departamento")
+
+        # Municipio usado (fallback) - actualizar columnas originales
+        if COLUMNAS['MUNI_ACOPIO'] in columnas_disponibles and COLUMNAS['MUNI_LIQUIDACION'] in columnas_disponibles:
+            # Actualizar la columna de Acopio con fallback a Liquidación
+            df = df.with_columns([
+                pl.when(pl.col(COLUMNAS['MUNI_ACOPIO']).is_not_null() & (pl.col(COLUMNAS['MUNI_ACOPIO']) != "") & (pl.col(COLUMNAS['MUNI_ACOPIO']) != "(EN BLANCO)"))
+                .then(pl.col(COLUMNAS['MUNI_ACOPIO']))
+                .otherwise(pl.col(COLUMNAS['MUNI_LIQUIDACION']))
+                .alias(COLUMNAS['MUNI_ACOPIO'])
+            ])
 
         # Calcular región
         regiones = []
@@ -730,8 +853,9 @@ class ProcesadorCruce:
                         'Detalle': error
                     })
 
-                if region != "SIN CLASIFICAR":
-                    precio = self.config.obtener_precio_gramo('PRECIO PROMEDIO NACIONAL', region)
+                # Obtener precio desde la hoja PRECIO PROMEDIO NACIONAL basado en fecha
+                fecha_inicio = fila.get(COLUMNAS['FECHA_INICIO'])
+                precio = self.config.obtener_precio_promedio_nacional(fecha_inicio)
 
             # CASO B: Proteína y Grasa
             elif 'PROTEINA' in concepto and 'GRASA' in concepto:
@@ -834,33 +958,66 @@ class ProcesadorCruce:
         return df
 
     def paso5_validacion_higienica(self, df: pl.DataFrame) -> pl.DataFrame:
-        """PASO 5: Validar BONIFICACIONES HIGIÉNICAS"""
+        """PASO 5: Validar BONIFICACIONES HIGIÉNICAS y crear columnas de comparación"""
         print("\n🔄 PASO 5: Validando Bonificaciones Higiénicas...")
 
         errores_higienica = []
+        bonificaciones_ufc_norma = []
+        comparaciones_bonif_ufc = []
 
         for idx, fila in enumerate(df.iter_rows(named=True)):
             ufc = fila.get(COLUMNAS['UFC'])
+            region = fila.get('REGION_CALCULADA')
 
-            if ufc and not pd.isna(ufc):
-                bonif_ufc_tabla, _ = self.config.buscar_bonificacion_higienica(ufc)
+            bonif_ufc_norma = None
+            comparacion = ""
+
+            if ufc and not pd.isna(ufc) and region:
+                bonif_ufc_tabla, _ = self.config.buscar_bonificacion_higienica(ufc, region)
                 bonif_ufc_real = fila.get(COLUMNAS['BONIF_HIGIENICA'])
 
+                # Guardar bonificación UFC de la norma
+                bonif_ufc_norma = bonif_ufc_tabla
+
+                # Calcular comparación
                 if bonif_ufc_tabla is not None and bonif_ufc_real is not None:
-                    if bonif_ufc_real < bonif_ufc_tabla:
-                        errores_higienica.append({
-                            'Fila': idx + 1,
-                            'Tipo_Error': 'BONIFICACION_HIGIENICA_INSUFICIENTE',
-                            'Valor_Esperado': f">= {bonif_ufc_tabla}",
-                            'Valor_Real': bonif_ufc_real,
-                            'Detalle': f"Bonificación higiénica ({bonif_ufc_real}) menor a tabla ({bonif_ufc_tabla})"
-                        })
+                    try:
+                        bonif_real_float = float(bonif_ufc_real)
+                        bonif_tabla_float = float(bonif_ufc_tabla)
+
+                        if bonif_real_float == bonif_tabla_float:
+                            comparacion = "igual"
+                        elif bonif_real_float > bonif_tabla_float:
+                            comparacion = "mayor"
+                        else:
+                            comparacion = "menor"
+                            # Registrar error si es menor
+                            errores_higienica.append({
+                                'Fila': idx + 1,
+                                'Tipo_Error': 'BONIFICACION_HIGIENICA_INSUFICIENTE',
+                                'Valor_Esperado': f">= {bonif_ufc_tabla}",
+                                'Valor_Real': bonif_ufc_real,
+                                'Detalle': f"Bonificación higiénica ({bonif_ufc_real}) menor a tabla ({bonif_ufc_tabla})"
+                            })
+                    except (ValueError, TypeError):
+                        comparacion = ""
+
+            bonificaciones_ufc_norma.append(bonif_ufc_norma)
+            comparaciones_bonif_ufc.append(comparacion)
+
+        # Agregar las nuevas columnas al DataFrame
+        df = df.with_columns([
+            pl.Series('BONIFICACION_UFC_NORMA', bonificaciones_ufc_norma),
+            pl.Series('COMPARACION_BONIF_UFC', comparaciones_bonif_ufc)
+        ])
 
         if errores_higienica:
             print(f"   ⚠ Errores higiénicos detectados: {len(errores_higienica)}")
             self.errores.extend(errores_higienica)
         else:
             print("   ✓ Validación higiénica completada")
+
+        print(f"   ✓ Columnas creadas: BONIFICACION_UFC_NORMA, COMPARACION_BONIF_UFC")
 
         return df
 
