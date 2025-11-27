@@ -15,6 +15,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, ttk, messagebox
 from typing import Tuple
+import sys
 
 
 # ============================================================================
@@ -56,9 +57,9 @@ COLUMNAS = {
     'RCS': 'PROMEDIO MÓVIL % RCS/ML X 1000',
 
     # Bonificaciones y Descuentos
-    'BONIF_VOLUNTARIA': 'BONIFICACIONES VOLUNTARIAS ($/LT)',
+    'BONIF_VOLUNTARIA': 'BONIFICACIONES VOLUNTARIAS ($/LT) ',  # Nota: tiene espacio al final
     'DESCUENTO_TRANSPORTE': 'DESCUENTO POR TRANSPORTE ($/LT)',
-    'BONIF_HIGIENICA': 'BONIFICACIONES HIGIÉNICAS ($/LT)',
+    'BONIF_HIGIENICA': 'BONIFICACIONES HIGIÉNICAS ($/LT) ',  # Nota: tiene espacio al final
     'BONIF_FRIO': 'BONIFICACIÓN POR FRIO ($/LT)',
 
     # Concepto y Precio
@@ -750,38 +751,51 @@ class ProcesadorCruce:
 
         columnas_disponibles = df.columns
 
-        # Departamento usado (fallback) - actualizar columnas originales
+        # Departamento y Municipio usado (fallback) - deben tener el mismo origen
+        # NO modificar columnas originales, solo crear DEPARTAMENTO_USADO y MUNICIPIO_USADO
         if COLUMNAS['DEPT_ACOPIO'] in columnas_disponibles and COLUMNAS['DEPT_LIQUIDACION'] in columnas_disponibles:
-            # Actualizar la columna de Acopio con fallback a Liquidación
+            # Definir la condición una sola vez para usarla en ambos
+            condicion_usar_acopio = (
+                pl.col(COLUMNAS['DEPT_ACOPIO']).is_not_null() &
+                (pl.col(COLUMNAS['DEPT_ACOPIO']) != "") &
+                (pl.col(COLUMNAS['DEPT_ACOPIO']) != "(EN BLANCO)")
+            )
+
+            # Crear DEPARTAMENTO_USADO con fallback (sin modificar columnas originales)
             df = df.with_columns([
-                pl.when(pl.col(COLUMNAS['DEPT_ACOPIO']).is_not_null() & (pl.col(COLUMNAS['DEPT_ACOPIO']) != "") & (pl.col(COLUMNAS['DEPT_ACOPIO']) != "(EN BLANCO)"))
+                pl.when(condicion_usar_acopio)
                 .then(pl.col(COLUMNAS['DEPT_ACOPIO']))
                 .otherwise(pl.col(COLUMNAS['DEPT_LIQUIDACION']))
-                .alias(COLUMNAS['DEPT_ACOPIO'])
+                .alias('DEPARTAMENTO_USADO')
             ])
-            df = df.with_columns([
-                pl.col(COLUMNAS['DEPT_ACOPIO']).alias('DEPARTAMENTO_USADO')
-            ])
+
+            # Crear MUNICIPIO_USADO con LA MISMA CONDICIÓN (sin modificar columnas originales)
+            if COLUMNAS['MUNI_ACOPIO'] in columnas_disponibles and COLUMNAS['MUNI_LIQUIDACION'] in columnas_disponibles:
+                df = df.with_columns([
+                    pl.when(condicion_usar_acopio)
+                    .then(pl.col(COLUMNAS['MUNI_ACOPIO']))
+                    .otherwise(pl.col(COLUMNAS['MUNI_LIQUIDACION']))
+                    .alias('MUNICIPIO_USADO')
+                ])
+
         elif COLUMNAS['DEPT_ACOPIO'] in columnas_disponibles:
-            df = df.with_columns([
+            columnas_a_crear = [
                 pl.col(COLUMNAS['DEPT_ACOPIO']).alias('DEPARTAMENTO_USADO')
-            ])
+            ]
+            if COLUMNAS['MUNI_ACOPIO'] in columnas_disponibles:
+                columnas_a_crear.append(pl.col(COLUMNAS['MUNI_ACOPIO']).alias('MUNICIPIO_USADO'))
+            df = df.with_columns(columnas_a_crear)
+
         elif COLUMNAS['DEPT_LIQUIDACION'] in columnas_disponibles:
-            df = df.with_columns([
+            columnas_a_crear = [
                 pl.col(COLUMNAS['DEPT_LIQUIDACION']).alias('DEPARTAMENTO_USADO')
-            ])
+            ]
+            if COLUMNAS['MUNI_LIQUIDACION'] in columnas_disponibles:
+                columnas_a_crear.append(pl.col(COLUMNAS['MUNI_LIQUIDACION']).alias('MUNICIPIO_USADO'))
+            df = df.with_columns(columnas_a_crear)
+
         else:
             raise ValueError("❌ No se encontraron columnas de departamento")
-
-        # Municipio usado (fallback) - actualizar columnas originales
-        if COLUMNAS['MUNI_ACOPIO'] in columnas_disponibles and COLUMNAS['MUNI_LIQUIDACION'] in columnas_disponibles:
-            # Actualizar la columna de Acopio con fallback a Liquidación
-            df = df.with_columns([
-                pl.when(pl.col(COLUMNAS['MUNI_ACOPIO']).is_not_null() & (pl.col(COLUMNAS['MUNI_ACOPIO']) != "") & (pl.col(COLUMNAS['MUNI_ACOPIO']) != "(EN BLANCO)"))
-                .then(pl.col(COLUMNAS['MUNI_ACOPIO']))
-                .otherwise(pl.col(COLUMNAS['MUNI_LIQUIDACION']))
-                .alias(COLUMNAS['MUNI_ACOPIO'])
-            ])
 
         # Calcular región
         regiones = []
@@ -961,46 +975,134 @@ class ProcesadorCruce:
         """PASO 5: Validar BONIFICACIONES HIGIÉNICAS y crear columnas de comparación"""
         print("\n🔄 PASO 5: Validando Bonificaciones Higiénicas...")
 
+        # DEBUG: Verificar si la columna existe
+        columna_bonif = COLUMNAS['BONIF_HIGIENICA']
+        print(f"   [DEBUG] Buscando columna: '{columna_bonif}'")
+        if columna_bonif in df.columns:
+            print(f"   ✓ Columna encontrada en DataFrame")
+        else:
+            print(f"   ⚠ ADVERTENCIA: Columna NO encontrada en DataFrame")
+            print(f"   Columnas disponibles que contienen 'BONIF' o 'HIGIEN':")
+            for col in df.columns:
+                if 'BONIF' in col.upper() or 'HIGIEN' in col.upper():
+                    print(f"      - {col}")
+
         errores_higienica = []
         bonificaciones_ufc_norma = []
         comparaciones_bonif_ufc = []
 
+        # Contadores de diagnóstico más detallados
+        registros_procesados = 0
+        registros_con_ufc = 0
+        registros_con_ufc_cero = 0
+        registros_con_region = 0
+        registros_sin_clasificar = 0
+        registros_con_bonif_tabla = 0
+        registros_bonif_tabla_none = 0
+        registros_con_bonif_real = 0
+        registros_bonif_real_none = 0
+        registros_comparados = 0
+
         for idx, fila in enumerate(df.iter_rows(named=True)):
+            registros_procesados += 1
             ufc = fila.get(COLUMNAS['UFC'])
             region = fila.get('REGION_CALCULADA')
+            bonif_ufc_real = fila.get(COLUMNAS['BONIF_HIGIENICA'])
 
             bonif_ufc_norma = None
             comparacion = ""
 
-            if ufc and not pd.isna(ufc) and region:
-                bonif_ufc_tabla, _ = self.config.buscar_bonificacion_higienica(ufc, region)
-                bonif_ufc_real = fila.get(COLUMNAS['BONIF_HIGIENICA'])
+            # Debug: imprimir primeras 5 filas con más detalle
+            if idx < 5:
+                print(f"   [DEBUG] Fila {idx + 1}:")
+                print(f"      UFC={ufc} (type: {type(ufc).__name__})")
+                print(f"      Region={region}")
+                print(f"      Bonif_Real={bonif_ufc_real} (type: {type(bonif_ufc_real).__name__ if bonif_ufc_real is not None else 'None'})")
 
-                # Guardar bonificación UFC de la norma
-                bonif_ufc_norma = bonif_ufc_tabla
+            # Verificar si bonif_real existe primero
+            if bonif_ufc_real is not None and not pd.isna(bonif_ufc_real):
+                registros_con_bonif_real += 1
+            else:
+                registros_bonif_real_none += 1
 
-                # Calcular comparación
-                if bonif_ufc_tabla is not None and bonif_ufc_real is not None:
-                    try:
-                        bonif_real_float = float(bonif_ufc_real)
-                        bonif_tabla_float = float(bonif_ufc_tabla)
+            # Obtener bonificación UFC de la norma si hay UFC y región válidos
+            # IMPORTANTE: UFC puede ser 0, y también debe procesarse
+            if ufc is not None and not pd.isna(ufc):
+                # Contar si es 0 o >0 (solo para diagnóstico)
+                if ufc == 0:
+                    registros_con_ufc_cero += 1
+                else:
+                    registros_con_ufc += 1
 
-                        if bonif_real_float == bonif_tabla_float:
-                            comparacion = "igual"
-                        elif bonif_real_float > bonif_tabla_float:
-                            comparacion = "mayor"
-                        else:
-                            comparacion = "menor"
-                            # Registrar error si es menor
-                            errores_higienica.append({
-                                'Fila': idx + 1,
-                                'Tipo_Error': 'BONIFICACION_HIGIENICA_INSUFICIENTE',
-                                'Valor_Esperado': f">= {bonif_ufc_tabla}",
-                                'Valor_Real': bonif_ufc_real,
-                                'Detalle': f"Bonificación higiénica ({bonif_ufc_real}) menor a tabla ({bonif_ufc_tabla})"
-                            })
-                    except (ValueError, TypeError):
-                        comparacion = ""
+                # Procesar TODOS los valores de UFC (incluyendo 0)
+                if region and region != "SIN CLASIFICAR":
+                    registros_con_region += 1
+                    bonif_ufc_tabla, _ = self.config.buscar_bonificacion_higienica(ufc, region)
+                    bonif_ufc_norma = bonif_ufc_tabla
+
+                    if bonif_ufc_tabla is not None:
+                        registros_con_bonif_tabla += 1
+                        if idx < 5:
+                            print(f"      Bonif_Tabla={bonif_ufc_tabla}")
+                    else:
+                        registros_bonif_tabla_none += 1
+                        if idx < 5:
+                            print(f"      Bonif_Tabla=None (no se encontró en tabla)")
+
+                    # Calcular comparación solo si bonif_ufc_tabla existe
+                    # bonif_ufc_real puede ser 0, None, NaN, o cualquier número (incluso negativo)
+                    if bonif_ufc_tabla is not None:
+                        try:
+                            # Verificar condiciones específicas
+                            es_none = bonif_ufc_real is None
+                            es_nan = pd.isna(bonif_ufc_real) if bonif_ufc_real is not None else False
+                            es_vacio = bonif_ufc_real == "" if bonif_ufc_real is not None else False
+
+                            if idx < 5:
+                                print(f"      [VERIFICACIÓN] es_none={es_none}, es_nan={es_nan}, es_vacio={es_vacio}")
+
+                            # Si es None, NaN o string vacío, no se puede comparar
+                            if es_none or es_nan or es_vacio:
+                                # No hay valor real, no se puede comparar
+                                if idx < 5:
+                                    print(f"      Comparacion='' (bonif_real no válido)")
+                            else:
+                                # Hay valor real, realizar comparación
+                                bonif_real_float = float(bonif_ufc_real)
+                                bonif_tabla_float = float(bonif_ufc_tabla)
+
+                                if bonif_real_float == bonif_tabla_float:
+                                    comparacion = "igual"
+                                elif bonif_real_float > bonif_tabla_float:
+                                    comparacion = "mayor"
+                                else:
+                                    comparacion = "menor"
+                                    # Registrar error si es menor
+                                    errores_higienica.append({
+                                        'Fila': idx + 1,
+                                        'Tipo_Error': 'BONIFICACION_HIGIENICA_INSUFICIENTE',
+                                        'Valor_Esperado': f">= {bonif_ufc_tabla}",
+                                        'Valor_Real': bonif_ufc_real,
+                                        'Detalle': f"Bonificación higiénica ({bonif_ufc_real}) menor a tabla ({bonif_ufc_tabla})"
+                                    })
+
+                                registros_comparados += 1
+                                if idx < 5:
+                                    print(f"      Comparacion={comparacion} ({bonif_real_float} vs {bonif_tabla_float})")
+
+                        except (ValueError, TypeError) as e:
+                            # Debug: imprimir error de conversión
+                            print(f"   ⚠ Fila {idx + 1}: Error al comparar - Real: '{bonif_ufc_real}' (type: {type(bonif_ufc_real).__name__}), Tabla: {bonif_ufc_tabla}, Error: {e}")
+                            if idx < 5:
+                                import traceback
+                                print(f"      Traceback: {traceback.format_exc()}")
+                            comparacion = ""
+                    else:
+                        if idx < 5:
+                            print(f"      Comparacion='' (bonif_tabla es None)")
+                else:
+                    if region == "SIN CLASIFICAR":
+                        registros_sin_clasificar += 1
 
             bonificaciones_ufc_norma.append(bonif_ufc_norma)
             comparaciones_bonif_ufc.append(comparacion)
@@ -1011,6 +1113,32 @@ class ProcesadorCruce:
             pl.Series('COMPARACION_BONIF_UFC', comparaciones_bonif_ufc)
         ])
 
+        # Estadísticas de comparaciones
+        comparaciones_conteo = {
+            'igual': comparaciones_bonif_ufc.count('igual'),
+            'mayor': comparaciones_bonif_ufc.count('mayor'),
+            'menor': comparaciones_bonif_ufc.count('menor'),
+            'vacío': comparaciones_bonif_ufc.count('')
+        }
+
+        # Estadísticas de diagnóstico detalladas
+        print(f"\n   [DIAGNÓSTICO DETALLADO]")
+        print(f"     - Registros procesados: {registros_procesados}")
+        print(f"     - Con UFC válido (>0): {registros_con_ufc}")
+        print(f"     - Con UFC = 0: {registros_con_ufc_cero}")
+        print(f"     - Con región válida: {registros_con_region}")
+        print(f"     - Sin clasificar región: {registros_sin_clasificar}")
+        print(f"     - Con bonif tabla encontrada: {registros_con_bonif_tabla}")
+        print(f"     - Bonif tabla = None: {registros_bonif_tabla_none}")
+        print(f"     - Con bonif real disponible: {registros_con_bonif_real}")
+        print(f"     - Bonif real = None: {registros_bonif_real_none}")
+        print(f"     - Comparaciones realizadas: {registros_comparados}")
+        print(f"\n   [RESULTADOS COMPARACIONES]")
+        print(f"     - Iguales: {comparaciones_conteo['igual']}")
+        print(f"     - Mayores: {comparaciones_conteo['mayor']}")
+        print(f"     - Menores: {comparaciones_conteo['menor']}")
+        print(f"     - Vacías: {comparaciones_conteo['vacío']}")
+
         if errores_higienica:
             print(f"   ⚠ Errores higiénicos detectados: {len(errores_higienica)}")
             self.errores.extend(errores_higienica)
@@ -1018,6 +1146,7 @@ class ProcesadorCruce:
             print("   ✓ Validación higiénica completada")
 
         print(f"   ✓ Columnas creadas: BONIFICACION_UFC_NORMA, COMPARACION_BONIF_UFC")
+        print(f"   ✓ Comparaciones: {comparaciones_conteo['igual']} iguales, {comparaciones_conteo['mayor']} mayores, {comparaciones_conteo['menor']} menores, {comparaciones_conteo['vacío']} sin datos")
 
         return df
 
@@ -1448,6 +1577,9 @@ class InterfazUsuario:
         mensaje += f"3. {Path(archivo_resumen).name}\n"
         mensaje += f"   (Estadísticas y errores de validación)\n"
         messagebox.showinfo("Proceso Completado", mensaje)
+        # Destruir inmediatamente después de cerrar el diálogo
+        self.root.quit()
+        self.root.destroy()
 
 
 # ============================================================================
@@ -1597,18 +1729,45 @@ def main():
         print("\n" + "=" * 70)
 
         interfaz.mostrar_exito_tres_archivos(archivo_resultado, archivo_consolidado, archivo_resumen)
+        # Salir exitosamente
+        sys.exit(0)
 
     except FileNotFoundError as e:
         print(f"\n❌ {str(e)}")
         messagebox.showerror("Error de Configuración", str(e))
+        if 'interfaz' in locals():
+            try:
+                interfaz.root.quit()
+                interfaz.root.destroy()
+            except:
+                pass
+        sys.exit(1)
     except Exception as e:
         if 'ventana_progreso' in locals():
-            interfaz.cerrar_progreso(ventana_progreso)
+            try:
+                interfaz.cerrar_progreso(ventana_progreso)
+            except:
+                pass
 
         error_msg = f"Error durante el procesamiento:\n{str(e)}"
         print(f"\n❌ {error_msg}")
         messagebox.showerror("Error", error_msg)
-        raise
+        if 'interfaz' in locals():
+            try:
+                interfaz.root.quit()
+                interfaz.root.destroy()
+            except:
+                pass
+        sys.exit(1)
+    finally:
+        # Asegurar que tkinter se cierre completamente
+        if 'interfaz' in locals():
+            try:
+                if interfaz.root.winfo_exists():
+                    interfaz.root.quit()
+                    interfaz.root.destroy()
+            except:
+                pass
 
 
 if __name__ == "__main__":
