@@ -62,9 +62,15 @@ COLUMNAS = {
     'BONIF_HIGIENICA': 'BONIFICACIONES HIGIÉNICAS ($/LT) ',  # Nota: tiene espacio al final
     'BONIF_FRIO': 'BONIFICACIÓN POR FRIO ($/LT)',
 
+    # Certificaciones
+    'CERT_TUBERCULOSIS': 'CERTIFICACIÓN HATO LIBRE DE TUBERCULOSIS ($/LT)',
+    'CERT_BRUCELOSIS': 'CERTIFICACIÓN HATO LIBRE DE BRUCELOSIS ($/LT)',
+    'CERT_BPG': 'HATO CERTIFICADO EN BPG ($/LT)',
+
     # Concepto y Precio
     'CONCEPTO_PAGO': 'CONCEPTO DE PAGO',
     'PRECIO_PAGADO_CALIDAD': 'PRECIO PAGADO CALIDAD COMPOSICIONAL POR LITRO DE LECHE CRUDA ($/LT)',
+    'PRECIO_RESOLUCION_017': 'PRECIO POR LITRO DE LECHE CRUDA RESOLUCION 017 DE 2012 ($/LT)',
 
     # Códigos de predio
     'CODIGO_PREDIO_ACOPIO': 'CÓDIGO DE PREDIO NormalizarIdentificador',
@@ -726,6 +732,9 @@ class ProcesadorCruce:
         # Paso 1: Región y Volumen
         df_pl = self.paso1_region_volumen(df_pl)
 
+        # Paso 1.5: Crear columnas multiplicadas por VOLUMEN_FINAL
+        df_pl = self.paso1_5_columnas_multiplicadas(df_pl)
+
         # Paso 2: Precio según concepto
         df_pl = self.paso2_precio_concepto(df_pl)
 
@@ -827,6 +836,75 @@ class ProcesadorCruce:
         print("   ✓ Regiones calculadas:")
         for fila in conteo_regiones.iter_rows(named=True):
             print(f"     - {fila['REGION_CALCULADA']}: {fila['len']:,} registros")
+
+        return df
+
+    def paso1_5_columnas_multiplicadas(self, df: pl.DataFrame) -> pl.DataFrame:
+        """PASO 1.5: Crear columnas multiplicadas por VOLUMEN_FINAL"""
+        print("\n🔄 PASO 1.5: Creando columnas multiplicadas por VOLUMEN_FINAL...")
+
+        # Lista de columnas a multiplicar por VOLUMEN_FINAL
+        columnas_a_multiplicar = [
+            COLUMNAS['PROTEINA'],
+            COLUMNAS['GRASA'],
+            COLUMNAS['SOLIDOS'],
+            COLUMNAS['UFC'],
+            COLUMNAS['RCS'],
+            COLUMNAS['CERT_TUBERCULOSIS'],
+            COLUMNAS['CERT_BRUCELOSIS'],
+            COLUMNAS['CERT_BPG'],
+            COLUMNAS['BONIF_FRIO'],
+            COLUMNAS['BONIF_HIGIENICA'],
+            COLUMNAS['BONIF_VOLUNTARIA'],
+            COLUMNAS['DESCUENTO_TRANSPORTE'],
+            COLUMNAS['PRECIO_PAGADO_CALIDAD'],
+            COLUMNAS['PRECIO_RESOLUCION_017'],
+        ]
+
+        # Verificar que VOLUMEN_FINAL existe
+        if 'VOLUMEN_FINAL' not in df.columns:
+            print("   ⚠ Columna VOLUMEN_FINAL no encontrada. Saltando paso...")
+            return df
+
+        columnas_disponibles = df.columns
+        columnas_creadas = []
+
+        for columna in columnas_a_multiplicar:
+            if columna in columnas_disponibles:
+                nombre_nueva_columna = f"{columna}_MULTIPLICADO"
+
+                # Crear la nueva columna: VOLUMEN_FINAL * columna
+                # Reemplazar nulos con 0
+                df = df.with_columns([
+                    (
+                        pl.col('VOLUMEN_FINAL').fill_null(0) *
+                        pl.col(columna).fill_null(0)
+                    ).round(4).alias(nombre_nueva_columna)
+                ])
+
+                columnas_creadas.append(nombre_nueva_columna)
+            else:
+                print(f"   ⚠ Columna '{columna}' no encontrada en el DataFrame")
+
+        # Reordenar columnas para que las nuevas columnas aparezcan después de VOLUMEN_FINAL
+        if columnas_creadas:
+            # Obtener todas las columnas
+            todas_columnas = df.columns
+
+            # Encontrar el índice de VOLUMEN_FINAL
+            idx_volumen_final = todas_columnas.index('VOLUMEN_FINAL')
+
+            # Separar columnas: antes de VOLUMEN_FINAL, VOLUMEN_FINAL, columnas nuevas, resto
+            columnas_antes = todas_columnas[:idx_volumen_final + 1]  # Incluye VOLUMEN_FINAL
+            columnas_despues = [col for col in todas_columnas[idx_volumen_final + 1:] if col not in columnas_creadas]
+
+            # Nuevo orden: columnas_antes + columnas_creadas + columnas_despues
+            nuevo_orden = columnas_antes + columnas_creadas + columnas_despues
+
+            df = df.select(nuevo_orden)
+
+        print(f"   ✓ {len(columnas_creadas)} columnas multiplicadas creadas")
+        print(f"   ✓ Columnas ubicadas después de VOLUMEN_FINAL")
 
         return df
 
@@ -977,7 +1055,7 @@ class ProcesadorCruce:
 
         # DEBUG: Verificar si la columna existe
         columna_bonif = COLUMNAS['BONIF_HIGIENICA']
-        print(f"   [DEBUG] Buscando columna: '{columna_bonif}'")
+        
         if columna_bonif in df.columns:
             print(f"   ✓ Columna encontrada en DataFrame")
         else:
@@ -1513,44 +1591,133 @@ class InterfazUsuario:
         return archivo
 
     def mostrar_progreso(self, total_pasos: int):
-        """Crea ventana de progreso"""
+        """Crea ventana de progreso mejorada con logs"""
         ventana = tk.Toplevel()
-        ventana.title("Procesamiento de Cruce de Datos")
-        ventana.geometry("600x200")
-        ventana.resizable(False, False)
+        ventana.title("🔄 Procesamiento de Cruce de Datos")
+        ventana.geometry("800x500")
+        ventana.resizable(True, True)
         ventana.protocol("WM_DELETE_WINDOW", lambda: None)
 
         ventana.update_idletasks()
-        x = (ventana.winfo_screenwidth() // 2) - (600 // 2)
-        y = (ventana.winfo_screenheight() // 2) - (200 // 2)
-        ventana.geometry(f"600x200+{x}+{y}")
+        x = (ventana.winfo_screenwidth() // 2) - (400)
+        y = (ventana.winfo_screenheight() // 2) - (250)
+        ventana.geometry(f"800x500+{x}+{y}")
 
-        label = tk.Label(ventana, text="Procesando cruce de datos...", font=('Arial', 12, 'bold'))
-        label.pack(pady=10)
+        # Frame principal
+        frame_principal = tk.Frame(ventana, bg='#f0f0f0')
+        frame_principal.pack(fill=tk.BOTH, expand=True, padx=10, pady=10)
 
-        barra = ttk.Progressbar(ventana, length=500, mode="determinate")
-        barra.pack(pady=10)
+        # Título
+        label = tk.Label(frame_principal, text="🔄 Procesando cruce de datos...",
+                        font=('Arial', 14, 'bold'), bg='#f0f0f0', fg='#2c3e50')
+        label.pack(pady=(0, 10))
+
+        # Frame para barra de progreso y porcentaje
+        frame_progreso = tk.Frame(frame_principal, bg='#f0f0f0')
+        frame_progreso.pack(fill=tk.X, pady=(0, 5))
+
+        # Barra de progreso
+        barra = ttk.Progressbar(frame_progreso, length=700, mode="determinate")
+        barra.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(0, 10))
         barra["maximum"] = total_pasos
 
-        label_detalle = tk.Label(ventana, text="Preparando...", font=('Arial', 9))
-        label_detalle.pack(pady=5)
+        # Porcentaje
+        label_porcentaje = tk.Label(frame_progreso, text="0%", font=('Arial', 11, 'bold'),
+                                    bg='#f0f0f0', fg='#27ae60', width=6)
+        label_porcentaje.pack(side=tk.RIGHT)
 
-        label_porcentaje = tk.Label(ventana, text="0%", font=('Arial', 10))
-        label_porcentaje.pack(pady=5)
+        # Paso actual
+        label_detalle = tk.Label(frame_principal, text="Preparando...",
+                                font=('Arial', 10), bg='#f0f0f0', fg='#34495e')
+        label_detalle.pack(pady=(5, 5))
+
+        # Frame para tiempo
+        frame_tiempo = tk.Frame(frame_principal, bg='#f0f0f0')
+        frame_tiempo.pack(fill=tk.X, pady=(0, 10))
+
+        label_tiempo = tk.Label(frame_tiempo, text="⏱️ Tiempo transcurrido: 0s",
+                               font=('Arial', 9), bg='#f0f0f0', fg='#7f8c8d')
+        label_tiempo.pack(side=tk.LEFT, padx=5)
+
+        label_tiempo_estimado = tk.Label(frame_tiempo, text="⏳ Tiempo estimado: --",
+                                        font=('Arial', 9), bg='#f0f0f0', fg='#7f8c8d')
+        label_tiempo_estimado.pack(side=tk.RIGHT, padx=5)
+
+        # Separador
+        separador = ttk.Separator(frame_principal, orient='horizontal')
+        separador.pack(fill=tk.X, pady=(5, 5))
+
+        # Label para logs
+        label_logs = tk.Label(frame_principal, text="📋 Registro de actividad:",
+                             font=('Arial', 10, 'bold'), bg='#f0f0f0', fg='#2c3e50', anchor='w')
+        label_logs.pack(fill=tk.X, pady=(5, 5))
+
+        # Frame para el área de texto con scrollbar
+        frame_texto = tk.Frame(frame_principal, bg='#f0f0f0')
+        frame_texto.pack(fill=tk.BOTH, expand=True)
+
+        # Scrollbar vertical
+        scrollbar = tk.Scrollbar(frame_texto)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        # Text widget para mostrar logs
+        texto_logs = tk.Text(frame_texto, height=15, wrap=tk.WORD,
+                            font=('Consolas', 9), bg='#ffffff', fg='#2c3e50',
+                            yscrollcommand=scrollbar.set, state=tk.DISABLED,
+                            relief=tk.FLAT, borderwidth=1, highlightthickness=1,
+                            highlightbackground='#bdc3c7')
+        texto_logs.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        scrollbar.config(command=texto_logs.yview)
 
         ventana.update()
-        return ventana, label, barra, label_detalle, label_porcentaje
+        return (ventana, label, barra, label_detalle, label_porcentaje,
+                texto_logs, label_tiempo, label_tiempo_estimado)
 
     def actualizar_progreso(self, barra, label_detalle, label_porcentaje, ventana,
-                        actual: int, total: int, mensaje: str = ""):
-        """Actualiza la barra de progreso"""
+                        actual: int, total: int, mensaje: str = "",
+                        tiempo_inicio=None, label_tiempo=None, label_tiempo_estimado=None):
+        """Actualiza la barra de progreso con tiempo"""
         barra["value"] = actual
         porcentaje = (actual / total) * 100
-        label_porcentaje.config(text=f"{porcentaje:.1f}%")
+        label_porcentaje.config(text=f"{porcentaje:.0f}%")
 
         if mensaje:
             label_detalle.config(text=mensaje)
 
+        # Actualizar tiempo transcurrido
+        if tiempo_inicio and label_tiempo:
+            tiempo_transcurrido = datetime.now() - tiempo_inicio
+            segundos = int(tiempo_transcurrido.total_seconds())
+            if segundos < 60:
+                label_tiempo.config(text=f"⏱️ Tiempo transcurrido: {segundos}s")
+            else:
+                minutos = segundos // 60
+                segs = segundos % 60
+                label_tiempo.config(text=f"⏱️ Tiempo transcurrido: {minutos}m {segs}s")
+
+            # Calcular tiempo estimado
+            if actual > 0 and label_tiempo_estimado:
+                tiempo_por_paso = tiempo_transcurrido.total_seconds() / actual
+                pasos_restantes = total - actual
+                segundos_estimados = int(tiempo_por_paso * pasos_restantes)
+
+                if segundos_estimados < 60:
+                    label_tiempo_estimado.config(text=f"⏳ Tiempo estimado: {segundos_estimados}s")
+                else:
+                    minutos = segundos_estimados // 60
+                    segs = segundos_estimados % 60
+                    label_tiempo_estimado.config(text=f"⏳ Tiempo estimado: {minutos}m {segs}s")
+
+        ventana.update_idletasks()
+        ventana.update()
+
+    def agregar_log(self, texto_logs, mensaje: str, ventana):
+        """Agrega un mensaje al área de logs"""
+        texto_logs.config(state=tk.NORMAL)
+        texto_logs.insert(tk.END, mensaje + "\n")
+        texto_logs.see(tk.END)  # Auto-scroll al final
+        texto_logs.config(state=tk.DISABLED)
         ventana.update_idletasks()
         ventana.update()
 
@@ -1670,47 +1837,100 @@ def main():
 
         # Crear barra de progreso (7 pasos ahora: agregamos paso para CONSOLIDADO)
         total_pasos = 7
-        ventana_progreso, _, barra, label_detalle, label_porcentaje = interfaz.mostrar_progreso(total_pasos)
+        (ventana_progreso, _, barra, label_detalle, label_porcentaje,
+         texto_logs, label_tiempo, label_tiempo_estimado) = interfaz.mostrar_progreso(total_pasos)
+
+        # Tiempo de inicio
+        tiempo_inicio = datetime.now()
 
         procesador = ProcesadorCruce(config)
 
         # Paso 1: Cargar liquidación
         interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
-                                     1, total_pasos, "📂 Cargando archivo de Liquidación...")
+                                     1, total_pasos, "📂 Cargando archivo de Liquidación...",
+                                     tiempo_inicio, label_tiempo, label_tiempo_estimado)
+        interfaz.agregar_log(texto_logs, "=" * 60, ventana_progreso)
+        interfaz.agregar_log(texto_logs, "📂 PASO 1/7: Cargando archivo de Liquidación", ventana_progreso)
+        interfaz.agregar_log(texto_logs, f"   Archivo: {Path(archivo_liquidacion).name}", ventana_progreso)
         df_liquidacion, cols_orig_liq, cols_final_liq = procesador.cargar_y_preparar_liquidacion(archivo_liquidacion)
+        interfaz.agregar_log(texto_logs, f"   ✓ {len(df_liquidacion):,} filas cargadas", ventana_progreso)
 
         # Paso 2: Cargar acopio
         interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
-                                     2, total_pasos, "📂 Cargando archivo de Acopio...")
+                                     2, total_pasos, "📂 Cargando archivo de Acopio...",
+                                     tiempo_inicio, label_tiempo, label_tiempo_estimado)
+        interfaz.agregar_log(texto_logs, "", ventana_progreso)
+        interfaz.agregar_log(texto_logs, "📂 PASO 2/7: Cargando archivo de Acopio", ventana_progreso)
+        interfaz.agregar_log(texto_logs, f"   Archivo: {Path(archivo_acopio).name}", ventana_progreso)
         df_acopio, cols_orig_acopio, cols_final_acopio = procesador.cargar_y_preparar_acopio(archivo_acopio)
+        interfaz.agregar_log(texto_logs, f"   ✓ {len(df_acopio):,} filas cargadas", ventana_progreso)
 
         # Paso 3: Realizar cruce
         interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
-                                     3, total_pasos, "🔗 Realizando cruce de datos...")
+                                     3, total_pasos, "🔗 Realizando cruce de datos...",
+                                     tiempo_inicio, label_tiempo, label_tiempo_estimado)
+        interfaz.agregar_log(texto_logs, "", ventana_progreso)
+        interfaz.agregar_log(texto_logs, "🔗 PASO 3/7: Realizando cruce de datos", ventana_progreso)
         df_merged, df_sin_resolucion = procesador.realizar_cruce(df_liquidacion, df_acopio)
+        interfaz.agregar_log(texto_logs, f"   ✓ Total filas después del merge: {len(df_merged):,}", ventana_progreso)
 
         # Paso 4: Calcular comparaciones
         interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
-                                     4, total_pasos, "📊 Calculando comparaciones...")
+                                     4, total_pasos, "📊 Calculando comparaciones...",
+                                     tiempo_inicio, label_tiempo, label_tiempo_estimado)
+        interfaz.agregar_log(texto_logs, "", ventana_progreso)
+        interfaz.agregar_log(texto_logs, "📊 PASO 4/7: Calculando comparaciones", ventana_progreso)
         df_merged = procesador.calcular_comparaciones(df_merged)
+        interfaz.agregar_log(texto_logs, "   ✓ Comparaciones calculadas (volumen, departamento, municipio)", ventana_progreso)
 
         # Paso 5: Procesar lógica de negocio
         interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
-                                     5, total_pasos, "⚙️ Procesando lógica de negocio...")
+                                     5, total_pasos, "⚙️ Procesando lógica de negocio...",
+                                     tiempo_inicio, label_tiempo, label_tiempo_estimado)
+        interfaz.agregar_log(texto_logs, "", ventana_progreso)
+        interfaz.agregar_log(texto_logs, "⚙️ PASO 5/7: Procesando lógica de negocio", ventana_progreso)
+        interfaz.agregar_log(texto_logs, "   - Calculando regiones y volumen final", ventana_progreso)
+        interfaz.agregar_log(texto_logs, "   - Creando columnas multiplicadas", ventana_progreso)
+        interfaz.agregar_log(texto_logs, "   - Calculando precios según concepto", ventana_progreso)
+        interfaz.agregar_log(texto_logs, "   - Validando transporte", ventana_progreso)
+        interfaz.agregar_log(texto_logs, "   - Validando bonificaciones higiénicas", ventana_progreso)
+        interfaz.agregar_log(texto_logs, "   - Generando auditoría", ventana_progreso)
         df_merged = procesador.procesar_logica_negocio(df_merged)
+        interfaz.agregar_log(texto_logs, f"   ✓ Lógica de negocio aplicada ({len(procesador.errores)} errores detectados)", ventana_progreso)
 
         # Paso 6: Guardar archivo RESULTADO (3 hojas)
         interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
-                                     6, total_pasos, "💾 Guardando archivo RESULTADO...")
+                                     6, total_pasos, "💾 Guardando archivo RESULTADO...",
+                                     tiempo_inicio, label_tiempo, label_tiempo_estimado)
+        interfaz.agregar_log(texto_logs, "", ventana_progreso)
+        interfaz.agregar_log(texto_logs, "💾 PASO 6/7: Guardando archivo RESULTADO", ventana_progreso)
+        interfaz.agregar_log(texto_logs, "   - Generando hoja de Coincidencias", ventana_progreso)
+        interfaz.agregar_log(texto_logs, "   - Generando hoja de No_Match_Acopio", ventana_progreso)
+        interfaz.agregar_log(texto_logs, "   - Generando hoja de No_Match_Liquidacion", ventana_progreso)
         archivo_resultado, archivo_resumen = guardar_resultados(
             df_merged, df_sin_resolucion, procesador.errores, archivo_resultado, archivo_resumen,
             cols_final_acopio, cols_final_liq
         )
+        interfaz.agregar_log(texto_logs, f"   ✓ Archivo guardado: {Path(archivo_resultado).name}", ventana_progreso)
 
         # Paso 7: Guardar archivo CONSOLIDADO (Coincidencias + No_Match_Liquidacion)
         interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
-                                     7, total_pasos, "💾 Generando archivo CONSOLIDADO...")
+                                     7, total_pasos, "💾 Generando archivo CONSOLIDADO...",
+                                     tiempo_inicio, label_tiempo, label_tiempo_estimado)
+        interfaz.agregar_log(texto_logs, "", ventana_progreso)
+        interfaz.agregar_log(texto_logs, "💾 PASO 7/7: Generando archivo CONSOLIDADO", ventana_progreso)
+        interfaz.agregar_log(texto_logs, "   - Uniendo Coincidencias + No_Match_Liquidacion", ventana_progreso)
         archivo_consolidado = generar_consolidado(df_merged, archivo_consolidado)
+        interfaz.agregar_log(texto_logs, f"   ✓ Archivo guardado: {Path(archivo_consolidado).name}", ventana_progreso)
+
+        # Tiempo final
+        tiempo_total = datetime.now() - tiempo_inicio
+        minutos = int(tiempo_total.total_seconds()) // 60
+        segundos = int(tiempo_total.total_seconds()) % 60
+        interfaz.agregar_log(texto_logs, "", ventana_progreso)
+        interfaz.agregar_log(texto_logs, "=" * 60, ventana_progreso)
+        interfaz.agregar_log(texto_logs, f"✅ PROCESO COMPLETADO EN {minutos}m {segundos}s", ventana_progreso)
+        interfaz.agregar_log(texto_logs, "=" * 60, ventana_progreso)
 
         # Cerrar barra de progreso
         interfaz.cerrar_progreso(ventana_progreso)
