@@ -1185,7 +1185,7 @@ class ProcesadorCruce:
             concepto_pago = str(fila.get(COLUMNAS['CONCEPTO_PAGO'], '')).upper().strip()
 
             bonif_ufc_norma = None
-            comparacion = ""
+            comparacion = "SIN DATOS"
 
             # Debug: imprimir primeras 5 filas con más detalle
             if idx < 5:
@@ -1251,7 +1251,7 @@ class ProcesadorCruce:
                             if es_none or es_nan or es_vacio:
                                 # No hay valor real, no se puede comparar
                                 if idx < 5:
-                                    print(f"      Comparacion='' (bonif_real no válido)")
+                                    print(f"      Comparacion='SIN DATOS' (bonif_real no válido)")
                             else:
                                 # Hay valor real, realizar comparación
                                 # PM = PROMEDIO MÓVIL % UFC/ML X 1000 (bonif_ufc_tabla)
@@ -1306,10 +1306,10 @@ class ProcesadorCruce:
                             if idx < 5:
                                 import traceback
                                 print(f"      Traceback: {traceback.format_exc()}")
-                            comparacion = ""
+                            comparacion = "ERROR"
                     else:
                         if idx < 5:
-                            print(f"      Comparacion='' (bonif_tabla es None)")
+                            print(f"      Comparacion='SIN DATOS' (bonif_tabla es None)")
                 else:
                     if region == "SIN CLASIFICAR":
                         registros_sin_clasificar += 1
@@ -1331,7 +1331,7 @@ class ProcesadorCruce:
             'descontó mas': comparaciones_bonif_ufc.count('descontó mas'),
             'descontó menos': comparaciones_bonif_ufc.count('descontó menos'),
             'no descontó': comparaciones_bonif_ufc.count('no descontó'),
-            'vacío': comparaciones_bonif_ufc.count('')
+            'sin datos': comparaciones_bonif_ufc.count('SIN DATOS')
         }
 
         # Estadísticas de diagnóstico detalladas
@@ -1353,7 +1353,7 @@ class ProcesadorCruce:
         print(f"     - Descontó más: {comparaciones_conteo['descontó mas']}")
         print(f"     - Descontó menos: {comparaciones_conteo['descontó menos']}")
         print(f"     - No descontó: {comparaciones_conteo['no descontó']}")
-        print(f"     - Vacías: {comparaciones_conteo['vacío']}")
+        print(f"     - Sin datos: {comparaciones_conteo['sin datos']}")
 
         if errores_higienica:
             print(f"   ⚠ Errores higiénicos detectados: {len(errores_higienica)}")
@@ -1362,7 +1362,7 @@ class ProcesadorCruce:
             print("   ✓ Validación higiénica completada")
 
         print(f"   ✓ Columnas creadas: BONIFICACION_UFC_NORMA, COMPARACION_BONIF_UFC")
-        print(f"   ✓ Comparaciones: {comparaciones_conteo['correcto']} correctos, {comparaciones_conteo['bonificó mas']} bonificó más, {comparaciones_conteo['bonificó menos']} bonificó menos, {comparaciones_conteo['descontó mas']} descontó más, {comparaciones_conteo['descontó menos']} descontó menos, {comparaciones_conteo['no descontó']} no descontó, {comparaciones_conteo['vacío']} sin datos")
+        print(f"   ✓ Comparaciones: {comparaciones_conteo['correcto']} correctos, {comparaciones_conteo['bonificó mas']} bonificó más, {comparaciones_conteo['bonificó menos']} bonificó menos, {comparaciones_conteo['descontó mas']} descontó más, {comparaciones_conteo['descontó menos']} descontó menos, {comparaciones_conteo['no descontó']} no descontó, {comparaciones_conteo['sin datos']} sin datos")
 
         return df
 
