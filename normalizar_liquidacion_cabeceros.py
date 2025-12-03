@@ -131,7 +131,7 @@ class ConfiguracionPreprocesamiento:
 # GESTOR DE LOGS
 # ============================================================================
 class GestorLogs:
-    def __init__(self, nombre_carpeta: str):
+    def __init__(self, nombre_carpeta: str, directorio_base: str = None):
         self.logs_procesamiento = []
         self.logs_errores = []
         self.filas_eliminadas = []
@@ -158,7 +158,14 @@ class GestorLogs:
         'tiempo_fin': None
     }
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.archivo_log = f"logs_preprocesamiento_liquidacion_{nombre_carpeta}_{timestamp}.log"
+        nombre_log = f"logs_preprocesamiento_liquidacion_{nombre_carpeta}_{timestamp}.log"
+
+        # Si se proporciona directorio_base, guardar ahí; si no, en el directorio actual
+        if directorio_base:
+            self.archivo_log = os.path.join(directorio_base, nombre_log)
+        else:
+            self.archivo_log = nombre_log
+
         self.logger = self._configurar_logging()
 
     def _configurar_logging(self) -> logging.Logger:
@@ -1280,6 +1287,7 @@ class ProcesadorArchivos:
             'cabeceros_originales': [],
             'cabeceros_normalizados': [],
             'total_filas': 0,
+            'total_litros_comprados': 0.0,
             'porcentaje_inconsistencias': 0.0,
             'error_general': None
         }
@@ -1383,7 +1391,21 @@ class ProcesadorArchivos:
             # Calcular porcentaje de inconsistencias
             porcentaje = self.calcular_porcentaje_inconsistencias(errores_validacion, len(data))
             resultado['porcentaje_inconsistencias'] = porcentaje
-            
+
+            # Calcular suma de litros comprados
+            if 'NÚMERO TOTAL DE LITROS COMPRADOS' in data.columns:
+                try:
+                    total_litros = data['NÚMERO TOTAL DE LITROS COMPRADOS'].sum()
+                    resultado['total_litros_comprados'] = float(total_litros) if pd.notna(total_litros) else 0.0
+                except Exception as e:
+                    resultado['total_litros_comprados'] = 0.0
+                    self.gestor_logs.registrar_evento(
+                        "ADVERTENCIA_CALCULO_LITROS",
+                        file_name,
+                        f"No se pudo calcular suma de litros: {str(e)}",
+                        "WARNING"
+                    )
+
             # Clasificar según inconsistencias
             if porcentaje > self.config.INCONSISTENCY_THRESHOLD:
                 resultado['categoria'] = 'inconsistencias'
@@ -1544,6 +1566,7 @@ class GeneradorReportes:
                 resumen_archivos.append({
                     'Archivo': file_name,
                     'Categoría': self._traducir_categoria(resultado['categoria']),
+                    'NÚMERO TOTAL DE LITROS COMPRADOS': resultado.get('total_litros_comprados', 0.0),
                     'Total Filas': resultado['total_filas'],
                     '% Inconsistencias': f"{resultado['porcentaje_inconsistencias']*100:.2f}%",
                     'Errores Cabeceros': len(resultado['error_encabezados']),
@@ -1892,8 +1915,8 @@ def main():
             return
         
         nombre_carpeta = os.path.basename(directorio)
-        
-        gestor_logs = GestorLogs(nombre_carpeta)
+
+        gestor_logs = GestorLogs(nombre_carpeta, directorio)
         gestor_logs.registrar_evento(
             "INICIO_SISTEMA",
             "SISTEMA",

@@ -1068,10 +1068,10 @@ class ProcesadorArchivos:
         except:
             return False, ""
     
-    def procesar_archivo(self, filepath: str) -> Dict:
+    def procesar_archivo(self, filepath: str, tipo_relacion: str = "") -> Dict:
         """Procesa un archivo Excel completo"""
         filename = os.path.basename(filepath)
-        
+
         resultado = {
             'filename': filename,
             'filepath': filepath,
@@ -1087,7 +1087,8 @@ class ProcesadorArchivos:
             'errores_tipo_proveedor': 0,
             'errores_tipo_planta': 0,
             'errores_nit_comprador': 0,
-            'dataframe': None
+            'dataframe': None,
+            'tipo_relacion': tipo_relacion  # Nueva información
         }
         
         try:
@@ -1191,7 +1192,12 @@ class ProcesadorArchivos:
             resultado['errores_tipo_proveedor'] = errores_norm['tipo_proveedor']
             resultado['errores_tipo_planta'] = errores_norm['tipo_planta']
             resultado['errores_nit_comprador'] = errores_norm['nit_comprador']
-            
+
+            # Agregar columna 'duplicado' con información de relación archivo original/corregido
+            df = df.with_columns([
+                pl.lit(tipo_relacion).alias("duplicado")
+            ])
+
             # Éxito
             resultado['procesado'] = True
             resultado['registros_validos'] = len(df)
@@ -1834,8 +1840,47 @@ class Consolidador:
             .otherwise(pl.lit("TIPO_PLANTA"))
             .alias("CREACION_TIPO_PROVEEDOR_FINAL")
         ])
-        
+
         self.gestor_logs.logger.info("   ✅ CREACION_TIPO_PROVEEDOR_FINAL creada")
+
+        # 4. COLUMNA: clave_duplicacion
+        # Clave compuesta por columnas específicas separadas por |
+        # Formato: COMPROBANTE|NIT_COMPRADOR|NIT_PROVEEDOR|DEPARTAMENTO|MUNICIPIO|PERIODO|LITROS
+        df_consolidado = df_consolidado.with_columns([
+            (
+                pl.col("COMPROBANTE DE PAGO").fill_null("").cast(pl.Utf8) + pl.lit("|") +
+                pl.col("NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA").fill_null("").cast(pl.Utf8) + pl.lit("|") +
+                pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA").fill_null("").cast(pl.Utf8) + pl.lit("|") +
+                pl.col("DEPARTAMENTO DEL PREDIO").fill_null("").cast(pl.Utf8) + pl.lit("|") +
+                pl.col("MUNICIPIO DEL PREDIO").fill_null("").cast(pl.Utf8) + pl.lit("|") +
+                pl.col("PERIODO LIQUIDADO").fill_null("").cast(pl.Utf8) + pl.lit("|") +
+                pl.col("NÚMERO TOTAL DE LITROS COMPRADOS").fill_null("").cast(pl.Utf8)
+            ).alias("clave_duplicacion")
+        ])
+
+        self.gestor_logs.logger.info("   ✅ clave_duplicacion creada")
+
+        # 5. COLUMNA: duplicado_segun_clave
+        # Marca como "Duplicado" si la clave aparece más de una vez en el consolidado
+        # Primero contar cuántas veces aparece cada clave
+        df_consolidado = df_consolidado.with_columns([
+            pl.col("clave_duplicacion").count().over("clave_duplicacion").alias("_conteo_clave")
+        ])
+
+        # Marcar como "Duplicado" si el conteo es > 1
+        df_consolidado = df_consolidado.with_columns([
+            pl.when(pl.col("_conteo_clave") > 1)
+            .then(pl.lit("Duplicado"))
+            .otherwise(pl.lit(""))
+            .alias("duplicado_segun_clave")
+        ])
+
+        # Eliminar columna temporal de conteo
+        df_consolidado = df_consolidado.drop("_conteo_clave")
+
+        # Contar duplicados
+        num_duplicados = df_consolidado.filter(pl.col("duplicado_segun_clave") == "Duplicado").height
+        self.gestor_logs.logger.info(f"   ✅ duplicado_segun_clave creada ({num_duplicados} registros duplicados)")
 
         return df_consolidado
 
@@ -2156,15 +2201,12 @@ class GeneradorReportes:
             
             # Errores tipo proveedor
             df_errores_tipo_prov = pd.DataFrame(self.gestor_logs.errores_tipo_proveedor) if self.gestor_logs.errores_tipo_proveedor else pd.DataFrame()
-            
-            # Errores tipo planta (NITs no encontrados)
-            df_errores_tipo_planta = pd.DataFrame(self.gestor_logs.errores_tipo_planta) if self.gestor_logs.errores_tipo_planta else pd.DataFrame()
-            
+
             # Filas eliminadas
             df_filas_eliminadas = pd.DataFrame(self.gestor_logs.filas_eliminadas) if self.gestor_logs.filas_eliminadas else pd.DataFrame()
             
-            # Archivos descartados
-            df_archivos_descartados = pd.DataFrame(info_archivos_descartados) if info_archivos_descartados else pd.DataFrame()
+            # Relaciones de archivos (originales/corregidos)
+            df_relaciones_archivos = pd.DataFrame(info_archivos_descartados) if info_archivos_descartados else pd.DataFrame()
             
             # Advertencias
             df_advertencias = pd.DataFrame(self.gestor_logs.advertencias) if self.gestor_logs.advertencias else pd.DataFrame()
@@ -2220,23 +2262,17 @@ class GeneradorReportes:
                     self._aplicar_formato_numerico(writer, "error tipo de proveedor", df_errores_tipo_prov, formato_decimal, formato_entero)
                     self.gestor_logs.logger.info(f"     ✓ Hoja error tipo de proveedor: {len(df_errores_tipo_prov)} registros")
 
-                # Hoja 7: nit proveedor no encontrado
-                if not df_errores_tipo_planta.empty:
-                    df_errores_tipo_planta.to_excel(writer, sheet_name="nit proveedor no encontrado", index=False)
-                    self._aplicar_formato_numerico(writer, "nit proveedor no encontrado", df_errores_tipo_planta, formato_decimal, formato_entero)
-                    self.gestor_logs.logger.info(f"     ✓ Hoja nit proveedor no encontrado: {len(df_errores_tipo_planta)} registros")
-
-                # Hoja 8: filas eliminadas
+                # Hoja 7: filas eliminadas
                 if not df_filas_eliminadas.empty:
                     df_filas_eliminadas.to_excel(writer, sheet_name="filas eliminadas", index=False)
                     self._aplicar_formato_numerico(writer, "filas eliminadas", df_filas_eliminadas, formato_decimal, formato_entero)
                     self.gestor_logs.logger.info(f"     ✓ Hoja filas eliminadas: {len(df_filas_eliminadas)} registros")
 
-                # Hoja 9: archivos descartados
-                if not df_archivos_descartados.empty:
-                    df_archivos_descartados.to_excel(writer, sheet_name="archivos descartados", index=False)
-                    self._aplicar_formato_numerico(writer, "archivos descartados", df_archivos_descartados, formato_decimal, formato_entero)
-                    self.gestor_logs.logger.info(f"     ✓ Hoja archivos descartados: {len(df_archivos_descartados)} registros")
+                # Hoja 9: relaciones archivos (originales/corregidos)
+                if not df_relaciones_archivos.empty:
+                    df_relaciones_archivos.to_excel(writer, sheet_name="relaciones archivos", index=False)
+                    self._aplicar_formato_numerico(writer, "relaciones archivos", df_relaciones_archivos, formato_decimal, formato_entero)
+                    self.gestor_logs.logger.info(f"     ✓ Hoja relaciones archivos: {len(df_relaciones_archivos)} registros")
 
                 # Hoja 10: advertencias
                 if not df_advertencias.empty:
@@ -2271,103 +2307,267 @@ class GestorArchivos:
     def __init__(self, gestor_logs: GestorLogs):
         self.gestor_logs = gestor_logs
     
-    def obtener_archivos_excel(self, directorio: str) -> Tuple[List[str], List[Dict]]:
-        """Obtiene archivos Excel del directorio, priorizando versiones CORREGIDO"""
+    def obtener_archivos_excel(self, directorio: str) -> Tuple[List[str], List[Dict], Dict[str, str]]:
+        """Obtiene archivos Excel del directorio y analiza relaciones entre originales/corregidos"""
         patron = os.path.join(directorio, "*.xlsx")
         archivos_encontrados = glob.glob(patron)
-        
+
         # Filtrar archivos ocultos y temporales
         archivos_validos = [
             f for f in archivos_encontrados
             if not os.path.basename(f).startswith(('~', '.'))
         ]
-        
+
         self.gestor_logs.logger.info(f"📂 Encontrados {len(archivos_validos)} archivos Excel en {directorio}")
-        
-        # Aplicar filtro de archivos corregidos
-        archivos_finales, info_descartados = self._filtrar_archivos_corregidos(archivos_validos)
-        
+
+        # Aplicar filtro de archivos corregidos (ahora retorna también el mapa de relaciones)
+        archivos_finales, info_relaciones, mapa_relaciones = self._filtrar_archivos_corregidos(archivos_validos)
+
         self.gestor_logs.logger.info(
             f"📊 Archivos a procesar: {len(archivos_finales)} "
-            f"(descartados: {len(info_descartados)})"
+            f"(relaciones detectadas: {len(info_relaciones)})"
         )
-        
-        return archivos_finales, info_descartados
+
+        return archivos_finales, info_relaciones, mapa_relaciones
     
-    def _filtrar_archivos_corregidos(self, archivos: List[str]) -> Tuple[List[str], List[Dict]]:
-        """Filtra archivos priorizando versiones CORREGIDO"""
+    def _filtrar_archivos_corregidos(self, archivos: List[str]) -> Tuple[List[str], List[Dict], Dict[str, str]]:
+        """Analiza archivos para detectar relaciones entre originales y corregidos, pero procesa TODOS"""
         # Agrupar archivos por nombre base (hasta la fecha final)
         grupos = {}
-        
+
         for archivo in archivos:
             nombre = os.path.basename(archivo)
             nombre_base = self._extraer_nombre_base(nombre)
-            
+
             if nombre_base not in grupos:
                 grupos[nombre_base] = []
-            
+
             grupos[nombre_base].append(archivo)
-        
-        archivos_a_procesar = []
-        info_descartados = []
-        
+
+        # PROCESAR TODOS LOS ARCHIVOS (sin descartar ninguno)
+        archivos_a_procesar = archivos.copy()
+        info_relaciones = []
+        mapa_relaciones = {}  # Mapa: nombre_archivo -> tipo de relación
+
         for nombre_base, lista_archivos in grupos.items():
             # Separar corregidos y no corregidos
             corregidos = [a for a in lista_archivos if self._tiene_corregido(os.path.basename(a))]
             no_corregidos = [a for a in lista_archivos if not self._tiene_corregido(os.path.basename(a))]
-            
-            if corregidos:
-                # Si hay corregidos, usar solo esos
-                archivos_a_procesar.extend(corregidos)
-                
-                # Registrar información de archivos descartados
-                # Registrar información de archivos descartados
-                for archivo_descartado in no_corregidos:
-                    info_descartados.append({
-                        'Nombre_Base': nombre_base,
-                        'Archivo_Descartado': os.path.basename(archivo_descartado),
-                        'Ruta_Completa': archivo_descartado,
-                        'Archivo_Corregido_Usado': ', '.join([os.path.basename(c) for c in corregidos]),
-                        'Motivo': 'Existe versión CORREGIDO'
-                    })
-                
-                if no_corregidos:
-                    self.gestor_logs.logger.info(
-                        f"   📋 Priorizando CORREGIDO para '{nombre_base}': "
-                        f"descartando {len(no_corregidos)} archivo(s)"
-                    )
-            else:
-                # Si no hay corregidos, usar los no corregidos
-                archivos_a_procesar.extend(no_corregidos)
-        
-        return archivos_a_procesar, info_descartados
+
+            # PRIORIDAD 1: Si hay archivos CORREGIDOS
+            if corregidos and no_corregidos:
+                # Marcar archivos originales (tienen versión corregida)
+                for archivo_original in no_corregidos:
+                    mapa_relaciones[os.path.basename(archivo_original)] = "Existe versión CORREGIDO"
+
+                # Marcar archivos corregidos (existe versión inicial)
+                for archivo_corregido in corregidos:
+                    mapa_relaciones[os.path.basename(archivo_corregido)] = "Existe versión inicial"
+
+                info_relaciones.append({
+                    'Nombre_Base': nombre_base,
+                    'Archivos_Originales': ', '.join([os.path.basename(nc) for nc in no_corregidos]),
+                    'Archivos_Corregidos': ', '.join([os.path.basename(c) for c in corregidos]),
+                    'Total_Archivos': len(lista_archivos),
+                    'Observacion': f'{len(no_corregidos)} original(es) + {len(corregidos)} corregido(s)'
+                })
+
+                self.gestor_logs.logger.info(
+                    f"   📋 Detectado grupo '{nombre_base}': "
+                    f"{len(no_corregidos)} original(es) + {len(corregidos)} corregido(s)"
+                )
+
+            # PRIORIDAD 2: Detectar archivos con diferentes timestamps (solo entre NO corregidos)
+            elif len(no_corregidos) > 1:
+                # Agrupar por nombre sin timestamp
+                grupos_timestamp = {}
+                for archivo in no_corregidos:
+                    nombre_archivo = os.path.basename(archivo)
+                    nombre_sin_ts = self._extraer_nombre_sin_timestamp(nombre_archivo)
+
+                    if nombre_sin_ts not in grupos_timestamp:
+                        grupos_timestamp[nombre_sin_ts] = []
+
+                    grupos_timestamp[nombre_sin_ts].append(archivo)
+
+                # Para cada grupo de archivos con el mismo nombre base pero diferentes timestamps
+                for nombre_sin_ts, archivos_ts in grupos_timestamp.items():
+                    if len(archivos_ts) > 1:
+                        # Extraer timestamps y ordenar
+                        archivos_con_ts = []
+                        for archivo in archivos_ts:
+                            nombre_archivo = os.path.basename(archivo)
+                            timestamp = self._extraer_timestamp(nombre_archivo)
+                            archivos_con_ts.append((archivo, timestamp, nombre_archivo))
+
+                        # Ordenar por timestamp (más antiguo primero)
+                        archivos_con_ts.sort(key=lambda x: x[1] if x[1] else (0, 0, 0))
+
+                        # Marcar archivos antiguos como "Existe archivo final"
+                        for i in range(len(archivos_con_ts) - 1):
+                            _, _, nombre = archivos_con_ts[i]
+                            mapa_relaciones[nombre] = "Existe archivo final"
+
+                        # Marcar archivo más reciente como "Existe archivo inicial"
+                        _, _, nombre_reciente = archivos_con_ts[-1]
+                        mapa_relaciones[nombre_reciente] = "Existe archivo inicial"
+
+                        # Registrar información
+                        info_relaciones.append({
+                            'Nombre_Base': nombre_sin_ts,
+                            'Archivos_Originales': ', '.join([os.path.basename(a[0]) for a in archivos_con_ts[:-1]]),
+                            'Archivos_Corregidos': os.path.basename(archivos_con_ts[-1][0]),
+                            'Total_Archivos': len(archivos_con_ts),
+                            'Observacion': f'{len(archivos_con_ts)} versiones con diferentes timestamps'
+                        })
+
+                        self.gestor_logs.logger.info(
+                            f"   📋 Detectado grupo con timestamps '{nombre_sin_ts}': "
+                            f"{len(archivos_con_ts)} versiones (más reciente: {nombre_reciente})"
+                        )
+
+        return archivos_a_procesar, info_relaciones, mapa_relaciones
     
     def _extraer_nombre_base(self, nombre_archivo: str) -> str:
-        """Extrae el nombre base del archivo hasta la fecha final"""
+        """
+        Extrae el nombre base del archivo hasta la fecha final.
+        Maneja separadores flexibles (- o _) después de la fecha final.
+        """
         # Patrón: NIT-DIVIPOLA-CODUSP-TIPO-FECHAINICIO-FECHAFINAL
         patron = r'^(\d+)-(\d+)-(\d+)-([A-Z]+)-(\d{4}-\d{2}-\d{2})-(\d{4}-\d{2}-\d{2})'
         match = re.match(patron, nombre_archivo)
-        
+
         if match:
             return match.group(0)
-        
-        # Fallback: buscar hasta antes de "CORREGIDO"
-        nombre_normalizado = NormalizadorTexto.normalizar_texto_completo(nombre_archivo)
-        
-        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION']
-        
+
+        # Fallback 1: Buscar hasta antes de "CORREGIDO" (todas las variaciones)
+        # Búsqueda case-insensitive
+        nombre_upper = nombre_archivo.upper()
+        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION', 'CORECCIÓN']
+
         for variacion in variaciones:
-            if variacion in nombre_normalizado:
-                pos = nombre_normalizado.index(variacion)
-                return nombre_archivo[:pos].rstrip(' -_')
-        
+            if variacion in nombre_upper:
+                pos = nombre_upper.index(variacion)
+                # Remover CORRECCION y todo lo que viene antes (timestamps, separadores, etc.)
+                nombre_base = nombre_archivo[:pos].rstrip(' -_')
+                # Si termina con un timestamp, removerlo también
+                nombre_base = re.sub(r'[-_]\d{1,2}_\d{1,2}_\d{1,2}$', '', nombre_base)
+                return nombre_base
+
+        # Fallback 2: Si no tiene CORRECCION, remover el timestamp final
+        patron_sin_correccion = r'^(.+?)[-_]\d{1,2}_\d{1,2}_\d{1,2}\.xlsx$'
+        match_sin_corr = re.match(patron_sin_correccion, nombre_archivo)
+
+        if match_sin_corr:
+            return match_sin_corr.group(1)
+
         return nombre_archivo
     
     def _tiene_corregido(self, nombre_archivo: str) -> bool:
-        """Verifica si el archivo contiene la palabra CORREGIDO"""
-        nombre_normalizado = NormalizadorTexto.normalizar_texto_completo(nombre_archivo)
-        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION']
-        return any(variacion in nombre_normalizado for variacion in variaciones)
+        """
+        Verifica si el archivo contiene la palabra CORREGIDO (con todas sus variaciones).
+        Búsqueda case-insensitive y flexible (con/sin guiones, espacios, etc.)
+        """
+        # Convertir a mayúsculas para búsqueda case-insensitive
+        nombre_upper = nombre_archivo.upper()
+
+        # Lista de variaciones (todas en mayúsculas)
+        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION', 'CORECCIÓN']
+
+        return any(variacion in nombre_upper for variacion in variaciones)
+
+    def _extraer_timestamp(self, nombre_archivo: str) -> tuple:
+        """
+        Extrae el timestamp del nombre del archivo.
+        Si el archivo tiene CORRECCION, extrae el timestamp que viene DESPUÉS.
+        Si no tiene CORRECCION, extrae el timestamp antes de .xlsx
+        Retorna tupla (hora, minuto, segundo) o None si no encuentra el patrón.
+        Ejemplos:
+          - archivo-9_31_27.xlsx -> (9, 31, 27)
+          - archivo-11_50_4.xlsx -> (11, 50, 4)
+          - archivo-18_50_54 CORRECCION-9_6_31.xlsx -> (9, 6, 31)
+        """
+        # Si tiene CORRECCION, buscar el timestamp DESPUÉS de cualquier variación
+        nombre_upper = nombre_archivo.upper()
+        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION', 'CORECCIÓN']
+
+        for variacion in variaciones:
+            if variacion in nombre_upper:
+                # Encontrar la posición de la variación
+                pos = nombre_upper.index(variacion)
+                # Buscar timestamp después de esa posición
+                substring = nombre_archivo[pos:]
+                # Patrón flexible: acepta 1 o 2 dígitos en minutos y segundos
+                patron = r'(\d{1,2})_(\d{1,2})_(\d{1,2})\.xlsx$'
+                match = re.search(patron, substring)
+
+                if match:
+                    hora = int(match.group(1))
+                    minuto = int(match.group(2))
+                    segundo = int(match.group(3))
+                    return (hora, minuto, segundo)
+
+        # Si no tiene CORRECCION, buscar timestamp normal antes de .xlsx
+        # Patrón flexible: acepta 1 o 2 dígitos en minutos y segundos
+        patron = r'(\d{1,2})_(\d{1,2})_(\d{1,2})\.xlsx$'
+        match = re.search(patron, nombre_archivo)
+
+        if match:
+            hora = int(match.group(1))
+            minuto = int(match.group(2))
+            segundo = int(match.group(3))
+            return (hora, minuto, segundo)
+
+        return None
+
+    def _comparar_timestamps(self, timestamp1: tuple, timestamp2: tuple) -> int:
+        """
+        Compara dos timestamps.
+        Retorna: 1 si timestamp1 > timestamp2, -1 si timestamp1 < timestamp2, 0 si son iguales
+        """
+        if timestamp1 is None and timestamp2 is None:
+            return 0
+        if timestamp1 is None:
+            return -1
+        if timestamp2 is None:
+            return 1
+
+        # Comparar (hora, minuto, segundo)
+        if timestamp1 > timestamp2:
+            return 1
+        elif timestamp1 < timestamp2:
+            return -1
+        else:
+            return 0
+
+    def _extraer_nombre_sin_timestamp(self, nombre_archivo: str) -> str:
+        """
+        Extrae el nombre del archivo sin el timestamp.
+        Maneja casos con CORRECCION y múltiples timestamps.
+        Ejemplos:
+          - archivo-9_31_27.xlsx -> archivo
+          - archivo-18_50_54 CORRECCION-9_6_31.xlsx -> archivo
+        """
+        # Si tiene CORRECCION, remover desde CORRECCION hasta el final
+        nombre_upper = nombre_archivo.upper()
+        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION', 'CORECCIÓN']
+
+        for variacion in variaciones:
+            if variacion in nombre_upper:
+                pos = nombre_upper.index(variacion)
+                # Remover desde CORRECCION en adelante, y limpiar espacios/guiones/guiones_bajos finales
+                nombre_sin_correccion = nombre_archivo[:pos].rstrip(' -_')
+                # Ahora remover el timestamp que pueda quedar antes de CORRECCION
+                # Patrón flexible: acepta 1 o 2 dígitos en minutos y segundos
+                patron = r'[-_]?\s*\d{1,2}_\d{1,2}_\d{1,2}\s*$'
+                nombre_limpio = re.sub(patron, '', nombre_sin_correccion)
+                return nombre_limpio
+
+        # Si no tiene CORRECCION, remover solo el timestamp final
+        # Patrón flexible: acepta 1 o 2 dígitos en minutos y segundos
+        patron = r'[-_]?\s*\d{1,2}_\d{1,2}_\d{1,2}\.xlsx$'
+        nombre_sin_timestamp = re.sub(patron, '', nombre_archivo)
+        return nombre_sin_timestamp
 
 
 # ============================================================================
@@ -2743,18 +2943,18 @@ class OrquestadorPrincipal:
             
             # 7. Obtener archivos Excel
             self.gestor_logs.logger.info("\n📂 Buscando archivos Excel...")
-            
-            archivos, info_descartados = self.gestor_archivos.obtener_archivos_excel(carpeta_entrada)
-            
+
+            archivos, info_relaciones, mapa_relaciones = self.gestor_archivos.obtener_archivos_excel(carpeta_entrada)
+
             if not archivos:
                 messagebox.showwarning(
                     "Sin archivos",
                     "No se encontraron archivos Excel (.xlsx) en la carpeta seleccionada"
                 )
                 return
-            
+
             self.gestor_logs.estadisticas['archivos_totales'] = len(archivos)
-            self.gestor_logs.estadisticas['archivos_descartados_correccion'] = len(info_descartados)
+            self.gestor_logs.estadisticas['archivos_con_relaciones'] = len(info_relaciones)
             
             # 8. Procesar archivos con ventana de progreso
             self.gestor_logs.logger.info(f"\n⚙️ Procesando {len(archivos)} archivos...")
@@ -2768,10 +2968,11 @@ class OrquestadorPrincipal:
             def worker():
                 try:
                     self._procesar_archivos(
-                        archivos, 
-                        info_descartados, 
-                        directorio_salida, 
-                        nombre_base, 
+                        archivos,
+                        info_relaciones,
+                        mapa_relaciones,
+                        directorio_salida,
+                        nombre_base,
                         ventana_progreso
                     )
                 except Exception as e:
@@ -2819,22 +3020,26 @@ class OrquestadorPrincipal:
             except:
                 pass
     
-    def _procesar_archivos(self, archivos: List[str], info_descartados: List[Dict],
-                          directorio_salida: str, nombre_base: str, ventana: VentanaProgreso):
+    def _procesar_archivos(self, archivos: List[str], info_relaciones: List[Dict],
+                          mapa_relaciones: Dict[str, str], directorio_salida: str,
+                          nombre_base: str, ventana: VentanaProgreso):
         """Procesa todos los archivos"""
-        
+
         resultados_procesamiento = []
-        
+
         for idx, archivo in enumerate(archivos, 1):
             if ventana.is_cancelled():
                 self.gestor_logs.logger.warning("Proceso cancelado por usuario")
                 ventana.mark_cancelled()
                 return
-            
+
             filename = os.path.basename(archivo)
-            
-            # Procesar archivo
-            resultado = self.procesador.procesar_archivo(archivo)
+
+            # Obtener tipo de relación del archivo (si existe)
+            tipo_relacion = mapa_relaciones.get(filename, "")
+
+            # Procesar archivo con información de relación
+            resultado = self.procesador.procesar_archivo(archivo, tipo_relacion)
             resultados_procesamiento.append(resultado)
             
             # Log
@@ -2883,7 +3088,7 @@ class OrquestadorPrincipal:
         ruta_datos, ruta_reporte = self.generador_reportes.generar_archivos_salida(
             df_consolidado,
             resultados_procesamiento,
-            info_descartados,
+            info_relaciones,
             directorio_salida,
             nombre_base
         )

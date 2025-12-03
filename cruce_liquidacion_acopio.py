@@ -167,6 +167,9 @@ class ConfiguracionCruce:
 
             print("   ✓ Configuración cargada exitosamente")
 
+            # Cargar archivo de normalización de tipo de camión
+            self._cargar_normalizacion_camion()
+
         except Exception as e:
             raise Exception(f"❌ Error al cargar configuración: {str(e)}")
 
@@ -522,6 +525,81 @@ class ConfiguracionCruce:
 
         return None
 
+    def _cargar_normalizacion_camion(self):
+        """Carga el archivo de normalización de tipo de camión"""
+        try:
+            script_dir = Path(__file__).parent
+            ruta_normalizacion = script_dir / 'config' / 'normalizacion_tipo_camion_acopio.xlsx'
+
+            if not ruta_normalizacion.exists():
+                print(f"   ⚠ Advertencia: No se encuentra el archivo de normalización de camiones:\n   {ruta_normalizacion}")
+                print("   Se usará 'NO NORMALIZADO' para todos los vehículos")
+                self.normalizacion_camion = None
+                return
+
+            print("   ✓ Cargando normalización de tipo de camión...")
+            df_norm = pd.read_excel(ruta_normalizacion)
+
+            # Verificar que tenga las columnas requeridas
+            if 'Nombre Original' not in df_norm.columns or 'Cabecero Normalizado' not in df_norm.columns:
+                raise ValueError(
+                    f"❌ El archivo de normalización debe tener las columnas:\n"
+                    f"   'Nombre Original' y 'Cabecero Normalizado'"
+                )
+
+            # Crear diccionario de normalización (case-insensitive)
+            # Clave: nombre original en mayúsculas, Valor: nombre normalizado
+            self.normalizacion_camion = {}
+            # Lista de valores especiales que deben convertirse a N/A
+            valores_na = ['N.A', 'N.A.', 'NO APLICA', 'NO_APLICA', '(EN BLANCO)', '0']
+
+            for _, row in df_norm.iterrows():
+                nombre_original = row['Nombre Original']
+                nombre_normalizado = row['Cabecero Normalizado']
+
+                # Si el nombre original no es nulo, agregarlo al diccionario
+                if pd.notna(nombre_original):
+                    # Usar mayúsculas para la búsqueda case-insensitive
+                    key = str(nombre_original).strip().upper()
+
+                    # Si es un valor especial que debe ser N/A
+                    if key in [v.upper() for v in valores_na]:
+                        self.normalizacion_camion[key] = 'N/A'
+                    # Si el nombre normalizado no es NaN, usar ese valor
+                    elif pd.notna(nombre_normalizado):
+                        self.normalizacion_camion[key] = str(nombre_normalizado).strip()
+
+            print(f"   ✓ Cargadas {len(self.normalizacion_camion)} reglas de normalización de vehículos")
+
+        except Exception as e:
+            print(f"   ⚠ Advertencia al cargar normalización de camiones: {str(e)}")
+            print("   Se usará 'NO NORMALIZADO' para todos los vehículos")
+            self.normalizacion_camion = None
+
+    def normalizar_vehiculo(self, vehiculo: str) -> str:
+        """
+        Normaliza el nombre de un vehículo según la tabla de normalización
+
+        Args:
+            vehiculo: Nombre del vehículo a normalizar
+
+        Returns:
+            Nombre normalizado o "NO NORMALIZADO" si no se encuentra
+        """
+        # Si no hay tabla de normalización cargada
+        if self.normalizacion_camion is None:
+            return "NO NORMALIZADO"
+
+        # Si el vehículo es nulo o vacío
+        if not vehiculo or pd.isna(vehiculo):
+            return "NO NORMALIZADO"
+
+        # Buscar en el diccionario (case-insensitive)
+        vehiculo_upper = str(vehiculo).strip().upper()
+        nombre_normalizado = self.normalizacion_camion.get(vehiculo_upper, "NO NORMALIZADO")
+
+        return nombre_normalizado
+
 
 # ============================================================================
 # FUNCIONES AUXILIARES
@@ -565,6 +643,15 @@ class ProcesadorCruce:
         # Renombrar la clave para el merge
         df = df.rename(columns={'Identificacion Acopio': 'CLAVE_MERGE'})
 
+        # Normalizar tipo de vehículo de planta
+        print("   ✓ Normalizando tipo de vehículo de planta...")
+        if COLUMNAS['VEHICULO_PLANTA'] in df.columns:
+            df['TIPO VEHICULO PLANTA normalizado'] = df[COLUMNAS['VEHICULO_PLANTA']].apply(
+                lambda x: self.config.normalizar_vehiculo(x)
+            )
+        else:
+            print(f"   ⚠ Advertencia: No se encontró la columna '{COLUMNAS['VEHICULO_PLANTA']}'")
+
         columnas_finales = df.columns.tolist()
         return df, columnas_originales, columnas_finales
 
@@ -586,6 +673,15 @@ class ProcesadorCruce:
 
         # Renombrar la clave para el merge
         df = df.rename(columns={'IDENTIFICADOR LIQUIDACIÓN': 'CLAVE_MERGE'})
+
+        # Normalizar tipo de vehículo de acopio
+        print("   ✓ Normalizando tipo de vehículo de acopio...")
+        if COLUMNAS['VEHICULO_ACOPIO'] in df.columns:
+            df['TIPO VEHICULO ACOPIO normalizado'] = df[COLUMNAS['VEHICULO_ACOPIO']].apply(
+                lambda x: self.config.normalizar_vehiculo(x)
+            )
+        else:
+            print(f"   ⚠ Advertencia: No se encontró la columna '{COLUMNAS['VEHICULO_ACOPIO']}'")
 
         columnas_finales = df.columns.tolist()
         return df, columnas_originales, columnas_finales
@@ -1086,6 +1182,7 @@ class ProcesadorCruce:
             ufc = fila.get(COLUMNAS['UFC'])
             region = fila.get('REGION_CALCULADA')
             bonif_ufc_real = fila.get(COLUMNAS['BONIF_HIGIENICA'])
+            concepto_pago = str(fila.get(COLUMNAS['CONCEPTO_PAGO'], '')).upper().strip()
 
             bonif_ufc_norma = None
             comparacion = ""
@@ -1095,6 +1192,7 @@ class ProcesadorCruce:
                 print(f"   [DEBUG] Fila {idx + 1}:")
                 print(f"      UFC={ufc} (type: {type(ufc).__name__})")
                 print(f"      Region={region}")
+                print(f"      Concepto_Pago={concepto_pago}")
                 print(f"      Bonif_Real={bonif_ufc_real} (type: {type(bonif_ufc_real).__name__ if bonif_ufc_real is not None else 'None'})")
 
             # Verificar si bonif_real existe primero
@@ -1115,17 +1213,27 @@ class ProcesadorCruce:
                 # Procesar TODOS los valores de UFC (incluyendo 0)
                 if region and region != "SIN CLASIFICAR":
                     registros_con_region += 1
-                    bonif_ufc_tabla, _ = self.config.buscar_bonificacion_higienica(ufc, region)
-                    bonif_ufc_norma = bonif_ufc_tabla
 
-                    if bonif_ufc_tabla is not None:
+                    # Regla especial: Si CONCEPTO DE PAGO es "Precio Promedio Nacional" y UFC es 0
+                    # entonces BONIFICACION_UFC_NORMA debe ser 0
+                    if concepto_pago == "PRECIO PROMEDIO NACIONAL" and ufc == 0:
+                        bonif_ufc_tabla = 0
+                        bonif_ufc_norma = 0
                         registros_con_bonif_tabla += 1
                         if idx < 5:
-                            print(f"      Bonif_Tabla={bonif_ufc_tabla}")
+                            print(f"      Bonif_Norma=0 (Precio Promedio Nacional con UFC=0)")
                     else:
-                        registros_bonif_tabla_none += 1
-                        if idx < 5:
-                            print(f"      Bonif_Tabla=None (no se encontró en tabla)")
+                        bonif_ufc_tabla, _ = self.config.buscar_bonificacion_higienica(ufc, region)
+                        bonif_ufc_norma = bonif_ufc_tabla
+
+                        if bonif_ufc_tabla is not None:
+                            registros_con_bonif_tabla += 1
+                            if idx < 5:
+                                print(f"      Bonif_Tabla={bonif_ufc_tabla}")
+                        else:
+                            registros_bonif_tabla_none += 1
+                            if idx < 5:
+                                print(f"      Bonif_Tabla=None (no se encontró en tabla)")
 
                     # Calcular comparación solo si bonif_ufc_tabla existe
                     # bonif_ufc_real puede ser 0, None, NaN, o cualquier número (incluso negativo)
@@ -1146,27 +1254,51 @@ class ProcesadorCruce:
                                     print(f"      Comparacion='' (bonif_real no válido)")
                             else:
                                 # Hay valor real, realizar comparación
+                                # PM = PROMEDIO MÓVIL % UFC/ML X 1000 (bonif_ufc_tabla)
+                                # BN = BONIFICACION_UFC_NORMA (bonif_ufc_real)
                                 bonif_real_float = float(bonif_ufc_real)
                                 bonif_tabla_float = float(bonif_ufc_tabla)
 
+                                # Lógica de comparación según las reglas del negocio
                                 if bonif_real_float == bonif_tabla_float:
-                                    comparacion = "igual"
-                                elif bonif_real_float > bonif_tabla_float:
-                                    comparacion = "mayor"
-                                else:
-                                    comparacion = "menor"
-                                    # Registrar error si es menor
+                                    comparacion = "correcto"
+                                elif bonif_tabla_float > 0:  # PM es positivo (bonificación)
+                                    if bonif_real_float > bonif_tabla_float:
+                                        comparacion = "bonificó mas"
+                                    elif bonif_real_float < 0:
+                                        comparacion = "descontó mas"
+                                    else:  # bonif_real_float < bonif_tabla_float pero >= 0
+                                        comparacion = "bonificó menos"
+                                elif bonif_tabla_float < 0:  # PM es negativo (descuento)
+                                    if bonif_real_float >= 0:
+                                        comparacion = "no descontó"
+                                    elif bonif_real_float < 0:  # Ambos negativos
+                                        # Comparar valores absolutos
+                                        if abs(bonif_real_float) < abs(bonif_tabla_float):
+                                            comparacion = "descontó menos"
+                                        else:
+                                            comparacion = "descontó mas"
+                                else:  # bonif_tabla_float == 0
+                                    if bonif_real_float > 0:
+                                        comparacion = "bonificó mas"
+                                    elif bonif_real_float < 0:
+                                        comparacion = "descontó mas"
+                                    else:
+                                        comparacion = "correcto"
+
+                                # Registrar error si la comparación indica un problema
+                                if comparacion in ["bonificó menos", "descontó mas", "descontó menos"]:
                                     errores_higienica.append({
                                         'Fila': idx + 1,
-                                        'Tipo_Error': 'BONIFICACION_HIGIENICA_INSUFICIENTE',
-                                        'Valor_Esperado': f">= {bonif_ufc_tabla}",
+                                        'Tipo_Error': 'BONIFICACION_HIGIENICA_INCONSISTENTE',
+                                        'Valor_Esperado': f"{bonif_ufc_tabla}",
                                         'Valor_Real': bonif_ufc_real,
-                                        'Detalle': f"Bonificación higiénica ({bonif_ufc_real}) menor a tabla ({bonif_ufc_tabla})"
+                                        'Detalle': f"Bonificación higiénica ({bonif_ufc_real}) {comparacion} respecto a tabla ({bonif_ufc_tabla})"
                                     })
 
                                 registros_comparados += 1
                                 if idx < 5:
-                                    print(f"      Comparacion={comparacion} ({bonif_real_float} vs {bonif_tabla_float})")
+                                    print(f"      Comparacion={comparacion} (Real:{bonif_real_float} vs Tabla/PM:{bonif_tabla_float})")
 
                         except (ValueError, TypeError) as e:
                             # Debug: imprimir error de conversión
@@ -1193,9 +1325,12 @@ class ProcesadorCruce:
 
         # Estadísticas de comparaciones
         comparaciones_conteo = {
-            'igual': comparaciones_bonif_ufc.count('igual'),
-            'mayor': comparaciones_bonif_ufc.count('mayor'),
-            'menor': comparaciones_bonif_ufc.count('menor'),
+            'correcto': comparaciones_bonif_ufc.count('correcto'),
+            'bonificó mas': comparaciones_bonif_ufc.count('bonificó mas'),
+            'bonificó menos': comparaciones_bonif_ufc.count('bonificó menos'),
+            'descontó mas': comparaciones_bonif_ufc.count('descontó mas'),
+            'descontó menos': comparaciones_bonif_ufc.count('descontó menos'),
+            'no descontó': comparaciones_bonif_ufc.count('no descontó'),
             'vacío': comparaciones_bonif_ufc.count('')
         }
 
@@ -1212,9 +1347,12 @@ class ProcesadorCruce:
         print(f"     - Bonif real = None: {registros_bonif_real_none}")
         print(f"     - Comparaciones realizadas: {registros_comparados}")
         print(f"\n   [RESULTADOS COMPARACIONES]")
-        print(f"     - Iguales: {comparaciones_conteo['igual']}")
-        print(f"     - Mayores: {comparaciones_conteo['mayor']}")
-        print(f"     - Menores: {comparaciones_conteo['menor']}")
+        print(f"     - Correctos: {comparaciones_conteo['correcto']}")
+        print(f"     - Bonificó más: {comparaciones_conteo['bonificó mas']}")
+        print(f"     - Bonificó menos: {comparaciones_conteo['bonificó menos']}")
+        print(f"     - Descontó más: {comparaciones_conteo['descontó mas']}")
+        print(f"     - Descontó menos: {comparaciones_conteo['descontó menos']}")
+        print(f"     - No descontó: {comparaciones_conteo['no descontó']}")
         print(f"     - Vacías: {comparaciones_conteo['vacío']}")
 
         if errores_higienica:
@@ -1224,7 +1362,7 @@ class ProcesadorCruce:
             print("   ✓ Validación higiénica completada")
 
         print(f"   ✓ Columnas creadas: BONIFICACION_UFC_NORMA, COMPARACION_BONIF_UFC")
-        print(f"   ✓ Comparaciones: {comparaciones_conteo['igual']} iguales, {comparaciones_conteo['mayor']} mayores, {comparaciones_conteo['menor']} menores, {comparaciones_conteo['vacío']} sin datos")
+        print(f"   ✓ Comparaciones: {comparaciones_conteo['correcto']} correctos, {comparaciones_conteo['bonificó mas']} bonificó más, {comparaciones_conteo['bonificó menos']} bonificó menos, {comparaciones_conteo['descontó mas']} descontó más, {comparaciones_conteo['descontó menos']} descontó menos, {comparaciones_conteo['no descontó']} no descontó, {comparaciones_conteo['vacío']} sin datos")
 
         return df
 
