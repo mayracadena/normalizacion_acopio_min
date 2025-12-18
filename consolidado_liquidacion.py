@@ -84,8 +84,8 @@ class ConfiguracionConsolidacion:
         "CERTIFICACIÓN HATO LIBRE DE BRUCELOSIS ($/LT)",
         "HATO CERTIFICADO EN BPG ($/LT)",
         "BONIFICACIÓN POR FRIO ($/LT)",
-        "BONIFICACIONES HIGIÉNICAS ($/LT) ",
-        "BONIFICACIONES VOLUNTARIAS ($/LT) ",
+        "BONIFICACIONES HIGIÉNICAS ($/LT)",
+        "BONIFICACIONES VOLUNTARIAS ($/LT)",
         "DESCUENTO POR TRANSPORTE ($/LT)",
         "PRECIO PAGADO CALIDAD COMPOSICIONAL POR LITRO DE LECHE CRUDA ($/LT)",
         "PRECIO POR LITRO DE LECHE CRUDA RESOLUCION 017 DE 2012 ($/LT)",
@@ -123,8 +123,8 @@ class ConfiguracionConsolidacion:
         "CERTIFICACIÓN NTC 6550 (SI/NO)",
         "CONCEPTO DE PAGO",
         "BONIFICACIÓN POR FRIO ($/LT)",
-        "BONIFICACIONES HIGIÉNICAS ($/LT) ",
-        "BONIFICACIONES VOLUNTARIAS ($/LT) ",
+        "BONIFICACIONES HIGIÉNICAS ($/LT)",
+        "BONIFICACIONES VOLUNTARIAS ($/LT)",
         "DESCUENTO POR TRANSPORTE ($/LT)",
         "PRECIO PAGADO CALIDAD COMPOSICIONAL POR LITRO DE LECHE CRUDA ($/LT)",
         "PRECIO POR LITRO DE LECHE CRUDA RESOLUCION 017 DE 2012 ($/LT)",
@@ -758,14 +758,18 @@ class ValidadorNumerico:
         tipo_error puede ser: "", "no_numerico"
         """
         self.stats['total'] += 1
-        
+
         if pd.isna(valor) or valor == '' or valor is None:
             return None, ""
-        
+
         valor_str = str(valor).strip()
-        
-        # Para NITs/Cédulas, limpiar caracteres especiales
+
+        # Para NITs/Cédulas, reemplazar "ND" por "0" y limpiar caracteres especiales
         if es_nit_cedula:
+            # Reemplazar "ND" (case-insensitive) por "0"
+            if valor_str.upper() == "ND":
+                valor_str = "0"
+
             valor_limpio = re.sub(r'[^\d]', '', valor_str)
             if valor_limpio:
                 try:
@@ -779,7 +783,7 @@ class ValidadorNumerico:
             else:
                 self.stats['errores'] += 1
                 return None, "no_numerico"
-        
+
         # Para otras columnas numéricas
         try:
             valor_numerico = float(valor_str)
@@ -1140,7 +1144,11 @@ class ProcesadorArchivos:
             
             resultado['registros_leidos'] = len(df_pandas)
             self.gestor_logs.incrementar_contador('registros_totales_leidos', len(df_pandas))
-            
+
+            # 2.5 Normalizar nombres de columnas (eliminar espacios al inicio/final)
+            df_pandas.columns = df_pandas.columns.str.strip()
+            self.gestor_logs.logger.debug(f"   • Nombres de columnas normalizados (espacios eliminados)")
+
             # 3. Convertir a Polars
             try:
                 df = pl.from_pandas(df_pandas)
@@ -1228,63 +1236,88 @@ class ProcesadorArchivos:
         return resultado
     
     def _validar_y_convertir_numericas(self, df: pl.DataFrame, filename: str) -> Tuple[pl.DataFrame, List[Dict]]:
-        """Valida y convierte columnas numéricas"""
+        """
+        Valida y convierte columnas numéricas.
+        MEJORADO: Solo elimina filas si hay error en columnas CRÍTICAS (NITs).
+        Para columnas no críticas, mantiene el valor original y reporta.
+        """
         errores = []
         indices_eliminar = set()
-        
+
         for col in self.config.COLUMNAS_NUMERICAS:
             if col not in df.columns:
                 continue
-            
+
             es_nit_cedula = col in self.config.COLUMNAS_NIT_CEDULA
-            
+            es_columna_critica = es_nit_cedula  # Solo NITs/Cédulas son críticas
+
             for idx in range(len(df)):
                 valor = df[col][idx]
-                
+
                 if pd.isna(valor) or str(valor).strip() == '':
                     continue
-                
+
+                # Normalizar valor (quitar espacios al inicio/final)
+                valor_normalizado = str(valor).strip()
+
                 # Intentar convertir
-                valor_numerico, tipo_error = self.validador_numerico.limpiar_y_convertir(valor, es_nit_cedula)
-                
+                valor_numerico, tipo_error = self.validador_numerico.limpiar_y_convertir(valor_normalizado, es_nit_cedula)
+
                 if tipo_error:
-                    # No se pudo convertir - ELIMINAR FILA
-                    indices_eliminar.add(idx)
-                    
-                    try:
-                        row_data = dict(zip(df.columns, df.row(idx)))
-                    except:
-                        row_data = {}
-                    
-                    self.gestor_logs.registrar_fila_eliminada(
-                        filename,
-                        idx,
-                        f"Valor no numérico en '{col}': '{valor}'",
-                        "NUMERICA",
-                        row_data
-                    )
-                    
+                    if es_columna_critica:
+                        # Columna CRÍTICA (NIT/Cédula) - ELIMINAR FILA
+                        indices_eliminar.add(idx)
+
+                        try:
+                            row_data = dict(zip(df.columns, df.row(idx)))
+                        except:
+                            row_data = {}
+
+                        self.gestor_logs.registrar_fila_eliminada(
+                            filename,
+                            idx,
+                            f"Valor no numérico en columna crítica '{col}': '{valor}'",
+                            "NUMERICA_CRITICA",
+                            row_data
+                        )
+
+                        self.gestor_logs.incrementar_contador('filas_eliminadas_numericas')
+
+                    # Registrar error (tanto para críticas como no críticas)
                     errores.append({
-                        'tipo': 'NO_NUMERICO',
+                        'tipo': 'NO_NUMERICO' if es_columna_critica else 'NO_NUMERICO_NO_CRITICO',
                         'archivo': filename,
                         'fila': idx + 2,
                         'columna': col,
                         'valor_original': str(valor),
-                        'mensaje': 'Valor contiene texto o caracteres especiales no convertibles'
+                        'mensaje': f"Valor no convertible a numérico. {'Fila eliminada (columna crítica)' if es_columna_critica else 'Valor preservado tal cual'}",
+                        'accion': 'FILA_ELIMINADA' if es_columna_critica else 'VALOR_PRESERVADO'
                     })
-                    
+
                     self.gestor_logs.incrementar_contador('errores_conversion_numerica')
-                    self.gestor_logs.incrementar_contador('filas_eliminadas_numericas')
-        
-        # Eliminar filas problemáticas
+
+        # Eliminar solo filas con problemas en columnas CRÍTICAS
         if indices_eliminar:
             mask = [i not in indices_eliminar for i in range(len(df))]
             df = df.filter(pl.Series(mask))
-            
+
             self.gestor_logs.logger.info(
-                f"Eliminadas {len(indices_eliminar)} filas por valores no numéricos en {filename}"
+                f"Eliminadas {len(indices_eliminar)} filas por valores no numéricos en columnas CRÍTICAS (NITs/Cédulas) en {filename}"
             )
-        
+
+        # Reemplazar "ND" por "0" en columnas de NITs/Cédulas
+        for col in self.config.COLUMNAS_NIT_CEDULA:
+            if col in df.columns:
+                try:
+                    df = df.with_columns(
+                        pl.when(pl.col(col).cast(pl.Utf8).str.to_uppercase().str.strip_chars() == "ND")
+                        .then(pl.lit("0"))
+                        .otherwise(pl.col(col))
+                        .alias(col)
+                    )
+                except:
+                    pass
+
         # Limpiar columnas numéricas restantes (NITs principalmente)
         for col in self.config.COLUMNAS_NIT_CEDULA:
             if col in df.columns:
@@ -1298,7 +1331,7 @@ class ProcesadorArchivos:
                     self.gestor_logs.incrementar_contador('conversiones_numericas', len(df))
                 except:
                     pass
-        
+
         return df, errores
     
     def _normalizar_fechas(self, df: pl.DataFrame, filename: str) -> Tuple[pl.DataFrame, List[Dict]]:
@@ -1786,11 +1819,26 @@ class Consolidador:
         self.gestor_logs.logger.info("🔧 Agregando columnas derivadas...")
         
         # 1. COLUMNA: agente_provedor_comprador
-        # Si NIT proveedor == Extracted_NIT (NIT comprador del archivo), usa 'tipo de planta usp'; sino, vacío
+        # Si el NIT del proveedor también aparece en alguna fila como comprador en TODO el archivo,
+        # usa 'tipo de planta usp'; sino, vacío
+
+        # Primero, obtener todos los NITs únicos de compradores en el archivo
+        nits_compradores = df_consolidado.select(
+            pl.col("NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA")
+            .cast(pl.Utf8)
+            .str.replace_all(r'[^\d]', '')
+        ).unique().to_series().to_list()
+
+        # Filtrar valores nulos o vacíos
+        nits_compradores = [nit for nit in nits_compradores if nit and str(nit).strip()]
+
+        # Ahora verificar si el NIT del proveedor está en la lista de compradores
         df_consolidado = df_consolidado.with_columns([
             pl.when(
-                pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA").cast(pl.Utf8).str.replace_all(r'[^\d]', '') ==
-                pl.col("Extracted_NIT").cast(pl.Utf8)
+                pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA")
+                .cast(pl.Utf8)
+                .str.replace_all(r'[^\d]', '')
+                .is_in(nits_compradores)
             )
             .then(pl.col("tipo de planta usp"))
             .otherwise(None)
@@ -1803,20 +1851,20 @@ class Consolidador:
         self.gestor_logs.logger.info(f"   ✅ agente_provedor_comprador: {coincidencias} coincidencias")
         
         # 2. COLUMNA: TIPO DE PROVEEDOR FINAL
-        # Lógica (CORREGIDA según versión antigua):
-        # - Si agente_provedor_comprador tiene valor → 'AGENTE COMPRADOR'
-        # - Si agente_provedor_comprador está vacío:
+        # Lógica:
+        # - Si 'tipo de planta usp' tiene valor (no es nulo ni vacío) → 'AGENTE COMPRADOR'
+        # - Si 'tipo de planta usp' está vacío, usa 'TIPO DE PLANTA':
         #   * TIPO DE PLANTA = DIRECTO → DIRECTO
         #   * TIPO DE PLANTA = INDIRECTO → INDIRECTO
         #   * TIPO DE PLANTA = SIN IDENTIFICAR → INDIRECTO
         #   * TIPO DE PLANTA es nulo/vacío → vacío
         #   * Cualquier otro valor → INDIRECTO
         df_consolidado = df_consolidado.with_columns([
-            pl.when(pl.col("agente_provedor_comprador").is_not_null())
-            .then(pl.lit("AGENTE COMPRADOR"))  # ← CAMBIO: retorna 'AGENTE COMPRADOR'
+            pl.when(pl.col("tipo de planta usp").is_not_null() & (pl.col("tipo de planta usp").cast(pl.Utf8).str.strip_chars() != ""))
+            .then(pl.lit("AGENTE COMPRADOR"))  # Si tipo de planta usp tiene valor → AGENTE COMPRADOR
             .otherwise(
                 pl.when(pl.col("TIPO DE PLANTA").is_null())
-                .then(None)  # ← AÑADIDO: Si TIPO DE PLANTA es nulo, dejar vacío
+                .then(None)  # Si TIPO DE PLANTA es nulo, dejar vacío
                 .when(pl.col("TIPO DE PLANTA") == "DIRECTO")
                 .then(pl.lit("DIRECTO"))
                 .when(pl.col("TIPO DE PLANTA") == "INDIRECTO")
@@ -1832,11 +1880,11 @@ class Consolidador:
         
         # 3. COLUMNA: CREACION_TIPO_PROVEEDOR_FINAL
         # Indica el origen del valor en TIPO DE PROVEEDOR FINAL
-        # - "AGENTE" si vino de agente_provedor_comprador
-        # - "TIPO_PLANTA" si vino de TIPO DE PLANTA
+        # - "TIPO_PLANTA_USP" si vino de 'tipo de planta usp'
+        # - "TIPO_PLANTA" si vino de 'TIPO DE PLANTA'
         df_consolidado = df_consolidado.with_columns([
-            pl.when(pl.col("agente_provedor_comprador").is_not_null())
-            .then(pl.lit("AGENTE"))
+            pl.when(pl.col("tipo de planta usp").is_not_null() & (pl.col("tipo de planta usp").cast(pl.Utf8).str.strip_chars() != ""))
+            .then(pl.lit("TIPO_PLANTA_USP"))
             .otherwise(pl.lit("TIPO_PLANTA"))
             .alias("CREACION_TIPO_PROVEEDOR_FINAL")
         ])
@@ -1846,13 +1894,14 @@ class Consolidador:
         # 4. COLUMNA: clave_duplicacion
         # Clave compuesta por columnas específicas separadas por |
         # Formato: COMPROBANTE|NIT_COMPRADOR|NIT_PROVEEDOR|DEPARTAMENTO|MUNICIPIO|PERIODO|LITROS
+        # Usa las columnas normalizadas DEPARTAMENTO y MUNICIPIO en lugar de las originales
         df_consolidado = df_consolidado.with_columns([
             (
                 pl.col("COMPROBANTE DE PAGO").fill_null("").cast(pl.Utf8) + pl.lit("|") +
                 pl.col("NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA").fill_null("").cast(pl.Utf8) + pl.lit("|") +
                 pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA").fill_null("").cast(pl.Utf8) + pl.lit("|") +
-                pl.col("DEPARTAMENTO DEL PREDIO").fill_null("").cast(pl.Utf8) + pl.lit("|") +
-                pl.col("MUNICIPIO DEL PREDIO").fill_null("").cast(pl.Utf8) + pl.lit("|") +
+                pl.col("DEPARTAMENTO").fill_null("").cast(pl.Utf8) + pl.lit("|") +
+                pl.col("MUNICIPIO").fill_null("").cast(pl.Utf8) + pl.lit("|") +
                 pl.col("PERIODO LIQUIDADO").fill_null("").cast(pl.Utf8) + pl.lit("|") +
                 pl.col("NÚMERO TOTAL DE LITROS COMPRADOS").fill_null("").cast(pl.Utf8)
             ).alias("clave_duplicacion")
@@ -1912,8 +1961,8 @@ class Consolidador:
             "CERTIFICACIÓN NTC 6550 (SI/NO)",
             "CONCEPTO DE PAGO",
             "BONIFICACIÓN POR FRIO ($/LT)",
-            "BONIFICACIONES HIGIÉNICAS ($/LT) ",
-            "BONIFICACIONES VOLUNTARIAS ($/LT) ",
+            "BONIFICACIONES HIGIÉNICAS ($/LT)",
+            "BONIFICACIONES VOLUNTARIAS ($/LT)",
             "DESCUENTO POR TRANSPORTE ($/LT)",
             "PRECIO PAGADO CALIDAD COMPOSICIONAL POR LITRO DE LECHE CRUDA ($/LT)",
             "PRECIO POR LITRO DE LECHE CRUDA RESOLUCION 017 DE 2012 ($/LT)",
@@ -2035,7 +2084,31 @@ class GeneradorReportes:
             self.gestor_logs.logger.info("Convirtiendo columnas numéricas a tipo numérico...")
             for col in ConfiguracionConsolidacion.COLUMNAS_NUMERICAS:
                 if col in df_pandas.columns:
+                    # DEBUG: Guardar valores antes de la conversión
+                    valores_antes = df_pandas[col].copy()
+
+                    # Convertir a numérico
                     df_pandas[col] = pd.to_numeric(df_pandas[col], errors='coerce')
+
+                    # DEBUG: Detectar valores que se convirtieron a NaN
+                    if col in ["BONIFICACIONES HIGIÉNICAS ($/LT)", "BONIFICACIONES VOLUNTARIAS ($/LT)"]:
+                        # Contar valores convertidos a NaN
+                        perdidos = valores_antes[df_pandas[col].isna() & valores_antes.notna()]
+
+                        # Contar valores que son cero
+                        ceros = (df_pandas[col] == 0).sum()
+
+                        # Contar valores que tienen datos válidos (no cero, no NaN)
+                        valores_validos = ((df_pandas[col] != 0) & df_pandas[col].notna()).sum()
+
+                        self.gestor_logs.logger.info(f"📊 Columna '{col}':")
+                        self.gestor_logs.logger.info(f"   - Valores válidos (no cero): {valores_validos}")
+                        self.gestor_logs.logger.info(f"   - Valores iguales a cero: {ceros}")
+                        self.gestor_logs.logger.info(f"   - Valores vacíos/NaN: {df_pandas[col].isna().sum()}")
+
+                        if not perdidos.empty:
+                            self.gestor_logs.logger.warning(f"   ⚠️  {len(perdidos)} valores no pudieron convertirse a numérico")
+                            self.gestor_logs.logger.warning(f"   Ejemplos de valores perdidos: {perdidos.head(10).tolist()}")
 
             # Crear columna "Identificacion Acopio"
             self.gestor_logs.logger.info("Creando columna 'Identificacion Acopio'...")
@@ -2047,7 +2120,8 @@ class GeneradorReportes:
                 'Extracted_divipola',
                 'Extracted_usp_codigo',
                 'NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA',
-                'Extracted_periodo_liquidacion_archivo'
+                'Extracted_periodo_liquidacion_archivo',
+                'NÚMERO TOTAL DE LITROS COMPRADOS'
             ]
 
             columnas_faltantes = [col for col in columnas_requeridas if col not in df_pandas.columns]
@@ -2066,7 +2140,9 @@ class GeneradorReportes:
                 df_pandas['COMPROBANTE DE PAGO'].fillna('').astype(str) + '|' +
                 segundo_segmento + '|' +
                 df_pandas['NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA'].fillna('').astype(str) + '|' +
-                df_pandas['Extracted_periodo_liquidacion_archivo'].fillna('').astype(str)
+                df_pandas['Extracted_periodo_liquidacion_archivo'].fillna('').astype(str) 
+                # + '|' +
+                # df_pandas['NÚMERO TOTAL DE LITROS COMPRADOS'].fillna('').astype(str)
             )
 
             self.gestor_logs.logger.info("   ✅ Columna 'Identificacion Acopio' creada exitosamente")
@@ -2105,21 +2181,21 @@ class GeneradorReportes:
                         for row in range(2, len(df_pandas) + 2):
                             cell = worksheet.cell(row=row, column=idx)
                             valor = cell.value
-                            
+
                             # Si el valor es None o NaN, saltar
                             if valor is None or (isinstance(valor, float) and pd.isna(valor)):
                                 continue
-                            
+
                             # Si el valor es un entero (sin decimales), formato sin decimales
                             if isinstance(valor, (int, float)) and valor == int(valor):
-                                cell.number_format = '0'  # Entero sin coma
+                                cell.number_format = '0;-0;0'  # Entero sin coma (muestra 0 cuando es cero)
                             else:
                                 cell.number_format = '0.####'  # Decimal con hasta 2 decimales
-                    
+
                     elif df_pandas[col_name].dtype in ['int64', 'int32']:
                         for row in range(2, len(df_pandas) + 2):
                             cell = worksheet.cell(row=row, column=idx)
-                            cell.number_format = '0'  # Enteros sin decimales
+                            cell.number_format = '0;-0;0'  # Enteros sin decimales (muestra 0 cuando es cero)
             
             self.gestor_logs.logger.info(f"Archivo DATOS generado: {os.path.basename(ruta_archivo)}")
 

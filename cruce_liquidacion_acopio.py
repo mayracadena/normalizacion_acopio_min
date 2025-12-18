@@ -612,6 +612,32 @@ def normalizar_texto_pandas(df, columnas):
     return df
 
 
+def encontrar_columna_flexible(columnas_disponibles, nombre_buscado):
+    """
+    Busca una columna de forma flexible, ignorando espacios al inicio/final
+
+    Args:
+        columnas_disponibles: Lista de nombres de columnas disponibles en el DataFrame
+        nombre_buscado: Nombre de la columna a buscar (puede tener espacios)
+
+    Returns:
+        El nombre exacto de la columna encontrada, o None si no existe
+    """
+    # Normalizar el nombre buscado (quitar espacios al inicio/final)
+    nombre_normalizado = nombre_buscado.strip()
+
+    # Buscar coincidencia exacta primero
+    if nombre_buscado in columnas_disponibles:
+        return nombre_buscado
+
+    # Buscar con normalización (sin espacios al inicio/final)
+    for col in columnas_disponibles:
+        if col.strip() == nombre_normalizado:
+            return col
+
+    return None
+
+
 # ============================================================================
 # PROCESAMIENTO DE DATOS
 # ============================================================================
@@ -689,7 +715,8 @@ class ProcesadorCruce:
     def resolver_multiples_coincidencias(self, df_merged, df_acopio, df_liquidacion):
         """
         Resuelve casos donde hay múltiples filas de Acopio para una misma clave.
-        Prioriza coincidencia por CÓDIGO DE PREDIO, sino toma la primera.
+        Prioriza coincidencia por volumen exacto (tolerancia 0.01), luego por CÓDIGO DE PREDIO.
+        Si no hay resolución, marca la fila de Liquidación como 'right_only'.
         """
         print("\n🔍 Analizando coincidencias múltiples...")
 
@@ -704,6 +731,11 @@ class ProcesadorCruce:
 
         claves_sin_resolucion = []
         filas_a_mantener = []
+        filas_liquidacion_sin_match = []
+
+        TOLERANCIA_VOLUMEN = 0.01
+        COL_VOL_ACOPIO = 'Suma de Vol. Recibido DE LECHE CRUDA (Lts)'
+        COL_VOL_LIQUIDACION = 'NÚMERO TOTAL DE LITROS COMPRADOS'
 
         for clave in claves_multiples:
             mask = df_merged['CLAVE_MERGE'] == clave
@@ -712,31 +744,74 @@ class ProcesadorCruce:
             if len(filas_clave) == 0:
                 continue
 
-            codigo_liq = filas_clave['CÓDIGO DE PREDIO'].iloc[0] if 'CÓDIGO DE PREDIO' in filas_clave.columns else None
+            # Obtener volumen de Liquidación
+            vol_liq = None
+            if COL_VOL_LIQUIDACION in filas_clave.columns:
+                vol_liq = pd.to_numeric(filas_clave[COL_VOL_LIQUIDACION].iloc[0], errors='coerce')
 
-            if codigo_liq and pd.notna(codigo_liq):
-                coincide_predio = filas_clave[
-                    filas_clave['CÓDIGO DE PREDIO NormalizarIdentificador'] == codigo_liq
-                ]
+            fila_seleccionada = None
 
-                if len(coincide_predio) > 0:
-                    filas_a_mantener.append(coincide_predio.iloc[0])
-                else:
-                    filas_a_mantener.append(filas_clave.iloc[0])
-                    codigos_acopio = filas_clave['CÓDIGO DE PREDIO NormalizarIdentificador'].dropna().unique().tolist()
-                    claves_sin_resolucion.append({
-                        'Clave': clave,
-                        'Filas_en_Acopio': len(filas_clave),
-                        'Codigo_Predio_Liquidacion': codigo_liq,
-                        'Codigos_Predio_Acopio': ', '.join(map(str, codigos_acopio))
-                    })
+            # CRITERIO 1: Coincidencia por volumen (con tolerancia de 0.01)
+            if vol_liq is not None and pd.notna(vol_liq) and COL_VOL_ACOPIO in filas_clave.columns:
+                filas_clave['vol_acopio_numeric'] = pd.to_numeric(filas_clave[COL_VOL_ACOPIO], errors='coerce')
+                filas_clave['diferencia_vol'] = abs(filas_clave['vol_acopio_numeric'] - vol_liq)
+
+                coincide_volumen = filas_clave[filas_clave['diferencia_vol'] <= TOLERANCIA_VOLUMEN]
+
+                if len(coincide_volumen) > 0:
+                    fila_seleccionada = coincide_volumen.iloc[0].copy()
+                    # Limpiar columnas temporales
+                    fila_seleccionada = fila_seleccionada.drop(['vol_acopio_numeric', 'diferencia_vol'])
+
+            # CRITERIO 2: Coincidencia por CÓDIGO DE PREDIO (si no hubo match por volumen)
+            if fila_seleccionada is None:
+                codigo_liq = filas_clave['CÓDIGO DE PREDIO'].iloc[0] if 'CÓDIGO DE PREDIO' in filas_clave.columns else None
+
+                if codigo_liq and pd.notna(codigo_liq):
+                    coincide_predio = filas_clave[
+                        filas_clave['CÓDIGO DE PREDIO NormalizarIdentificador'] == codigo_liq
+                    ]
+
+                    if len(coincide_predio) > 0:
+                        fila_seleccionada = coincide_predio.iloc[0].copy()
+
+            # Si se encontró una resolución, agregar la fila
+            if fila_seleccionada is not None:
+                filas_a_mantener.append(fila_seleccionada)
             else:
-                filas_a_mantener.append(filas_clave.iloc[0])
+                # SIN RESOLUCIÓN: Marcar liquidación como 'right_only' (sin match en Acopio)
+                # Obtener la fila de liquidación original
+                fila_liq_original = df_liquidacion[df_liquidacion['CLAVE_MERGE'] == clave].copy()
 
-        if filas_a_mantener:
-            df_resuelto = pd.DataFrame(filas_a_mantener)
+                if len(fila_liq_original) > 0:
+                    fila_liq_original['_merge'] = 'right_only'
+                    filas_liquidacion_sin_match.append(fila_liq_original.iloc[0])
+
+                # Registrar el conflicto
+                volumenes_acopio = filas_clave[COL_VOL_ACOPIO].dropna().unique().tolist() if COL_VOL_ACOPIO in filas_clave.columns else []
+                codigos_acopio = filas_clave['CÓDIGO DE PREDIO NormalizarIdentificador'].dropna().unique().tolist()
+
+                claves_sin_resolucion.append({
+                    'Clave': clave,
+                    'Filas_en_Acopio': len(filas_clave),
+                    'Volumen_Liquidacion': vol_liq if vol_liq is not None else 'N/A',
+                    'Volumenes_Acopio': ', '.join(map(str, volumenes_acopio)),
+                    'Codigo_Predio_Liquidacion': filas_clave['CÓDIGO DE PREDIO'].iloc[0] if 'CÓDIGO DE PREDIO' in filas_clave.columns else 'N/A',
+                    'Codigos_Predio_Acopio': ', '.join(map(str, codigos_acopio))
+                })
+
+        # Reconstruir el DataFrame final
+        if filas_a_mantener or filas_liquidacion_sin_match:
             mask_simples = ~df_merged['CLAVE_MERGE'].isin(claves_multiples)
-            df_final = pd.concat([df_merged[mask_simples], df_resuelto], ignore_index=True)
+            df_final = df_merged[mask_simples].copy()
+
+            if filas_a_mantener:
+                df_resuelto = pd.DataFrame(filas_a_mantener)
+                df_final = pd.concat([df_final, df_resuelto], ignore_index=True)
+
+            if filas_liquidacion_sin_match:
+                df_liq_sin_match = pd.DataFrame(filas_liquidacion_sin_match)
+                df_final = pd.concat([df_final, df_liq_sin_match], ignore_index=True)
         else:
             df_final = df_merged
 
@@ -744,7 +819,7 @@ class ProcesadorCruce:
 
         print(f"   ✓ Resueltas {len(claves_multiples)} claves múltiples")
         if len(claves_sin_resolucion) > 0:
-            print(f"   ⚠ {len(claves_sin_resolucion)} claves sin coincidencia por código de predio")
+            print(f"   ⚠ {len(claves_sin_resolucion)} claves sin resolución (movidas a No_Match_Liquidacion)")
 
         return df_final, df_sin_resolucion
 
@@ -1149,17 +1224,21 @@ class ProcesadorCruce:
         """PASO 5: Validar BONIFICACIONES HIGIÉNICAS y crear columnas de comparación"""
         print("\n🔄 PASO 5: Validando Bonificaciones Higiénicas...")
 
-        # DEBUG: Verificar si la columna existe
-        columna_bonif = COLUMNAS['BONIF_HIGIENICA']
-        
-        if columna_bonif in df.columns:
-            print(f"   ✓ Columna encontrada en DataFrame")
+        # Buscar la columna de forma flexible (ignorando espacios al inicio/final)
+        columna_bonif_buscada = COLUMNAS['BONIF_HIGIENICA']
+        columna_bonif_real = encontrar_columna_flexible(df.columns, columna_bonif_buscada)
+
+        if columna_bonif_real:
+            print(f"   ✓ Columna encontrada: '{columna_bonif_real}'")
+            if columna_bonif_real != columna_bonif_buscada:
+                print(f"   ℹ Nota: Se buscaba '{columna_bonif_buscada}' pero se encontró '{columna_bonif_real}' (diferencia en espacios)")
         else:
             print(f"   ⚠ ADVERTENCIA: Columna NO encontrada en DataFrame")
+            print(f"   Se buscaba: '{columna_bonif_buscada}'")
             print(f"   Columnas disponibles que contienen 'BONIF' o 'HIGIEN':")
             for col in df.columns:
                 if 'BONIF' in col.upper() or 'HIGIEN' in col.upper():
-                    print(f"      - {col}")
+                    print(f"      - '{col}'")
 
         errores_higienica = []
         bonificaciones_ufc_norma = []
@@ -1181,7 +1260,8 @@ class ProcesadorCruce:
             registros_procesados += 1
             ufc = fila.get(COLUMNAS['UFC'])
             region = fila.get('REGION_CALCULADA')
-            bonif_ufc_real = fila.get(COLUMNAS['BONIF_HIGIENICA'])
+            # Usar la columna real encontrada (puede tener o no espacios)
+            bonif_ufc_real = fila.get(columna_bonif_real) if columna_bonif_real else None
             concepto_pago = str(fila.get(COLUMNAS['CONCEPTO_PAGO'], '')).upper().strip()
 
             bonif_ufc_norma = None
