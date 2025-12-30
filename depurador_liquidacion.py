@@ -4,16 +4,32 @@ SISTEMA DE DEPURACIÓN DE DATOS DE LIQUIDACIÓN LÁCTEA
 
 Este script depura el archivo consolidado de liquidación generado por consolidado_liquidacion.py
 
-Funcionalidades:
-1. Filtra registros según columna "duplicado" (mantiene: vacío, "Existe archivo inicial", "Existe versión inicial")
-2. Recalcula duplicados según la columna "clave_duplicacion"
-3. Elimina duplicados manteniendo solo 1 registro por cada clave_duplicacion
-4. Genera archivo Excel depurado con timestamp
-5. Genera archivo Excel de estadísticas con razones de eliminación
+TIPOS DE DEPURACIÓN:
+
+TIPO 1 - Depuración Estándar (Original):
+  1. Filtra registros según columna "duplicado" (mantiene: vacío, "Existe archivo inicial", "Existe versión inicial")
+  2. Recalcula duplicados según la columna "clave_duplicacion"
+  3. Elimina duplicados manteniendo solo 1 registro por cada clave_duplicacion
+  4. Genera archivo Excel depurado con timestamp
+  5. Genera archivo Excel de estadísticas con razones de eliminación
+
+TIPO 2 - Depuración por Prioridad de Duplicados:
+  1. Identifica duplicados según la columna "clave_duplicacion"
+  2. Para registros NO duplicados: los mantiene todos sin aplicar filtros
+  3. Para registros duplicados: solo mantiene uno que tenga "Existe archivo inicial" o "Existe versión inicial"
+     - Si varios duplicados tienen estos valores prioritarios, mantiene el primero
+     - Si ningún duplicado tiene valores prioritarios, elimina todos
+  4. Genera archivo Excel depurado con timestamp
+  5. Genera archivo Excel de estadísticas con razones de eliminación
+
+INTERFAZ:
+  - Al iniciar, se muestra un diálogo para seleccionar el tipo de depuración
+  - Selección de archivo de entrada mediante interfaz gráfica
+  - Selección de carpeta de salida mediante interfaz gráfica
 
 Autor: Sistema de Consolidación
-Versión: 1.0
-Fecha: 2024
+Versión: 2.0
+Fecha: 2024-2025
 """
 
 import polars as pl
@@ -244,6 +260,112 @@ class DepuradorLiquidacion:
             self.gestor_logs.logger.info("✓ No se encontraron duplicados")
             return df
 
+    def paso2_tipo2_eliminar_duplicados_con_prioridad(self, df: pl.DataFrame) -> pl.DataFrame:
+        """
+        PASO 2 TIPO 2: Elimina duplicados según 'clave_duplicacion' priorizando registros con
+        'Existe archivo inicial' o 'Existe versión inicial' en la columna 'duplicado'
+
+        Lógica:
+        - Registros únicos (no duplicados): se mantienen todos sin importar el valor de 'duplicado'
+        - Registros duplicados: solo se mantiene uno si tiene 'Existe archivo inicial' o 'Existe versión inicial'
+          - Si varios duplicados tienen estos valores, se mantiene el primero
+          - Si ningún duplicado tiene estos valores, se eliminan todos
+        """
+        self.gestor_logs.logger.info("\n" + "=" * 80)
+        self.gestor_logs.logger.info("PASO 2 TIPO 2: ELIMINACIÓN DE DUPLICADOS CON PRIORIDAD")
+        self.gestor_logs.logger.info("=" * 80)
+
+        # Valores prioritarios a mantener en duplicados
+        valores_prioritarios = ["Existe archivo inicial", "Existe versión inicial"]
+
+        # Contar cuántos registros hay por cada clave_duplicacion
+        df = df.with_columns([
+            pl.col(self.columna_clave).count().over(self.columna_clave).alias("_count_por_clave")
+        ])
+
+        # Separar registros únicos de duplicados
+        df_unicos = df.filter(pl.col("_count_por_clave") == 1)
+        df_con_duplicados = df.filter(pl.col("_count_por_clave") > 1)
+
+        total_duplicados_encontrados = len(df_con_duplicados)
+        self.gestor_logs.estadisticas['duplicados_encontrados'] = total_duplicados_encontrados
+
+        if total_duplicados_encontrados > 0:
+            self.gestor_logs.logger.info(f"Registros únicos (se mantienen todos): {len(df_unicos):,}")
+            self.gestor_logs.logger.info(f"Registros con duplicados encontrados: {total_duplicados_encontrados:,}")
+
+            # Crear columna de prioridad:
+            # 1 = tiene valor prioritario, 2 = no tiene valor prioritario
+            df_con_duplicados = df_con_duplicados.with_columns([
+                pl.when(pl.col(self.columna_duplicado).is_in(valores_prioritarios))
+                  .then(1)
+                  .otherwise(2)
+                  .alias("_prioridad")
+            ])
+
+            # Rankear dentro de cada grupo de clave_duplicacion por prioridad y luego por orden
+            df_con_duplicados = df_con_duplicados.with_columns([
+                pl.struct(["_prioridad", self.columna_clave])
+                  .rank(method="ordinal")
+                  .over(self.columna_clave)
+                  .alias("_rank_duplicado")
+            ])
+
+            # Identificar cuáles mantener (rank = 1 Y prioridad = 1)
+            df_duplicados_mantener = df_con_duplicados.filter(
+                (pl.col("_rank_duplicado") == 1) & (pl.col("_prioridad") == 1)
+            )
+
+            # Identificar cuáles eliminar (todos los demás)
+            df_duplicados_eliminar = df_con_duplicados.filter(
+                ~((pl.col("_rank_duplicado") == 1) & (pl.col("_prioridad") == 1))
+            )
+
+            # Registrar estadísticas de eliminados
+            if len(df_duplicados_eliminar) > 0:
+                self.gestor_logs.logger.info(f"Duplicados a mantener (con prioridad): {len(df_duplicados_mantener):,}")
+                self.gestor_logs.logger.info(f"Duplicados a eliminar: {len(df_duplicados_eliminar):,}")
+
+                # Guardar registros eliminados para el reporte
+                for row in df_duplicados_eliminar.to_dicts():
+                    litros = row.get(self.columna_litros, 0)
+                    litros = float(litros) if litros is not None else 0.0
+
+                    razon = 'Duplicado sin prioridad (no tiene "Existe archivo inicial" ni "Existe versión inicial")'
+                    if row.get("_rank_duplicado", 0) > 1:
+                        razon = 'Duplicado adicional según clave_duplicacion (ya se mantuvo uno con prioridad)'
+
+                    self.gestor_logs.agregar_registro_eliminado({
+                        'razon_eliminacion': razon,
+                        'clave_duplicacion': row.get(self.columna_clave, ''),
+                        'litros_comprados': litros,
+                        'valor_columna_duplicado': row.get(self.columna_duplicado, ''),
+                        'extract_archivo_origen': row.get('EXTRACT_archivo_origen', ''),
+                    })
+
+                # Calcular litros eliminados
+                litros_eliminados_duplicados = df_duplicados_eliminar[self.columna_litros].sum()
+                self.gestor_logs.estadisticas['duplicados_eliminados'] = len(df_duplicados_eliminar)
+                self.gestor_logs.estadisticas['litros_eliminados'] = (
+                    self.gestor_logs.estadisticas.get('litros_eliminados', 0) + litros_eliminados_duplicados
+                )
+
+                self.gestor_logs.logger.info(f"Litros eliminados por duplicados: {litros_eliminados_duplicados:,.2f}")
+
+            # Combinar únicos con duplicados que se mantienen
+            df_duplicados_mantener = df_duplicados_mantener.drop(["_count_por_clave", "_prioridad", "_rank_duplicado"])
+            df_final = pl.concat([
+                df_unicos.drop("_count_por_clave"),
+                df_duplicados_mantener
+            ])
+
+            self.gestor_logs.logger.info(f"✓ Registros finales después de eliminar duplicados: {len(df_final):,}")
+
+            return df_final
+        else:
+            self.gestor_logs.logger.info("✓ No se encontraron duplicados, todos los registros son únicos")
+            return df_unicos.drop("_count_por_clave")
+
     def generar_archivo_depurado(self, df: pl.DataFrame, directorio_salida: str) -> str:
         """Genera el archivo Excel depurado"""
         self.gestor_logs.logger.info("\n" + "=" * 80)
@@ -369,6 +491,93 @@ class OrquestadorDepuracion:
     def __init__(self):
         self.gestor_logs = None
         self.depurador = None
+        self.tipo_depuracion = None
+
+    def seleccionar_tipo_depuracion(self) -> int:
+        """Abre diálogo para seleccionar el tipo de depuración"""
+        root = tk.Tk()
+        root.title("Seleccionar Tipo de Depuración")
+        root.geometry("600x300")
+        root.resizable(False, False)
+
+        # Centrar ventana
+        root.update_idletasks()
+        x = (root.winfo_screenwidth() // 2) - (600 // 2)
+        y = (root.winfo_screenheight() // 2) - (300 // 2)
+        root.geometry(f"600x300+{x}+{y}")
+
+        tipo_seleccionado = tk.IntVar(value=1)
+
+        # Frame principal
+        main_frame = tk.Frame(root, padx=20, pady=20)
+        main_frame.pack(fill=tk.BOTH, expand=True)
+
+        # Título
+        titulo = tk.Label(
+            main_frame,
+            text="Seleccione el Tipo de Depuración",
+            font=("Arial", 14, "bold")
+        )
+        titulo.pack(pady=(0, 20))
+
+        # Tipo 1
+        tipo1_frame = tk.Frame(main_frame, relief=tk.RIDGE, borderwidth=2, padx=10, pady=10)
+        tipo1_frame.pack(fill=tk.X, pady=5)
+
+        tk.Radiobutton(
+            tipo1_frame,
+            text="Tipo 1: Depuración Estándar (Original)",
+            variable=tipo_seleccionado,
+            value=1,
+            font=("Arial", 11, "bold")
+        ).pack(anchor=tk.W)
+
+        tk.Label(
+            tipo1_frame,
+            text="• Filtra por columna 'duplicado' (mantiene: vacío, 'Existe archivo inicial', 'Existe versión inicial')\n• Elimina duplicados manteniendo el primer registro de cada clave_duplicacion",
+            font=("Arial", 9),
+            justify=tk.LEFT
+        ).pack(anchor=tk.W, padx=20)
+
+        # Tipo 2
+        tipo2_frame = tk.Frame(main_frame, relief=tk.RIDGE, borderwidth=2, padx=10, pady=10)
+        tipo2_frame.pack(fill=tk.X, pady=5)
+
+        tk.Radiobutton(
+            tipo2_frame,
+            text="Tipo 2: Depuración por Prioridad de Duplicados",
+            variable=tipo_seleccionado,
+            value=2,
+            font=("Arial", 11, "bold")
+        ).pack(anchor=tk.W)
+
+        tk.Label(
+            tipo2_frame,
+            text="• Mantiene registros únicos sin filtro\n• En duplicados: prioriza 'Existe archivo inicial' y 'Existe versión inicial'\n• Elimina duplicados que no tengan estos valores de prioridad",
+            font=("Arial", 9),
+            justify=tk.LEFT
+        ).pack(anchor=tk.W, padx=20)
+
+        # Botón continuar
+        def continuar():
+            root.quit()
+            root.destroy()
+
+        boton = tk.Button(
+            main_frame,
+            text="Continuar",
+            command=continuar,
+            font=("Arial", 11, "bold"),
+            bg="#4CAF50",
+            fg="white",
+            padx=20,
+            pady=10
+        )
+        boton.pack(pady=20)
+
+        root.mainloop()
+
+        return tipo_seleccionado.get()
 
     def seleccionar_archivo_entrada(self) -> str:
         """Abre diálogo para seleccionar archivo de entrada"""
@@ -406,31 +615,45 @@ class OrquestadorDepuracion:
     def ejecutar(self):
         """Ejecuta el proceso completo de depuración"""
         try:
-            # 1. Seleccionar archivo de entrada
-            print("Seleccionando archivo de entrada...")
+            # 1. Seleccionar tipo de depuración
+            print("Seleccionando tipo de depuración...")
+            self.tipo_depuracion = self.seleccionar_tipo_depuracion()
+            tipo_nombre = "Tipo 1 - Depuración Estándar" if self.tipo_depuracion == 1 else "Tipo 2 - Depuración por Prioridad"
+            print(f"✓ Tipo seleccionado: {tipo_nombre}")
+
+            # 2. Seleccionar archivo de entrada
+            print("\nSeleccionando archivo de entrada...")
             archivo_entrada = self.seleccionar_archivo_entrada()
             print(f"✓ Archivo seleccionado: {os.path.basename(archivo_entrada)}")
 
-            # 2. Seleccionar directorio de salida
+            # 3. Seleccionar directorio de salida
             print("\nSeleccionando directorio de salida...")
             directorio_salida = self.seleccionar_directorio_salida()
             print(f"✓ Directorio seleccionado: {directorio_salida}")
 
-            # 3. Inicializar gestor de logs
+            # 4. Inicializar gestor de logs
             self.gestor_logs = GestorLogs(directorio_salida)
             self.gestor_logs.iniciar_procesamiento(archivo_entrada)
+            self.gestor_logs.logger.info(f"Tipo de depuración: {tipo_nombre}")
 
-            # 4. Inicializar depurador
+            # 5. Inicializar depurador
             self.depurador = DepuradorLiquidacion(self.gestor_logs)
 
-            # 5. Cargar archivo
+            # 6. Cargar archivo
             df = self.depurador.cargar_archivo(archivo_entrada)
 
-            # 6. PASO 1: Filtrar por columna 'duplicado'
-            df_paso1 = self.depurador.paso1_filtrar_por_duplicado(df)
-
-            # 7. PASO 2: Eliminar duplicados por clave_duplicacion
-            df_final = self.depurador.paso2_eliminar_duplicados(df_paso1)
+            # 7. Ejecutar según el tipo de depuración seleccionado
+            if self.tipo_depuracion == 1:
+                # TIPO 1: Depuración estándar (original)
+                # PASO 1: Filtrar por columna 'duplicado'
+                df_paso1 = self.depurador.paso1_filtrar_por_duplicado(df)
+                # PASO 2: Eliminar duplicados por clave_duplicacion
+                df_final = self.depurador.paso2_eliminar_duplicados(df_paso1)
+            else:
+                # TIPO 2: Depuración por prioridad de duplicados
+                # No hay PASO 1 (no se filtra por columna 'duplicado')
+                # PASO 2: Eliminar duplicados con prioridad
+                df_final = self.depurador.paso2_tipo2_eliminar_duplicados_con_prioridad(df)
 
             # 8. Generar archivo depurado
             ruta_depurado = self.depurador.generar_archivo_depurado(df_final, directorio_salida)
@@ -462,12 +685,20 @@ class OrquestadorDepuracion:
         """Muestra resumen final del proceso"""
         stats = self.gestor_logs.estadisticas
 
-        mensaje = f"""✅ DEPURACIÓN COMPLETADA
+        # Construir mensaje según tipo de depuración
+        tipo_nombre = "Tipo 1 - Estándar" if self.tipo_depuracion == 1 else "Tipo 2 - Por Prioridad"
+
+        if self.tipo_depuracion == 1:
+            estadisticas_detalle = f"""  • Registros eliminados (Paso 1): {stats['registros_eliminados_paso1']:,}
+  • Duplicados eliminados (Paso 2): {stats['duplicados_eliminados']:,}"""
+        else:
+            estadisticas_detalle = f"""  • Duplicados eliminados: {stats['duplicados_eliminados']:,}"""
+
+        mensaje = f"""✅ DEPURACIÓN COMPLETADA ({tipo_nombre})
 
 📊 ESTADÍSTICAS:
   • Registros iniciales: {stats['registros_iniciales']:,}
-  • Registros eliminados (Paso 1): {stats['registros_eliminados_paso1']:,}
-  • Duplicados eliminados (Paso 2): {stats['duplicados_eliminados']:,}
+{estadisticas_detalle}
   • Registros finales: {stats['registros_finales']:,}
 
 🥛 LITROS:
@@ -492,9 +723,16 @@ def main():
     print("=" * 80)
     print("SISTEMA DE DEPURACIÓN DE DATOS DE LIQUIDACIÓN LÁCTEA")
     print("=" * 80)
-    print("\nCaracterísticas:")
-    print("  ✅ Filtrado automático por columna 'duplicado'")
-    print("  ✅ Eliminación de duplicados según 'clave_duplicacion'")
+    print("\nVersión 2.0 - Dos tipos de depuración disponibles:")
+    print("\n  TIPO 1 - Depuración Estándar:")
+    print("    • Filtrado automático por columna 'duplicado'")
+    print("    • Eliminación de duplicados según 'clave_duplicacion'")
+    print("\n  TIPO 2 - Depuración por Prioridad de Duplicados:")
+    print("    • Mantiene registros únicos sin filtrar")
+    print("    • En duplicados: prioriza 'Existe archivo inicial' y 'Existe versión inicial'")
+    print("    • Elimina duplicados sin valores prioritarios")
+    print("\nCaracterísticas generales:")
+    print("  ✅ Interfaz gráfica para selección del tipo de depuración")
     print("  ✅ Generación de archivo depurado con timestamp")
     print("  ✅ Reporte de estadísticas detallado")
     print("  ✅ Control de litros comprados")

@@ -731,7 +731,7 @@ class ProcesadorCruce:
 
         claves_sin_resolucion = []
         filas_a_mantener = []
-        filas_liquidacion_sin_match = []
+        filas_liquidacion_sin_match = []  # Para preservar liquidaciones sin match en claves múltiples
 
         TOLERANCIA_VOLUMEN = 0.01
         COL_VOL_ACOPIO = 'Suma de Vol. Recibido DE LECHE CRUDA (Lts)'
@@ -779,47 +779,66 @@ class ProcesadorCruce:
             if fila_seleccionada is not None:
                 filas_a_mantener.append(fila_seleccionada)
             else:
-                # SIN RESOLUCIÓN: Marcar liquidación como 'right_only' (sin match en Acopio)
-                # Obtener la fila de liquidación original
-                fila_liq_original = df_liquidacion[df_liquidacion['CLAVE_MERGE'] == clave].copy()
+                # SIN RESOLUCIÓN
+                # Verificar si es un registro de liquidación sin match (right_only)
+                # En ese caso, preservar el registro de liquidación
+                if '_merge' in filas_clave.columns:
+                    # Buscar si hay alguna fila que sea right_only (liquidación sin match en acopio)
+                    filas_right_only = filas_clave[filas_clave['_merge'] == 'right_only']
 
-                if len(fila_liq_original) > 0:
-                    fila_liq_original['_merge'] = 'right_only'
-                    filas_liquidacion_sin_match.append(fila_liq_original.iloc[0])
+                    if len(filas_right_only) > 0:
+                        # Preservar la liquidación sin match
+                        filas_liquidacion_sin_match.append(filas_right_only.iloc[0])
 
-                # Registrar el conflicto
+                # Registrar el conflicto para reporte
                 volumenes_acopio = filas_clave[COL_VOL_ACOPIO].dropna().unique().tolist() if COL_VOL_ACOPIO in filas_clave.columns else []
                 codigos_acopio = filas_clave['CÓDIGO DE PREDIO NormalizarIdentificador'].dropna().unique().tolist()
+
+                # Calcular suma total de litros de Acopio para esta clave
+                suma_litros_acopio = pd.to_numeric(filas_clave[COL_VOL_ACOPIO], errors='coerce').sum() if COL_VOL_ACOPIO in filas_clave.columns else 0
+
+                # Obtener litros de Liquidación (solo debe haber 1 registro de liquidación por clave)
+                litros_liquidacion = vol_liq if vol_liq is not None and pd.notna(vol_liq) else 0
 
                 claves_sin_resolucion.append({
                     'Clave': clave,
                     'Filas_en_Acopio': len(filas_clave),
-                    'Volumen_Liquidacion': vol_liq if vol_liq is not None else 'N/A',
-                    'Volumenes_Acopio': ', '.join(map(str, volumenes_acopio)),
+                    'Litros_Liquidacion': litros_liquidacion,
+                    'Suma_Litros_Acopio': suma_litros_acopio,
+                    'Diferencia_Litros': litros_liquidacion - suma_litros_acopio,
+                    'Volumenes_Acopio_Individual': ', '.join(map(str, volumenes_acopio)),
                     'Codigo_Predio_Liquidacion': filas_clave['CÓDIGO DE PREDIO'].iloc[0] if 'CÓDIGO DE PREDIO' in filas_clave.columns else 'N/A',
                     'Codigos_Predio_Acopio': ', '.join(map(str, codigos_acopio))
                 })
 
         # Reconstruir el DataFrame final
-        if filas_a_mantener or filas_liquidacion_sin_match:
-            mask_simples = ~df_merged['CLAVE_MERGE'].isin(claves_multiples)
-            df_final = df_merged[mask_simples].copy()
+        # SIEMPRE excluir las claves múltiples del merge original
+        mask_simples = ~df_merged['CLAVE_MERGE'].isin(claves_multiples)
+        df_final = df_merged[mask_simples].copy()
 
-            if filas_a_mantener:
-                df_resuelto = pd.DataFrame(filas_a_mantener)
-                df_final = pd.concat([df_final, df_resuelto], ignore_index=True)
+        # Agregar las filas resueltas (las que tienen datos válidos de Acopio)
+        if filas_a_mantener:
+            df_resuelto = pd.DataFrame(filas_a_mantener)
+            df_final = pd.concat([df_final, df_resuelto], ignore_index=True)
 
-            if filas_liquidacion_sin_match:
-                df_liq_sin_match = pd.DataFrame(filas_liquidacion_sin_match)
-                df_final = pd.concat([df_final, df_liq_sin_match], ignore_index=True)
-        else:
-            df_final = df_merged
+        # Agregar las liquidaciones sin match que estaban en claves múltiples
+        if filas_liquidacion_sin_match:
+            df_liq_sin_match = pd.DataFrame(filas_liquidacion_sin_match)
+            df_final = pd.concat([df_final, df_liq_sin_match], ignore_index=True)
 
         df_sin_resolucion = pd.DataFrame(claves_sin_resolucion)
 
-        print(f"   ✓ Resueltas {len(claves_multiples)} claves múltiples")
+        print(f"   ✓ Claves múltiples procesadas: {len(claves_multiples)}")
+        print(f"   ✓ Claves resueltas: {len(filas_a_mantener)}")
         if len(claves_sin_resolucion) > 0:
-            print(f"   ⚠ {len(claves_sin_resolucion)} claves sin resolución (movidas a No_Match_Liquidacion)")
+            print(f"   ⚠ Claves sin resolución (EXCLUIDAS del resultado): {len(claves_sin_resolucion)}")
+
+            # Calcular totales de litros perdidos
+            if 'Litros_Liquidacion' in df_sin_resolucion.columns:
+                total_litros_liq_perdidos = df_sin_resolucion['Litros_Liquidacion'].sum()
+                total_litros_acopio_perdidos = df_sin_resolucion['Suma_Litros_Acopio'].sum()
+                print(f"   📊 Litros de Liquidación perdidos: {total_litros_liq_perdidos:,.2f}")
+                print(f"   📊 Litros de Acopio perdidos: {total_litros_acopio_perdidos:,.2f}")
 
         return df_final, df_sin_resolucion
 
@@ -1768,7 +1787,24 @@ def guardar_resultados(df_merged, df_sin_resolucion, errores, archivo_resultado,
             )
 
         if len(df_sin_resolucion) > 0:
-            df_sin_resolucion.to_excel(writer, sheet_name='Claves_Multiples_Sin_Resolucion', index=False)
+            # Agregar fila de totales al final
+            total_litros_liq = df_sin_resolucion['Litros_Liquidacion'].sum() if 'Litros_Liquidacion' in df_sin_resolucion.columns else 0
+            total_litros_acopio = df_sin_resolucion['Suma_Litros_Acopio'].sum() if 'Suma_Litros_Acopio' in df_sin_resolucion.columns else 0
+            total_diferencia = df_sin_resolucion['Diferencia_Litros'].sum() if 'Diferencia_Litros' in df_sin_resolucion.columns else 0
+
+            fila_total = pd.DataFrame([{
+                'Clave': '*** TOTAL LITROS PERDIDOS ***',
+                'Filas_en_Acopio': len(df_sin_resolucion),
+                'Litros_Liquidacion': total_litros_liq,
+                'Suma_Litros_Acopio': total_litros_acopio,
+                'Diferencia_Litros': total_diferencia,
+                'Volumenes_Acopio_Individual': '',
+                'Codigo_Predio_Liquidacion': '',
+                'Codigos_Predio_Acopio': ''
+            }])
+
+            df_sin_resolucion_con_total = pd.concat([df_sin_resolucion, fila_total], ignore_index=True)
+            df_sin_resolucion_con_total.to_excel(writer, sheet_name='Claves_Multiples_Sin_Resolucion', index=False)
         else:
             pd.DataFrame({'Mensaje': ['No hay claves múltiples sin resolución']}).to_excel(
                 writer, sheet_name='Claves_Multiples_Sin_Resolucion', index=False

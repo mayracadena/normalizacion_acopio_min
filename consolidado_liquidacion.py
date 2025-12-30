@@ -162,7 +162,7 @@ class ConfiguracionConsolidacion:
 class GestorLogs:
     """Gestiona logs detallados del proceso de consolidación"""
     
-    def __init__(self, nombre_carpeta: str):
+    def __init__(self, nombre_carpeta: str, directorio_salida: str = None):
         self.logs_procesamiento = []
         self.logs_errores = []
         self.filas_eliminadas = []
@@ -172,7 +172,7 @@ class GestorLogs:
         self.errores_tipo_planta = []
         self.errores_nit_comprador = []
         self.errores_usp_no_encontrado = []
-        
+
         self.estadisticas = {
             'archivos_totales': 0,
             'archivos_procesados': 0,
@@ -202,9 +202,16 @@ class GestorLogs:
             'tiempo_inicio': datetime.now(),
             'tiempo_fin': None
         }
-        
+
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.archivo_log = f"CONSOLIDACION_LIQUIDACION_LOG_{timestamp}.log"
+        nombre_archivo_log = f"CONSOLIDACION_LIQUIDACION_LOG_{timestamp}.log"
+
+        # Si se proporciona directorio de salida, guardar el log ahí
+        if directorio_salida:
+            self.archivo_log = os.path.join(directorio_salida, nombre_archivo_log)
+        else:
+            self.archivo_log = nombre_archivo_log
+
         self.logger = self._configurar_logging()
     
     def _configurar_logging(self) -> logging.Logger:
@@ -1659,17 +1666,17 @@ class ProcesadorArchivos:
     def _normalizar_tipo_planta(self, df: pl.DataFrame, filename: str) -> Tuple[pl.DataFrame, int]:
         """Normaliza tipo de planta mediante cruce de NIT proveedor con base de normalización"""
         norm_df = self.configuraciones.norm_tipo_planta_df
-        
+
         if norm_df.empty:
             self.gestor_logs.logger.warning("⚠️ Base de normalización Tipo Planta vacía, saltando normalización")
             df = df.with_columns([
                 pl.lit(None).alias("tipo de planta usp")
             ])
             return df, 0
-        
+
         # Convertir base de normalización a Polars
         norm_pl = pl.from_pandas(norm_df)
-        
+
         # Limpiar NIT proveedor (solo dígitos)
         df = df.with_columns([
             pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA")
@@ -1677,15 +1684,15 @@ class ProcesadorArchivos:
             .str.replace_all(r'[^\d]', '')
             .alias("NIT_PROVEEDOR_LIMPIO")
         ])
-        
-        # Join
+
+        # PASO 1: Join con NIT completo (búsqueda exacta)
         df = df.join(
             norm_pl.select(["NIT", "TIPO DE PLANTA"]),
             left_on="NIT_PROVEEDOR_LIMPIO",
             right_on="NIT",
             how="left"
         )
-        
+
         # Renombrar columna (evitar duplicado)
         if "TIPO DE PLANTA_right" in df.columns:
             df = df.rename({"TIPO DE PLANTA_right": "tipo de planta usp"})
@@ -1693,17 +1700,65 @@ class ProcesadorArchivos:
             df = df.with_columns([
                 pl.lit(None).alias("tipo de planta usp")
             ])
-        
-        # Registrar errores (NITs no encontrados)
+
+        # PASO 2: Búsqueda flexible - intentar sin el último dígito para NITs no encontrados
+        # Identificar registros sin coincidencia
+        sin_coincidencia = df.filter(pl.col("tipo de planta usp").is_null())
+
+        if len(sin_coincidencia) > 0:
+            # Crear versión del NIT sin el último dígito
+            sin_coincidencia = sin_coincidencia.with_columns([
+                pl.col("NIT_PROVEEDOR_LIMPIO")
+                .str.slice(0, pl.col("NIT_PROVEEDOR_LIMPIO").str.len_chars() - 1)
+                .alias("NIT_SIN_DIGITO")
+            ])
+
+            # Intentar join con NIT sin último dígito
+            sin_coincidencia_con_match = sin_coincidencia.join(
+                norm_pl.select(["NIT", "TIPO DE PLANTA"]),
+                left_on="NIT_SIN_DIGITO",
+                right_on="NIT",
+                how="left"
+            )
+
+            # Contar cuántos se encontraron con búsqueda flexible
+            encontrados_flexible = sin_coincidencia_con_match.filter(
+                pl.col("TIPO DE PLANTA_right").is_not_null()
+            )
+            num_encontrados_flexible = len(encontrados_flexible)
+
+            if num_encontrados_flexible > 0:
+                self.gestor_logs.logger.info(
+                    f"🔍 Búsqueda flexible: {num_encontrados_flexible} NITs encontrados sin último dígito en {filename}"
+                )
+
+                # Actualizar los registros encontrados en el dataframe principal
+                # Primero, obtener los índices originales que necesitamos actualizar
+                for row in encontrados_flexible.iter_rows(named=True):
+                    nit_limpio = row["NIT_PROVEEDOR_LIMPIO"]
+                    tipo_planta = row["TIPO DE PLANTA_right"]
+
+                    # Actualizar en df principal
+                    df = df.with_columns([
+                        pl.when(
+                            (pl.col("NIT_PROVEEDOR_LIMPIO") == nit_limpio) &
+                            (pl.col("tipo de planta usp").is_null())
+                        )
+                        .then(pl.lit(tipo_planta))
+                        .otherwise(pl.col("tipo de planta usp"))
+                        .alias("tipo de planta usp")
+                    ])
+
+        # Registrar errores (NITs no encontrados ni con búsqueda exacta ni flexible)
         errores_tipo_planta = df.filter(pl.col("tipo de planta usp").is_null())
         num_errores = len(errores_tipo_planta)
-        
+
         if num_errores > 0:
             self.gestor_logs.logger.warning(
                 f"⚠️ {num_errores} NITs de proveedor no encontrados en NormalizarTipoPlanta en {filename}"
             )
             self.gestor_logs.incrementar_contador('errores_normalizacion_tipo_planta', num_errores)
-            
+
             # Guardar errores para reporte
             for idx in range(min(num_errores, 1000)):
                 row = errores_tipo_planta.row(idx, named=True)
@@ -1711,10 +1766,10 @@ class ProcesadorArchivos:
                     'Archivo': filename,
                     'NIT Proveedor': row.get('NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA', '')
                 })
-        
+
         # Limpiar columna temporal
         df = df.drop("NIT_PROVEEDOR_LIMPIO")
-        
+
         return df, num_errores
 
 
@@ -2961,8 +3016,8 @@ class OrquestadorPrincipal:
             script_dir = os.path.dirname(os.path.abspath(__file__))
             config_dir = os.path.join(script_dir, "config")
 
-            # 4. Inicializar gestor de logs
-            self.gestor_logs = GestorLogs(carpeta_entrada)
+            # 4. Inicializar gestor de logs (se guardará en el mismo directorio de salida)
+            self.gestor_logs = GestorLogs(carpeta_entrada, directorio_salida)
             self.gestor_logs.logger.info("="*80)
             self.gestor_logs.logger.info("INICIANDO SISTEMA DE CONSOLIDACIÓN DE LIQUIDACIÓN")
             self.gestor_logs.logger.info("="*80)
