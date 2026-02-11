@@ -1,7 +1,25 @@
 """
-SISTEMA DE NORMALIZACIÓN DE ARCHIVOS DE LABORATORIO - VERSIÓN 3.1
+SISTEMA DE NORMALIZACIÓN DE ARCHIVOS DE LABORATORIO - VERSIÓN 3.3
 Autor: Sistema de Optimización Técnica
-Fecha: 2025-10-11
+Fecha: 2026-02-04
+
+MEJORAS V3.3:
+- Manejo de NITs igual que en liquidación: floats directos sin conversión a string
+- Detección de tipo de valor (isinstance) antes de limpiar caracteres
+- Manejo de valores especiales en columnas numéricas: '$', 'N/A', 'NA' → 0
+- Previene error: "Invalid value '8600915365.0' for dtype 'str'" en columnas NIT
+
+MEJORAS V3.2.1 (HOTFIX):
+- Conversión selectiva de columnas de fecha a string (no todas las columnas)
+- Manejo seguro de valores float en conversión a string (1094243152.0 -> "1094243152")
+- Previene error: "Invalid value 'X' for dtype 'str'" con valores float
+
+MEJORAS V3.2:
+- Manejo robusto de Timestamps de pandas (fechas ya reconocidas por pandas)
+- Patrones de fecha con texto en español: "15 de septiembre de 2025", "15-Sep-2025"
+- Try-catch específico para errores de conversión int64/dtype
+- Logging mejorado con detalles de errores de conversión
+- Detección proactiva de columnas con valores mixtos (fechas y números)
 
 MEJORAS V3.1:
 - Validación de calidad de datos: detecta archivos con datos inútiles (N/A, 0, vacíos)
@@ -325,7 +343,7 @@ class NormalizadorFechasAvanzado:
     def normalizar(self, valor: any, archivo: str = "", fila: int = 0, columna: str = "") -> Dict[str, any]:
         """Normaliza una fecha usando excepciones y patrones"""
         self.stats['total'] += 1
-        
+
         if pd.isna(valor) or valor == '' or valor is None:
             return {
                 'normalizado': '',
@@ -333,7 +351,38 @@ class NormalizadorFechasAvanzado:
                 'patron': 'nulo',
                 'valido': False
             }
-        
+
+        # NUEVO: Manejar Timestamps de pandas (fechas ya reconocidas por pandas)
+        if isinstance(valor, pd.Timestamp):
+            try:
+                fecha_obj = valor.to_pydatetime()
+                if self.FECHA_MIN <= fecha_obj <= self.FECHA_MAX:
+                    resultado = fecha_obj.strftime('%d/%m/%Y')
+                    self.stats['normalizadas'] += 1
+                    self.gestor_logs.incrementar_contador('normalizaciones_fechas')
+                    return {
+                        'normalizado': resultado,
+                        'metodo': 'Timestamp de pandas',
+                        'patron': 'timestamp_pandas',
+                        'valido': True
+                    }
+                else:
+                    # Timestamp fuera de rango, pero aún lo convertimos
+                    resultado = fecha_obj.strftime('%d/%m/%Y')
+                    return {
+                        'normalizado': resultado,
+                        'metodo': 'Timestamp de pandas (fuera de rango)',
+                        'patron': 'timestamp_pandas',
+                        'valido': False
+                    }
+            except Exception as e:
+                self.gestor_logs.registrar_evento(
+                    "ERROR_TIMESTAMP_PANDAS",
+                    archivo,
+                    f"Error convirtiendo Timestamp en fila {fila+2}, columna {columna}: {str(e)}",
+                    "WARNING"
+                )
+
         valor_str = str(valor).strip()
         
         # 1. Verificar en excepciones Excel (prioridad máxima)
@@ -353,7 +402,9 @@ class NormalizadorFechasAvanzado:
         patrones = [
             ('serial_excel', 'Serial de Excel', self._patron_serial_excel),
             ('aaaa_mm_dd', 'Formato AAAA/MM/DD o AAAA-MM-DD', self._patron_aaaa_mm_dd),
-            ('dd_mm_aa_especial', 'Formato DD_ X _ MM X_ AA_XXXX', self._patron_dd_mm_aa_especial),  # ← NUEVO
+            ('fecha_texto_es', 'Fecha con texto en español', self._patron_fecha_texto_espanol),  # NUEVO
+            ('fecha_mes_abreviado', 'Fecha con mes abreviado', self._patron_mes_abreviado),  # NUEVO
+            ('dd_mm_aa_especial', 'Formato DD_ X _ MM X_ AA_XXXX', self._patron_dd_mm_aa_especial),
             ('dd_mm_aa', 'Formato DD XX MM YY AA YYYY', self._patron_dd_mm_aa),
             ('rango_espacios', 'Rango con espacios', self._patron_rango_espacios),
             ('rango_guion', 'Rango con guión', self._patron_rango_guion),
@@ -503,6 +554,84 @@ class NormalizadorFechasAvanzado:
             except:
                 return None
         
+        return None
+
+    def _patron_fecha_texto_espanol(self, valor: str) -> Optional[str]:
+        """
+        Convierte fechas en formato texto español a DD/MM/YYYY
+
+        Ejemplos:
+        - "15 de septiembre de 2025" → 15/09/2025
+        - "1 de enero de 2024" → 01/01/2024
+        - "31 de diciembre del 2023" → 31/12/2023
+        """
+        meses_es = {
+            'enero': '01', 'febrero': '02', 'marzo': '03', 'abril': '04',
+            'mayo': '05', 'junio': '06', 'julio': '07', 'agosto': '08',
+            'septiembre': '09', 'octubre': '10', 'noviembre': '11', 'diciembre': '12'
+        }
+
+        # Patrón: "15 de septiembre de 2025" o "15 de septiembre del 2025"
+        patron = r'(\d{1,2})\s+de\s+(\w+)\s+de[l]?\s+(\d{4})'
+        match = re.search(patron, valor.lower())
+
+        if match:
+            dia = match.group(1).zfill(2)
+            mes_texto = match.group(2)
+            anio = match.group(3)
+
+            if mes_texto in meses_es:
+                mes = meses_es[mes_texto]
+                resultado = f"{dia}/{mes}/{anio}"
+
+                try:
+                    fecha_obj = datetime.strptime(resultado, '%d/%m/%Y')
+                    if self.FECHA_MIN <= fecha_obj <= self.FECHA_MAX:
+                        return resultado
+                except:
+                    return None
+
+        return None
+
+    def _patron_mes_abreviado(self, valor: str) -> Optional[str]:
+        """
+        Convierte fechas con mes abreviado a DD/MM/YYYY
+
+        Ejemplos:
+        - "15-Sep-2025" → 15/09/2025
+        - "15/Sep/2025" → 15/09/2025
+        - "15 Sep 2025" → 15/09/2025
+        - "15-Ene-2024" → 15/01/2024
+        """
+        meses_abrev = {
+            'ene': '01', 'feb': '02', 'mar': '03', 'abr': '04',
+            'may': '05', 'jun': '06', 'jul': '07', 'ago': '08',
+            'sep': '09', 'oct': '10', 'nov': '11', 'dic': '12',
+            'jan': '01', 'feb': '02', 'mar': '03', 'apr': '04',
+            'may': '05', 'jun': '06', 'jul': '07', 'aug': '08',
+            'sep': '09', 'oct': '10', 'nov': '11', 'dec': '12'
+        }
+
+        # Patrón: "15-Sep-2025" o "15/Sep/2025" o "15 Sep 2025"
+        patron = r'(\d{1,2})[\s/-]([a-zA-Z]{3})[\s/-](\d{4})'
+        match = re.search(patron, valor)
+
+        if match:
+            dia = match.group(1).zfill(2)
+            mes_texto = match.group(2).lower()
+            anio = match.group(3)
+
+            if mes_texto in meses_abrev:
+                mes = meses_abrev[mes_texto]
+                resultado = f"{dia}/{mes}/{anio}"
+
+                try:
+                    fecha_obj = datetime.strptime(resultado, '%d/%m/%Y')
+                    if self.FECHA_MIN <= fecha_obj <= self.FECHA_MAX:
+                        return resultado
+                except:
+                    return None
+
         return None
 
     def _extraer_fechas_de_rango(self, valor: str) -> List[str]:
@@ -945,6 +1074,118 @@ class ProcesadorArchivos:
         
         return True
 
+    def convertir_columnas_fecha_a_string(self, data: pd.DataFrame, archivo: str) -> pd.DataFrame:
+        """
+        NUEVO V3.2.1: Convierte columnas de fecha a string de manera segura
+        Maneja Timestamps, floats, y otros tipos que puedan existir
+        """
+        for columna in self.config.COLUMNAS_FECHAS:
+            if columna not in data.columns:
+                continue
+
+            try:
+                # Convertir cada valor de la columna a string de manera segura
+                data[columna] = data[columna].apply(lambda x: self._valor_a_string_seguro(x))
+
+                self.gestor_logs.registrar_evento(
+                    "CONVERSION_FECHA_STRING",
+                    archivo,
+                    f"Columna '{columna}' convertida a string para procesamiento de fechas",
+                    "DEBUG"
+                )
+
+            except Exception as e:
+                self.gestor_logs.registrar_evento(
+                    "ERROR_CONVERSION_STRING",
+                    archivo,
+                    f"Error convirtiendo columna '{columna}' a string: {str(e)}",
+                    "WARNING",
+                    traceback.format_exc()
+                )
+
+        return data
+
+    def _valor_a_string_seguro(self, valor: any) -> str:
+        """
+        Convierte cualquier valor a string de manera segura
+        Maneja: Timestamp, float, int, str, None, NaN
+        """
+        if pd.isna(valor) or valor is None:
+            return ''
+
+        if isinstance(valor, pd.Timestamp):
+            # Timestamp de pandas -> string DD/MM/YYYY
+            return valor.strftime('%d/%m/%Y')
+
+        if isinstance(valor, (int, float)):
+            # Números (incluidos seriales de Excel) -> string sin decimales innecesarios
+            if isinstance(valor, float):
+                # Si es un float entero (como 1094243152.0), quitar .0
+                if valor == int(valor):
+                    return str(int(valor))
+            return str(valor)
+
+        # Ya es string u otro tipo -> convertir normalmente
+        return str(valor).strip()
+
+    def detectar_columnas_mixtas(self, data: pd.DataFrame, archivo: str) -> List[Dict]:
+        """
+        NUEVO: Detecta columnas que contienen valores mixtos (fechas y números)
+        Esto ayuda a identificar problemas de formato antes de procesar
+        """
+        columnas_problematicas = []
+
+        for columna in data.columns:
+            if columna not in self.config.COLUMNAS_FECHAS and columna not in self.config.COLUMNAS_NUMERICAS:
+                continue
+
+            tipos_encontrados = set()
+            muestras = []
+
+            for idx, valor in data[columna].items():
+                if pd.isna(valor) or valor == '':
+                    continue
+
+                valor_str = str(valor).strip()
+
+                # Detectar si parece fecha
+                if re.search(r'\d{1,2}[/-]\d{1,2}[/-]\d{2,4}', valor_str):
+                    tipos_encontrados.add('fecha')
+                    if len(muestras) < 3:
+                        muestras.append(('fecha', valor_str, idx+2))
+
+                # Detectar si es solo numérico
+                elif valor_str.replace('.', '').replace(',', '').replace('-', '').isdigit():
+                    tipos_encontrados.add('numero')
+                    if len(muestras) < 3:
+                        muestras.append(('numero', valor_str, idx+2))
+
+                # Detectar si es texto
+                elif not valor_str.isdigit():
+                    tipos_encontrados.add('texto')
+                    if len(muestras) < 3:
+                        muestras.append(('texto', valor_str, idx+2))
+
+            # Si hay más de un tipo de dato en la columna, es problemática
+            if len(tipos_encontrados) > 1:
+                tipos_str = ', '.join(tipos_encontrados)
+                muestras_str = ' | '.join([f"Fila {fila}: '{valor}' ({tipo})" for tipo, valor, fila in muestras])
+
+                self.gestor_logs.registrar_evento(
+                    "ADVERTENCIA_COLUMNA_MIXTA",
+                    archivo,
+                    f"Columna '{columna}' contiene valores mixtos: {tipos_str}. Muestras: {muestras_str}",
+                    "WARNING"
+                )
+
+                columnas_problematicas.append({
+                    'columna': columna,
+                    'tipos': list(tipos_encontrados),
+                    'muestras': muestras
+                })
+
+        return columnas_problematicas
+
     def validar_calidad_datos(self, data: pd.DataFrame, file_name: str) -> Tuple[bool, str]:
         """
         NUEVA FUNCIÓN: Valida que el archivo tenga datos útiles y de calidad
@@ -1092,53 +1333,143 @@ class ProcesadorArchivos:
     def normalizar_fechas_columnas(self, data: pd.DataFrame, archivo: str) -> Tuple[pd.DataFrame, List[Dict]]:
         """Normaliza todas las columnas de fecha del DataFrame"""
         errores_fechas = []
-        
+
         for columna in self.config.COLUMNAS_FECHAS:
             if columna not in data.columns:
                 continue
-            
+
             for idx, valor in data[columna].items():
                 if pd.isna(valor) or valor == '':
                     continue
-                
-                resultado = self.normalizador_fechas.normalizar(valor, archivo, idx, columna)
-                
-                if resultado['normalizado'] != str(valor):
-                    data.at[idx, columna] = resultado['normalizado']
-                
-                if not resultado['valido']:
+
+                try:
+                    # Intentar normalizar la fecha
+                    resultado = self.normalizador_fechas.normalizar(valor, archivo, idx, columna)
+
+                    if resultado['normalizado'] != str(valor):
+                        data.at[idx, columna] = resultado['normalizado']
+
+                    if not resultado['valido']:
+                        error_msg = 'Fecha fuera de rango' if resultado['normalizado'] else 'No se pudo normalizar'
+
+                        # Logging mejorado
+                        self.gestor_logs.registrar_evento(
+                            "ERROR_FECHA_NO_NORMALIZADA",
+                            archivo,
+                            f"Columna '{columna}', Fila {idx+2}: '{valor}' → '{resultado['normalizado']}' | Método: {resultado['metodo']} | Error: {error_msg}",
+                            "WARNING"
+                        )
+
+                        errores_fechas.append({
+                            'archivo': archivo,
+                            'columna': columna,
+                            'fila': idx + 2,
+                            'valor_original': str(valor),
+                            'valor_normalizado': resultado['normalizado'],
+                            'metodo': resultado['metodo'],
+                            'patron': resultado.get('patron', 'desconocido'),
+                            'error': error_msg
+                        })
+
+                except Exception as e:
+                    # Capturar errores inesperados durante normalización
+                    error_tipo = type(e).__name__
+                    self.gestor_logs.registrar_evento(
+                        "ERROR_EXCEPCION_FECHA",
+                        archivo,
+                        f"Excepción al normalizar fecha en columna '{columna}', fila {idx+2}: {error_tipo} - {str(e)}",
+                        "ERROR",
+                        traceback.format_exc()
+                    )
+
                     errores_fechas.append({
                         'archivo': archivo,
                         'columna': columna,
                         'fila': idx + 2,
                         'valor_original': str(valor),
-                        'valor_normalizado': resultado['normalizado'],
-                        'metodo': resultado['metodo'],
-                        'error': 'Fecha fuera de rango' if resultado['normalizado'] else 'No se pudo normalizar'
+                        'valor_normalizado': str(valor),
+                        'metodo': 'Error de excepción',
+                        'patron': 'error',
+                        'error': f"{error_tipo}: {str(e)}"
                     })
-        
+
         return data, errores_fechas
 
     def convertir_y_validar_numericas(self, data: pd.DataFrame, archivo: str) -> Tuple[pd.DataFrame, List[Dict], List[Dict]]:
         """Convierte y valida todas las columnas numéricas"""
         errores_conversion = []
         errores_validacion = []
-        
+
         for columna in self.config.COLUMNAS_NUMERICAS:
             if columna not in data.columns:
                 continue
-            
+
             es_nit_cedula = columna in self.config.COLUMNAS_NIT_CEDULA
-            
+
             for idx, valor in data[columna].items():
                 if pd.isna(valor) or valor == '':
                     continue
-                
+
                 valor_original = valor
-                
-                valor_numerico, tipo_error = self.validador_numerico.limpiar_y_convertir(valor, es_nit_cedula)
-                
-                if tipo_error:
+                valor_convertido = None
+                error_occurred = False
+
+                try:
+                    # MEJORADO V3.3: Manejo de NITs igual que en liquidación
+                    # Maneja correctamente floats del Excel (8600915365.0) sin convertir a string primero
+                    if es_nit_cedula:
+                        # Si es string, limpiar caracteres no numéricos (guiones, puntos, espacios)
+                        if isinstance(valor, str):
+                            cleaned_value = re.sub(r'[^\d]', '', str(valor))
+                            if cleaned_value:
+                                valor_convertido = float(cleaned_value)
+                                data.at[idx, columna] = valor_convertido
+                            else:
+                                error_occurred = True
+                        else:
+                            # Si es float/int directo del Excel, usar tal cual
+                            # Ejemplo: 8600915365.0 → 8600915365.0 (sin pasar por string)
+                            valor_convertido = float(valor)
+                            data.at[idx, columna] = valor_convertido
+                    else:
+                        # Para otras columnas numéricas
+                        if isinstance(valor, str):
+                            cleaned_value = str(valor).strip()
+                            # Valores especiales se convierten a 0
+                            if cleaned_value in ['$', '-', '$-', '-$', '$ -', 'NO', ' $ -   ', 'N/A', 'NA']:
+                                valor_convertido = 0
+                                data.at[idx, columna] = valor_convertido
+                            else:
+                                valor_convertido = float(valor)
+                                data.at[idx, columna] = valor_convertido
+                        else:
+                            valor_convertido = float(valor)
+                            data.at[idx, columna] = valor_convertido
+
+                except (ValueError, TypeError) as e:
+                    error_occurred = True
+                    # Logging mejorado
+                    self.gestor_logs.registrar_evento(
+                        "ERROR_CONVERSION_NUMERICA",
+                        archivo,
+                        f"Columna '{columna}', Fila {idx+2}: No se pudo convertir '{valor_original}' a numérico - {str(e)}",
+                        "WARNING"
+                    )
+
+                except Exception as e:
+                    # Capturar errores inesperados
+                    error_occurred = True
+                    error_tipo = type(e).__name__
+                    self.gestor_logs.registrar_evento(
+                        "ERROR_EXCEPCION_CONVERSION",
+                        archivo,
+                        f"Excepción al convertir valor en columna '{columna}', fila {idx+2}: {error_tipo} - {str(e)}",
+                        "ERROR",
+                        traceback.format_exc()
+                    )
+
+                # Si hubo error, registrarlo
+                if error_occurred:
                     errores_conversion.append({
                         'archivo': archivo,
                         'columna': columna,
@@ -1148,30 +1479,28 @@ class ProcesadorArchivos:
                     })
                     self.gestor_logs.incrementar_contador('errores_conversion_numerica')
                     continue
-                
-                if valor_numerico is not None and valor_numerico != valor_original:
-                    data.at[idx, columna] = valor_numerico
-                
-                if columna in self.configuraciones.validaciones and valor_numerico is not None:
+
+                # Validar rangos si corresponde
+                if columna in self.configuraciones.validaciones and valor_convertido is not None:
                     reglas = self.configuraciones.validaciones[columna]
-                    
-                    if valor_numerico == 0:
+
+                    if valor_convertido == 0:
                         if not reglas['permitir_cero']:
                             errores_validacion.append({
                                 'archivo': archivo,
                                 'columna': columna,
                                 'fila': idx + 2,
-                                'valor': valor_numerico,
+                                'valor': valor_convertido,
                                 'tipo_error': 'Cero no permitido',
                                 'error': 'El valor cero no está permitido'
                             })
                     else:
-                        if not (reglas['min'] <= valor_numerico <= reglas['max']):
+                        if not (reglas['min'] <= valor_convertido <= reglas['max']):
                             errores_validacion.append({
                                 'archivo': archivo,
                                 'columna': columna,
                                 'fila': idx + 2,
-                                'valor': valor_numerico,
+                                'valor': valor_convertido,
                                 'tipo_error': 'Fuera de rango',
                                 'error': f"Valor fuera de rango: {reglas['min']} - {reglas['max']}"
                             })
@@ -1221,8 +1550,16 @@ class ProcesadorArchivos:
                     resultado['categoria'] = 'no_compatibles'
                     resultado['error_general'] = f"Hoja '{self.config.HOJA_OBJETIVO}' no encontrada"
                     return resultado
-            
-            data = pd.read_excel(file_path, sheet_name=self.config.HOJA_OBJETIVO, engine='openpyxl')
+
+            # MEJORADO V3.2.1: Leer Excel sin forzar tipos globales
+            # dtype=str causaba error con valores float existentes en Excel
+            # En su lugar, convertiremos columnas específicas después
+            data = pd.read_excel(
+                file_path,
+                sheet_name=self.config.HOJA_OBJETIVO,
+                engine='openpyxl'
+                # No usamos dtype=str para evitar: "Invalid value '1094243152.0' for dtype 'str'"
+            )
             data = data.dropna(how='all').reset_index(drop=True)
             
             if len(data) == 0:
@@ -1240,7 +1577,21 @@ class ProcesadorArchivos:
             data.columns = cabeceros_normalizados
             resultado['cabeceros_normalizados'] = cabeceros_normalizados
             resultado['error_encabezados'] = errores_cabeceros
-            
+
+            # NUEVO V3.2.1: Convertir columnas de fecha a string de manera segura
+            # Esto previene errores de conversión con valores float/Timestamp
+            data = self.convertir_columnas_fecha_a_string(data, file_name)
+
+            # NUEVO: Detectar columnas con valores mixtos
+            columnas_mixtas = self.detectar_columnas_mixtas(data, file_name)
+            if columnas_mixtas:
+                self.gestor_logs.registrar_evento(
+                    "ADVERTENCIA_DATOS_MIXTOS",
+                    file_name,
+                    f"Se detectaron {len(columnas_mixtas)} columnas con valores mixtos que pueden causar errores de conversión",
+                    "WARNING"
+                )
+
             columnas_faltantes = [col for col in self.config.COLUMNAS_CRITICAS if col not in data.columns]
             if columnas_faltantes:
                 resultado['categoria'] = 'no_compatibles'
@@ -1288,6 +1639,30 @@ class ProcesadorArchivos:
                 "INFO"
             )
             
+        except ValueError as e:
+            # Capturar específicamente errores de conversión de tipo (int64, float, etc)
+            error_msg = str(e)
+            if 'dtype' in error_msg.lower() or 'int64' in error_msg.lower() or 'float64' in error_msg.lower():
+                resultado['categoria'] = 'no_compatibles'
+                resultado['error_general'] = f"Error de conversión de tipos: {error_msg}. Posiblemente hay valores de texto en columnas numéricas o fechas mal formateadas."
+                self.gestor_logs.registrar_evento(
+                    "ERROR_CONVERSION_TIPO",
+                    file_name,
+                    f"Error de conversión: {error_msg}",
+                    "ERROR",
+                    f"Detalles: Es posible que haya una columna con valores mixtos (fechas y números) o fechas en columnas numéricas.\n{traceback.format_exc()}"
+                )
+            else:
+                resultado['categoria'] = 'no_compatibles'
+                resultado['error_general'] = f"Error de valor: {error_msg}"
+                self.gestor_logs.registrar_evento(
+                    "ERROR_PROCESAMIENTO",
+                    file_name,
+                    f"Error: {error_msg}",
+                    "ERROR",
+                    traceback.format_exc()
+                )
+
         except Exception as e:
             resultado['categoria'] = 'no_compatibles'
             resultado['error_general'] = f"Error crítico: {str(e)}"
@@ -1298,7 +1673,7 @@ class ProcesadorArchivos:
                 "ERROR",
                 traceback.format_exc()
             )
-        
+
         return resultado
 
 # ============================================================================
@@ -1747,6 +2122,7 @@ def main():
         
         directorio = filedialog.askdirectory(title="Seleccione carpeta con archivos")
         if not directorio:
+            root.destroy()
             return
         
         nombre_carpeta = os.path.basename(directorio)
@@ -1755,7 +2131,7 @@ def main():
         gestor_logs.registrar_evento(
             "INICIO_SISTEMA",
             "SISTEMA",
-            "Sistema V3.1",
+            "Sistema V3.3 - Manejo de NITs igual que liquidación",
             "INFO"
         )
         
@@ -1774,19 +2150,23 @@ def main():
                 "ERROR"
             )
             interfaz.mostrar_error_configuracion(archivos_faltantes)
+            root.destroy()
             return
         
         if not cargador_config.cargar_mapeo_cabeceros():
             messagebox.showerror("Error", "No se pudo cargar mapeo")
+            root.destroy()
             return
-        
+
         if not cargador_config.cargar_validaciones():
             messagebox.showerror("Error", "No se pudo cargar validaciones")
+            root.destroy()
             return
         
         archivos_excel = glob.glob(os.path.join(directorio, "*.xlsx"))
         if not archivos_excel:
             messagebox.showinfo("Información", "No se encontraron archivos Excel")
+            root.destroy()
             return
         
         gestor_logs.logger.info(f"Encontrados {len(archivos_excel)} archivos")
@@ -1807,9 +2187,12 @@ def main():
         generador_reportes.generar_reporte(resultados)
         
         gestor_logs.finalizar_procesamiento()
-        
+
         interfaz.mostrar_mensaje_final(gestor_logs.estadisticas, generador_reportes.nombre_archivo)
-        
+
+        # Cerrar ventana de tkinter para evitar que se quede colgada
+        root.destroy()
+
     except Exception as e:
         if 'gestor_logs' in locals():
             gestor_logs.registrar_evento(
@@ -1820,6 +2203,8 @@ def main():
                 traceback.format_exc()
             )
         messagebox.showerror("Error Crítico", f"Error:\n\n{str(e)}")
+        if 'root' in locals():
+            root.destroy()
 
 if __name__ == "__main__":
     main()
