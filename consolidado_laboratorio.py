@@ -124,12 +124,12 @@ class ConfiguracionConsolidacion:
 class GestorLogs:
     """Gestiona logs detallados del proceso de consolidación"""
     
-    def __init__(self, nombre_carpeta: str):
+    def __init__(self, nombre_carpeta: str, directorio_salida: str = None):
         self.logs_procesamiento = []
         self.logs_errores = []
         self.filas_eliminadas = []
         self.advertencias = []
-        
+
         self.estadisticas = {
             'archivos_totales': 0,
             'archivos_procesados': 0,
@@ -150,9 +150,14 @@ class GestorLogs:
             'tiempo_inicio': datetime.now(),
             'tiempo_fin': None
         }
-        
+
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.archivo_log = f"CONSOLIDACION_LABORATORIO_LOG_{timestamp}.log"
+        nombre_log = f"CONSOLIDACION_LABORATORIO_LOG_{timestamp}.log"
+        if directorio_salida:
+            os.makedirs(directorio_salida, exist_ok=True)
+            self.archivo_log = os.path.join(directorio_salida, nombre_log)
+        else:
+            self.archivo_log = nombre_log
         self.logger = self._configurar_logging()
     
     def _configurar_logging(self) -> logging.Logger:
@@ -1410,7 +1415,8 @@ class ProcesadorArchivos:
         
         # Patrón: NIT-DIVIPOLA-USP-Descripcion-FECHA_INICIO-FECHA_FINAL
         # Permitir cualquier carácter en descripción (incluyendo espacios, acentos, etc.)
-        patron = r"^(?P<NIT>\d+)-(?P<DIVIPOLA>\d+)-(?P<USP>\d+[^-]*)-(.+?)-(?P<FECHA_INICIO>\d{4}-\d{2}-\d{2})-(?P<FECHA_FINAL>\d{4}-\d{2}-\d{2})"
+        # Se usa \s*-\s* para tolerar espacios alrededor de guiones en los primeros campos
+        patron = r"^(?P<NIT>\d+)\s*-\s*(?P<DIVIPOLA>\d+)\s*-\s*(?P<USP>\d+[^-]*?)\s*-\s*(.+?)-(?P<FECHA_INICIO>\d{4}-\d{2}-\d{2})-(?P<FECHA_FINAL>\d{4}-\d{2}-\d{2})"
         m = re.match(patron, filename)
         
         if m:
@@ -1788,9 +1794,10 @@ class GeneradorReportes:
                 f"⚠️ Archivo grande ({num_registros:,} filas) - Generando CSV..."
             )
             csv_path = os.path.join(self.directorio_salida, f"{self.nombre_datos}.csv")
-            df_consolidado.write_csv(csv_path, separator=';')
+            # include_bom=True para que Excel reconozca acentos correctamente
+            df_consolidado.write_csv(csv_path, separator=';', include_bom=True)
             archivos_generados.append(('CSV Datos', csv_path))
-            self.gestor_logs.logger.info(f"✓ CSV generado: {os.path.basename(csv_path)}")
+            self.gestor_logs.logger.info(f"✓ CSV generado (UTF-8 BOM): {os.path.basename(csv_path)}")
         else:
             # Excel
             self.gestor_logs.logger.info(
@@ -1906,9 +1913,10 @@ class ConsolidadorLaboratorio:
         self.carpeta_entrada = carpeta_entrada
         self.archivo_salida = archivo_salida
         self.nombre_carpeta = os.path.basename(carpeta_entrada)
-        
+
         self.config = ConfiguracionConsolidacion()
-        self.gestor_logs = GestorLogs(self.nombre_carpeta)
+        directorio_salida = os.path.dirname(archivo_salida)
+        self.gestor_logs = GestorLogs(self.nombre_carpeta, directorio_salida)
         
         # Cargar configuraciones
         self.configuraciones = CargadorConfiguraciones(
@@ -2250,6 +2258,15 @@ class ConsolidadorLaboratorio:
                     + ("..." if len(columnas_extra) > 5 else "")
                 )
             
+            # Asegurar que todas las columnas sean String para evitar conflictos de tipos
+            columnas_a_convertir = {}
+            for col_name in self.config.COLUMNAS_CONSOLIDADO:
+                if col_name in df.columns:
+                    columnas_a_convertir[col_name] = pl.col(col_name).cast(pl.Utf8, strict=False)
+
+            if columnas_a_convertir:
+                df = df.with_columns(**columnas_a_convertir)
+
             # Seleccionar SOLO las columnas consolidado en el orden correcto
             df_seleccionado = df.select(self.config.COLUMNAS_CONSOLIDADO)
             
