@@ -651,8 +651,17 @@ class ProcesadorCruce:
     def cargar_y_preparar_liquidacion(self, ruta_archivo):
         """Carga el archivo de liquidación y prepara las columnas necesarias"""
         print(f"📂 Cargando archivo de Liquidación: {ruta_archivo}")
-        df = pd.read_excel(ruta_archivo)
+        df = pd.read_excel(ruta_archivo, dtype={'COMPROBANTE DE PAGO': str})
         print(f"   ✓ {len(df):,} filas cargadas")
+
+        # Limpiar COMPROBANTE DE PAGO: remover decimales y preservar como texto
+        if 'COMPROBANTE DE PAGO' in df.columns:
+            df['COMPROBANTE DE PAGO'] = (
+                df['COMPROBANTE DE PAGO']
+                .astype(str)
+                .str.replace(r'\.0$', '', regex=True)
+                .replace('nan', '')
+            )
 
         # Guardar columnas originales
         columnas_originales = df.columns.tolist()
@@ -684,8 +693,17 @@ class ProcesadorCruce:
     def cargar_y_preparar_acopio(self, ruta_archivo):
         """Carga el archivo de acopio y prepara las columnas necesarias"""
         print(f"📂 Cargando archivo de Acopio: {ruta_archivo}")
-        df = pd.read_excel(ruta_archivo)
+        df = pd.read_excel(ruta_archivo, dtype={'COMPROBANTE DE PAGO': str})
         print(f"   ✓ {len(df):,} filas cargadas")
+
+        # Limpiar COMPROBANTE DE PAGO: remover decimales y preservar como texto
+        if 'COMPROBANTE DE PAGO' in df.columns:
+            df['COMPROBANTE DE PAGO'] = (
+                df['COMPROBANTE DE PAGO']
+                .astype(str)
+                .str.replace(r'\.0$', '', regex=True)
+                .replace('nan', '')
+            )
 
         # Guardar columnas originales
         columnas_originales = df.columns.tolist()
@@ -712,15 +730,16 @@ class ProcesadorCruce:
         columnas_finales = df.columns.tolist()
         return df, columnas_originales, columnas_finales
 
-    def resolver_multiples_coincidencias(self, df_merged, df_acopio, df_liquidacion):
+    def resolver_multiples_coincidencias(self, df_merged, df_acopio, df_liquidacion, clave_col='CLAVE_MERGE'):
         """
         Resuelve casos donde hay múltiples filas de Acopio para una misma clave.
         Prioriza coincidencia por volumen exacto (tolerancia 0.01), luego por CÓDIGO DE PREDIO.
         Si no hay resolución, marca la fila de Liquidación como 'right_only'.
+        clave_col: columna usada como llave de agrupación (por defecto 'CLAVE_MERGE').
         """
         print("\n🔍 Analizando coincidencias múltiples...")
 
-        claves_multiples = df_acopio.groupby('CLAVE_MERGE').size()
+        claves_multiples = df_acopio.groupby(clave_col).size()
         claves_multiples = claves_multiples[claves_multiples > 1].index.tolist()
 
         if not claves_multiples:
@@ -738,7 +757,7 @@ class ProcesadorCruce:
         COL_VOL_LIQUIDACION = 'NÚMERO TOTAL DE LITROS COMPRADOS'
 
         for clave in claves_multiples:
-            mask = df_merged['CLAVE_MERGE'] == clave
+            mask = df_merged[clave_col] == clave
             filas_clave = df_merged[mask].copy()
 
             if len(filas_clave) == 0:
@@ -813,7 +832,7 @@ class ProcesadorCruce:
 
         # Reconstruir el DataFrame final
         # SIEMPRE excluir las claves múltiples del merge original
-        mask_simples = ~df_merged['CLAVE_MERGE'].isin(claves_multiples)
+        mask_simples = ~df_merged[clave_col].isin(claves_multiples)
         df_final = df_merged[mask_simples].copy()
 
         # Agregar las filas resueltas (las que tienen datos válidos de Acopio)
@@ -844,8 +863,9 @@ class ProcesadorCruce:
 
     def realizar_cruce(self, df_liquidacion, df_acopio):
         """
-        Realiza el cruce principal usando outer merge con indicator
-        IMPORTANTE: Merge con Acopio primero para mantener orden de columnas
+        Realiza el cruce principal usando outer merge con indicator,
+        seguido de un cruce secundario para registros sin match (por clave parcial).
+        IMPORTANTE: Merge con Acopio primero para mantener orden de columnas.
         """
         print("\n🔗 Realizando cruce de datos...")
 
@@ -861,12 +881,128 @@ class ProcesadorCruce:
 
         print(f"   ✓ Total filas después del merge: {len(df_merged):,}")
 
-        # Resolver múltiples coincidencias
+        # Resolver múltiples coincidencias del match primario
         df_merged, df_sin_resolucion = self.resolver_multiples_coincidencias(
             df_merged, df_acopio, df_liquidacion
         )
 
+        # Marcar tipo de match para los que cruzaron en el primario
+        df_merged['TIPO_MATCH'] = df_merged['_merge'].map(
+            lambda v: 'primario' if v == 'both' else ''
+        )
+
+        # Cruce secundario (sin último segmento de clave) para los sin match
+        df_merged, df_sin_resolucion_sec = self.realizar_cruce_secundario(
+            df_merged, df_acopio, df_liquidacion
+        )
+
+        # Combinar reportes de sin resolución de ambos cruces
+        if len(df_sin_resolucion_sec) > 0:
+            df_sin_resolucion = pd.concat([df_sin_resolucion, df_sin_resolucion_sec], ignore_index=True)
+
         return df_merged, df_sin_resolucion
+
+    def realizar_cruce_secundario(self, df_merged, df_acopio, df_liquidacion):
+        """
+        Match secundario para registros sin coincidencia en el match primario.
+        Usa CLAVE_PARCIAL (CLAVE_MERGE sin el último segmento separado por '|').
+        Los registros que crucen aquí se integran a df_merged con TIPO_MATCH='secundario'.
+        Retorna (df_merged_actualizado, df_sin_resolucion_secundario).
+        """
+        print("\n🔗 Realizando cruce secundario (clave parcial sin último segmento)...")
+
+        # Claves ya resueltas en el match primario
+        claves_ya_resueltas = set(df_merged[df_merged['_merge'] == 'both']['CLAVE_MERGE'])
+
+        # Filtrar originales a registros sin match en el primario
+        acopio_sin_match = df_acopio[~df_acopio['CLAVE_MERGE'].isin(claves_ya_resueltas)].copy()
+        liq_sin_match = df_liquidacion[~df_liquidacion['CLAVE_MERGE'].isin(claves_ya_resueltas)].copy()
+
+        if len(acopio_sin_match) == 0 or len(liq_sin_match) == 0:
+            print("   ℹ No hay registros en uno o ambos lados para cruce secundario")
+            return df_merged, pd.DataFrame()
+
+        print(f"   ℹ Candidatos - Acopio: {len(acopio_sin_match):,}, Liquidación: {len(liq_sin_match):,}")
+
+        # Crear clave parcial (todo antes del último '|')
+        def crear_clave_parcial(clave):
+            s = str(clave) if not pd.isna(clave) else ''
+            if '|' not in s:
+                return ''
+            return '|'.join(s.split('|')[:-1])
+
+        acopio_sin_match['CLAVE_PARCIAL'] = acopio_sin_match['CLAVE_MERGE'].apply(crear_clave_parcial)
+        liq_sin_match['CLAVE_PARCIAL'] = liq_sin_match['CLAVE_MERGE'].apply(crear_clave_parcial)
+
+        # Excluir filas cuya clave parcial sea vacía (clave sin '|' no tiene segmento final)
+        acopio_sin_match = acopio_sin_match[acopio_sin_match['CLAVE_PARCIAL'] != ''].copy()
+        liq_sin_match = liq_sin_match[liq_sin_match['CLAVE_PARCIAL'] != ''].copy()
+
+        if len(acopio_sin_match) == 0 or len(liq_sin_match) == 0:
+            print("   ℹ No hay registros con clave parcial válida para cruce secundario")
+            return df_merged, pd.DataFrame()
+
+        # Merge secundario en CLAVE_PARCIAL
+        # CLAVE_MERGE no es la llave de join aquí, por lo que obtendrá sufijos
+        df_sec = pd.merge(
+            acopio_sin_match,
+            liq_sin_match,
+            on='CLAVE_PARCIAL',
+            how='outer',
+            indicator=True,
+            suffixes=('_acopio', '_liquidacion')
+        )
+
+        print(f"   ✓ Total filas en merge secundario: {len(df_sec):,}")
+
+        # Resolver múltiples coincidencias secundarias (agrupando por CLAVE_PARCIAL)
+        df_sec, df_sin_res_sec = self.resolver_multiples_coincidencias(
+            df_sec, acopio_sin_match, liq_sin_match, clave_col='CLAVE_PARCIAL'
+        )
+
+        # Separar matches secundarios de los que siguen sin match
+        df_sec_both = df_sec[df_sec['_merge'] == 'both'].copy()
+
+        if len(df_sec_both) == 0:
+            print("   ℹ No se encontraron coincidencias en el cruce secundario")
+            return df_merged, df_sin_res_sec
+
+        # Normalizar CLAVE_MERGE: usar la de acopio (si existe), si no la de liquidación
+        col_cm_acopio = 'CLAVE_MERGE_acopio' if 'CLAVE_MERGE_acopio' in df_sec_both.columns else 'CLAVE_MERGE'
+        col_cm_liq = 'CLAVE_MERGE_liquidacion' if 'CLAVE_MERGE_liquidacion' in df_sec_both.columns else None
+
+        if col_cm_acopio in df_sec_both.columns:
+            df_sec_both['CLAVE_MERGE'] = df_sec_both[col_cm_acopio].fillna(
+                df_sec_both[col_cm_liq] if col_cm_liq and col_cm_liq in df_sec_both.columns else pd.Series(dtype=str)
+            )
+            cols_a_drop = [c for c in ['CLAVE_MERGE_acopio', 'CLAVE_MERGE_liquidacion', 'CLAVE_PARCIAL'] if c in df_sec_both.columns]
+            df_sec_both = df_sec_both.drop(columns=cols_a_drop)
+
+        df_sec_both['TIPO_MATCH'] = 'secundario'
+
+        # Claves acopio y liquidación que ahora tienen match secundario
+        claves_acopio_sec = set()
+        claves_liq_sec = set()
+        if col_cm_acopio in df_sec[df_sec['_merge'] == 'both'].columns:
+            claves_acopio_sec = set(df_sec[df_sec['_merge'] == 'both'][col_cm_acopio].dropna())
+        if col_cm_liq and col_cm_liq in df_sec[df_sec['_merge'] == 'both'].columns:
+            claves_liq_sec = set(df_sec[df_sec['_merge'] == 'both'][col_cm_liq].dropna())
+
+        # Eliminar de df_merged las filas que ahora cruzan secundariamente
+        mask_eliminar = (
+            ((df_merged['_merge'] == 'left_only') & (df_merged['CLAVE_MERGE'].isin(claves_acopio_sec))) |
+            ((df_merged['_merge'] == 'right_only') & (df_merged['CLAVE_MERGE'].isin(claves_liq_sec)))
+        )
+        df_merged = df_merged[~mask_eliminar].copy()
+
+        # Agregar los matches secundarios
+        df_merged = pd.concat([df_merged, df_sec_both], ignore_index=True)
+
+        print(f"   ✓ Coincidencias secundarias encontradas: {len(df_sec_both):,}")
+        if len(df_sin_res_sec) > 0:
+            print(f"   ⚠ Claves secundarias sin resolución: {len(df_sin_res_sec):,}")
+
+        return df_merged, df_sin_res_sec
 
     def calcular_comparaciones(self, df):
         """
@@ -1579,6 +1715,14 @@ def generar_resumen_original(df_merged):
 
     total_coincidencias = len(coincidencias)
 
+    # Desglose por tipo de match (primario / secundario)
+    if 'TIPO_MATCH' in df_merged.columns:
+        total_primario = (coincidencias['TIPO_MATCH'] == 'primario').sum()
+        total_secundario = (coincidencias['TIPO_MATCH'] == 'secundario').sum()
+    else:
+        total_primario = total_coincidencias
+        total_secundario = 0
+
     if total_coincidencias > 0:
         vol_igual = (coincidencias['Vol_Comparado'] == 'igual').sum()
         vol_mas = (coincidencias['Vol_Comparado'] == 'más').sum()
@@ -1597,6 +1741,8 @@ def generar_resumen_original(df_merged):
     resumen = pd.DataFrame({
         'Métrica': [
             'Total Coincidencias',
+            '  → Match primario (clave exacta)',
+            '  → Match secundario (clave parcial sin último segmento)',
             'Total No Coincidencias (Acopio)',
             'Total No Coincidencias (Liquidación)',
             '',
@@ -1613,6 +1759,8 @@ def generar_resumen_original(df_merged):
         ],
         'Cantidad': [
             total_coincidencias,
+            total_primario,
+            total_secundario,
             len(no_match_acopio),
             len(no_match_liquidacion),
             '',
@@ -1629,6 +1777,8 @@ def generar_resumen_original(df_merged):
         ],
         'Porcentaje': [
             '100%',
+            f"{total_primario / total_coincidencias * 100:.1f}%" if total_coincidencias > 0 else 'N/A',
+            f"{total_secundario / total_coincidencias * 100:.1f}%" if total_coincidencias > 0 else 'N/A',
             f"{len(no_match_acopio) / len(df_merged) * 100:.1f}%",
             f"{len(no_match_liquidacion) / len(df_merged) * 100:.1f}%",
             '',

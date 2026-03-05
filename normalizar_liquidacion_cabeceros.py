@@ -1317,11 +1317,10 @@ class ProcesadorArchivos:
                 )
                 return resultado
 
-            # Leer datos del Excel (converters para evitar conversión automática de fechas)
+            # Leer datos del Excel con dtype=str para preservar ceros iniciales (ej: COMPROBANTE DE PAGO)
             try:
-                # Crear diccionario de converters para columnas de fecha
-                converters = {col: str for col in self.config.COLUMNAS_FECHAS}
-                data = pd.read_excel(file_path, sheet_name=self.config.HOJA_OBJETIVO, engine='openpyxl', converters=converters)
+                data = pd.read_excel(file_path, sheet_name=self.config.HOJA_OBJETIVO, engine='openpyxl',
+                                     dtype=str, na_values=[''], keep_default_na=False)
             except Exception as e:
                 resultado['categoria'] = 'no_compatibles'
                 resultado['error_general'] = f"Error al leer datos del Excel: {str(e)}"
@@ -1350,7 +1349,7 @@ class ProcesadorArchivos:
             data.columns = cabeceros_normalizados
             resultado['cabeceros_normalizados'] = cabeceros_normalizados
             resultado['error_encabezados'] = errores_cabeceros
-            
+
             # Validar columnas críticas presentes
             columnas_faltantes = [col for col in self.config.COLUMNAS_CRITICAS if col not in data.columns]
             if columnas_faltantes:
@@ -1416,6 +1415,10 @@ class ProcesadorArchivos:
             for columna in self.config.COLUMNAS_FECHAS:
                 if columna in data.columns:
                     data[columna] = data[columna].astype(str)
+
+            # Asegurar COMPROBANTE DE PAGO como texto (preservar ceros iniciales al escribir)
+            if 'COMPROBANTE DE PAGO' in data.columns:
+                data['COMPROBANTE DE PAGO'] = data['COMPROBANTE DE PAGO'].astype(str).replace('nan', '')
 
             # Guardar archivo procesado
             with pd.ExcelWriter(file_path, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:

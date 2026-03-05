@@ -1156,6 +1156,46 @@ class ProcesadorArchivos:
             df_pandas.columns = df_pandas.columns.str.strip()
             self.gestor_logs.logger.debug(f"   • Nombres de columnas normalizados (espacios eliminados)")
 
+            # 2.6 Deduplicar columnas con el mismo nombre base
+            # Cuando el Excel tiene columnas duplicadas, pandas las renombra agregando un número
+            # al final: col, col.1, col.2, ... (con punto) o col1, col2, ... (sin punto).
+            # Estrategia: para cada columna, intentar quitar el sufijo numérico final y verificar
+            # que el nombre resultante exista como OTRA columna en el DataFrame.
+            # Así se evitan falsos positivos como "PROMEDIO MÓVIL % RCS/ml X 1000"
+            # donde el 1000 es parte del nombre real, no un sufijo.
+            all_col_strs = set(str(c) for c in df_pandas.columns)
+            grupos_cols = {}  # base -> [base, variante1, variante2, ...]
+
+            for col in df_pandas.columns:
+                col_str = str(col)
+                # Intentar quitar sufijo numérico final (con o sin punto antes del número)
+                candidato_base = re.sub(r'\.?\d+$', '', col_str)
+                if (candidato_base               # no quedó vacío
+                        and candidato_base != col_str   # sí se quitó algo
+                        and candidato_base in all_col_strs):  # la base existe como columna real
+                    if candidato_base not in grupos_cols:
+                        grupos_cols[candidato_base] = [candidato_base]
+                    if col_str not in grupos_cols[candidato_base]:
+                        grupos_cols[candidato_base].append(col_str)
+
+            duplicados = {base: cols for base, cols in grupos_cols.items() if len(cols) > 1}
+
+            if duplicados:
+                for base, cols in duplicados.items():
+                    # Coalescer: primer valor no nulo entre todas las columnas duplicadas
+                    df_pandas[base] = df_pandas[cols[0]]
+                    for col_dup in cols[1:]:
+                        df_pandas[base] = df_pandas[base].fillna(df_pandas[col_dup])
+                    # Eliminar las columnas con sufijo numerado (.1, .2, 1, 2, ...)
+                    df_pandas = df_pandas.drop(columns=[c for c in cols if c != base])
+
+                detalle_dup = ', '.join(
+                    f'"{base}" ({len(cols)} veces)' for base, cols in duplicados.items()
+                )
+                self.gestor_logs.logger.warning(
+                    f"   ⚠ Columnas duplicadas consolidadas: {detalle_dup}"
+                )
+
             # 3. Convertir a Polars
             try:
                 df = pl.from_pandas(df_pandas)
@@ -2165,6 +2205,15 @@ class GeneradorReportes:
                             self.gestor_logs.logger.warning(f"   ⚠️  {len(perdidos)} valores no pudieron convertirse a numérico")
                             self.gestor_logs.logger.warning(f"   Ejemplos de valores perdidos: {perdidos.head(10).tolist()}")
 
+            # Asegurar COMPROBANTE DE PAGO como texto sin decimales (preservar ceros iniciales)
+            if 'COMPROBANTE DE PAGO' in df_pandas.columns:
+                df_pandas['COMPROBANTE DE PAGO'] = (
+                    df_pandas['COMPROBANTE DE PAGO']
+                    .astype(str)
+                    .str.replace(r'\.0$', '', regex=True)
+                    .replace('nan', '')
+                )
+
             # Crear columna "Identificacion Acopio"
             self.gestor_logs.logger.info("Creando columna 'Identificacion Acopio'...")
 
@@ -2195,9 +2244,8 @@ class GeneradorReportes:
                 df_pandas['COMPROBANTE DE PAGO'].fillna('').astype(str) + '|' +
                 segundo_segmento + '|' +
                 df_pandas['NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA'].fillna('').astype(str) + '|' +
-                df_pandas['Extracted_periodo_liquidacion_archivo'].fillna('').astype(str) 
-                # + '|' +
-                # df_pandas['NÚMERO TOTAL DE LITROS COMPRADOS'].fillna('').astype(str)
+                df_pandas['Extracted_periodo_liquidacion_archivo'].fillna('').astype(str) + '|' +
+                df_pandas['NÚMERO TOTAL DE LITROS COMPRADOS'].fillna('').apply(lambda x: str(int(float(x))) if x != '' else '')
             )
 
             self.gestor_logs.logger.info("   ✅ Columna 'Identificacion Acopio' creada exitosamente")
