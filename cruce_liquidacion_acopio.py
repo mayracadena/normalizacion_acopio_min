@@ -23,6 +23,91 @@ import sys
 # ============================================================================
 FACTOR_CONVERSION = 10.32  # Factor fijo para cálculos de calidad
 
+# Columnas de salida para CONSOLIDADO_CRUCE y RESULTADO_CRUCE (orden definitivo).
+# Solo estas columnas aparecen en los archivos Excel de salida; cualquier columna
+# extra es descartada automáticamente.
+COLUMNAS_SALIDA = [
+    'CLAVE_MERGE',
+    'periodo-archivo',
+    'PERIODO REPORTE (Año)',
+    'PERIODO REPORTE (mes)',
+    'CORECCION TIPO DE PROVEEDOR',
+    'CÓDIGO DE PREDIO NormalizarIdentificador',
+    'DEPARTAMENTO_predio_norm NormalizarIdentificador',
+    'MUNICIPIO_predio_norm NormalizarIdentificador',
+    'DESTINO CENTRO DE ACOPIO',
+    'VEHICULO UTILIZADO HASTA EL CENTRO DE ACOPIO',
+    'RANGO EN (KM) HASTA EL CENTRO DE ACOPIO',
+    'DESTINO PLANTA PROCESADORA',
+    'VEHICULO UTILIZADO HASTA LA PLANTA PROCESADORA',
+    'RANGO EN (KM) HASTA LA PLANTA PROCESADORA',
+    'Suma de Vol. Recibido DE LECHE CRUDA (Lts)',
+    'COMPROBANTE DE PAGO',
+    'NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA',
+    'NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA',
+    'DEPARTAMENTO DEL PREDIO',
+    'MUNICIPIO DEL PREDIO',
+    'VEREDA DEL PREDIO',
+    'CÓDIGO DE PREDIO',
+    'TIPO DE PROVEEDOR',
+    'PERIODO LIQUIDADO',
+    'FECHA DE LIQUIDACIÓN',
+    'PROMEDIO MÓVIL % PROTEÍNA',
+    'PROMEDIO MÓVIL % GRASA',
+    'PROMEDIO MÓVIL % SOLIDOS TOTALES',
+    'PROMEDIO MÓVIL % UFC/ML X 1000',
+    'PROMEDIO MÓVIL % RCS/ML X 1000',
+    'CERTIFICACIÓN HATO LIBRE DE TUBERCULOSIS ($/LT)',
+    'CERTIFICACIÓN HATO LIBRE DE BRUCELOSIS ($/LT)',
+    'HATO CERTIFICADO EN BPG ($/LT)',
+    'CERTIFICACIÓN NTC 6550 (SI/NO)',
+    'CONCEPTO DE PAGO',
+    'BONIFICACIÓN POR FRIO ($/LT)',
+    'BONIFICACIONES HIGIÉNICAS ($/LT)',
+    'BONIFICACIONES VOLUNTARIAS ($/LT)',
+    'DESCUENTO POR TRANSPORTE ($/LT)',
+    'PRECIO PAGADO CALIDAD COMPOSICIONAL POR LITRO DE LECHE CRUDA ($/LT)',
+    'PRECIO POR LITRO DE LECHE CRUDA RESOLUCION 017 DE 2012 ($/LT)',
+    'NÚMERO TOTAL DE LITROS COMPRADOS',
+    'CUOTA DE FOMENTO GANADERO Y LECHERO (CFGL) LEY 89 DE 1993',
+    'TOTAL A PAGAR ($)',
+    'Extracted_NIT',
+    'Extracted_divipola',
+    'Extracted_usp_codigo',
+    'Extracted_fecha_inicio',
+    'Extracted_fecha_final',
+    'Source.Name',
+    'TIPO DE PROVEEDOR FINAL',
+    'Fecha Inicio Periodo Validada',
+    'Fecha Fin Periodo Validada',
+    'diferencia_vol',
+    'Vol_Comparado',
+    'Depto_Igual',
+    'Muni_Igual',
+    'DEPARTAMENTO_USADO',
+    'MUNICIPIO_USADO',
+    'REGION_CALCULADA',
+    'VOLUMEN_FINAL',
+    'TIPO VEHICULO normalizado adoptado',
+    'DISTANCIA_TOTAL_KM',
+    'BONIFICACION_UFC_NORMA',
+    'COMPARACION_BONIF_UFC',
+    'PRECIO PROMEDIO NACIONAL',
+    'concepto proteina multiplicacion',
+    'precio_gramo_proteína_región',
+    'concepto grasa multiplicacion',
+    'precio_gramo_grasa_región',
+    'solidos totales multiplicacion',
+    'precio_gramo_sólidos_región',
+    'PRECIO_CONCEPTO_CALCULADO',
+    'OBSERVACIONES',
+]
+
+def _aplicar_columnas_salida(df: 'pd.DataFrame') -> 'pd.DataFrame':
+    """Filtra y ordena el DataFrame según COLUMNAS_SALIDA. Omite las que no existan."""
+    orden = [c for c in COLUMNAS_SALIDA if c in df.columns]
+    return df[orden]
+
 # Mapeo de nombres de columnas según especificación
 COLUMNAS = {
     # Departamentos
@@ -727,6 +812,41 @@ class ProcesadorCruce:
         else:
             print(f"   ⚠ Advertencia: No se encontró la columna '{COLUMNAS['VEHICULO_ACOPIO']}'")
 
+        # Normalizar tipo de vehículo hasta la planta procesadora
+        print("   ✓ Normalizando tipo de vehículo planta procesadora...")
+        if COLUMNAS['VEHICULO_PLANTA'] in df.columns:
+            df['TIPO VEHICULO PLANTA PROCESADORA normalizado'] = df[COLUMNAS['VEHICULO_PLANTA']].apply(
+                lambda x: self.config.normalizar_vehiculo(x)
+            )
+        else:
+            print(f"   ⚠ Advertencia: No se encontró la columna '{COLUMNAS['VEHICULO_PLANTA']}'")
+
+        # Columna adoptada: usa ACOPIO normalizado como base; si es inválido, intenta PLANTA PROCESADORA normalizado;
+        # si PLANTA PROCESADORA también es inválido, conserva el valor de ACOPIO normalizado.
+        print("   ✓ Calculando TIPO VEHICULO normalizado adoptado...")
+        col_acopio = 'TIPO VEHICULO ACOPIO normalizado'
+        col_planta = 'TIPO VEHICULO PLANTA PROCESADORA normalizado'
+        _invalidos = {'N/A', 'NO NORMALIZADO', ''}
+
+        def _es_invalido(val):
+            if val is None or (isinstance(val, float) and pd.isna(val)):
+                return True
+            return str(val).strip().upper() in _invalidos
+
+        def _adoptar_vehiculo(row):
+            val_acopio = row.get(col_acopio)
+            if not _es_invalido(val_acopio):
+                return val_acopio
+            val_planta = row.get(col_planta) if col_planta in row.index else None
+            if not _es_invalido(val_planta):
+                return val_planta
+            return val_acopio
+
+        if col_acopio in df.columns:
+            df['TIPO VEHICULO normalizado adoptado'] = df.apply(_adoptar_vehiculo, axis=1)
+        else:
+            print(f"   ⚠ Advertencia: No se encontró la columna '{col_acopio}' para calcular adoptado")
+
         columnas_finales = df.columns.tolist()
         return df, columnas_originales, columnas_finales
 
@@ -773,7 +893,7 @@ class ProcesadorCruce:
             # CRITERIO 1: Coincidencia por volumen (con tolerancia de 0.01)
             if vol_liq is not None and pd.notna(vol_liq) and COL_VOL_ACOPIO in filas_clave.columns:
                 filas_clave['vol_acopio_numeric'] = pd.to_numeric(filas_clave[COL_VOL_ACOPIO], errors='coerce')
-                filas_clave['diferencia_vol'] = abs(filas_clave['vol_acopio_numeric'] - vol_liq)
+                filas_clave['diferencia_vol'] = filas_clave['vol_acopio_numeric'] - vol_liq
 
                 coincide_volumen = filas_clave[filas_clave['diferencia_vol'] <= TOLERANCIA_VOLUMEN]
 
@@ -1058,9 +1178,6 @@ class ProcesadorCruce:
         # Paso 1: Región y Volumen
         df_pl = self.paso1_region_volumen(df_pl)
 
-        # Paso 1.5: Crear columnas multiplicadas por VOLUMEN_FINAL
-        df_pl = self.paso1_5_columnas_multiplicadas(df_pl)
-
         # Paso 2: Precio según concepto
         df_pl = self.paso2_precio_concepto(df_pl)
 
@@ -1235,73 +1352,102 @@ class ProcesadorCruce:
         return df
 
     def paso2_precio_concepto(self, df: pl.DataFrame) -> pl.DataFrame:
-        """PASO 2: Calcular PRECIO_CONCEPTO_CALCULADO según CONCEPTO DE PAGO"""
+        """PASO 2: Calcular PRECIO_CONCEPTO_CALCULADO y columnas de detalle por concepto"""
         print("\n🔄 PASO 2: Calculando Precio según Concepto de Pago...")
 
         precios_calculados = []
         errores_precio = []
 
+        # Nuevas columnas de detalle (None cuando el concepto no aplica)
+        col_precio_promedio_nacional   = []
+        col_prot_multiplicacion        = []
+        col_precio_gramo_proteina      = []
+        col_grasa_multiplicacion       = []
+        col_precio_gramo_grasa         = []
+        col_solidos_multiplicacion     = []
+        col_precio_gramo_solidos       = []
+
         for idx, fila in enumerate(df.iter_rows(named=True)):
             concepto = str(fila.get(COLUMNAS['CONCEPTO_PAGO'], '')).upper().strip()
             region = fila['REGION_CALCULADA']
             precio = None
-            error = None
+
+            # Inicializar detalle de esta fila en None
+            ppn = None
+            prot_mult = None; p_gramo_prot = None
+            grasa_mult = None; p_gramo_grasa = None
+            sol_mult = None;   p_gramo_sol = None
 
             # CASO A: Precio Promedio Nacional
             if 'PRECIO PROMEDIO NACIONAL' in concepto:
                 proteina = fila.get(COLUMNAS['PROTEINA'])
-                grasa = fila.get(COLUMNAS['GRASA'])
-                solidos = fila.get(COLUMNAS['SOLIDOS'])
-                ufc = fila.get(COLUMNAS['UFC'])
-                rcs = fila.get(COLUMNAS['RCS'])
+                grasa    = fila.get(COLUMNAS['GRASA'])
+                solidos  = fila.get(COLUMNAS['SOLIDOS'])
+                ufc      = fila.get(COLUMNAS['UFC'])
+                rcs      = fila.get(COLUMNAS['RCS'])
 
                 tiene_datos_calidad = any([
                     proteina and not pd.isna(proteina) and proteina != 0,
-                    grasa and not pd.isna(grasa) and grasa != 0,
-                    solidos and not pd.isna(solidos) and solidos != 0,
-                    ufc and not pd.isna(ufc) and ufc != 0,
-                    rcs and not pd.isna(rcs) and rcs != 0,
+                    grasa    and not pd.isna(grasa)    and grasa    != 0,
+                    solidos  and not pd.isna(solidos)  and solidos  != 0,
+                    ufc      and not pd.isna(ufc)      and ufc      != 0,
+                    rcs      and not pd.isna(rcs)      and rcs      != 0,
                 ])
 
                 if tiene_datos_calidad:
-                    error = "ERROR: Precio Nacional con datos de calidad"
                     errores_precio.append({
                         'Fila': idx + 1,
                         'Tipo_Error': 'PRECIO_NACIONAL_CON_CALIDAD',
-                        'Detalle': error
+                        'Detalle': "ERROR: Precio Nacional con datos de calidad"
                     })
 
-                # Obtener precio desde la hoja PRECIO PROMEDIO NACIONAL basado en fecha
                 fecha_inicio = fila.get(COLUMNAS['FECHA_INICIO'])
                 precio = self.config.obtener_precio_promedio_nacional(fecha_inicio)
+                ppn = precio
 
             # CASO B: Proteína y Grasa
             elif 'PROTEINA' in concepto and 'GRASA' in concepto:
                 proteina = fila.get(COLUMNAS['PROTEINA'])
-                grasa = fila.get(COLUMNAS['GRASA'])
+                grasa    = fila.get(COLUMNAS['GRASA'])
 
                 if proteina and grasa and region != "SIN CLASIFICAR":
-                    precio_prot = self.config.obtener_precio_gramo('PROTEÍNA', region)
-                    precio_grasa = self.config.obtener_precio_gramo('GRASA', region)
+                    p_gramo_prot  = self.config.obtener_precio_gramo('PROTEÍNA',   region)
+                    p_gramo_grasa = self.config.obtener_precio_gramo('GRASA',      region)
 
-                    if precio_prot and precio_grasa:
-                        precio = (proteina * FACTOR_CONVERSION * precio_prot) + \
-                                (grasa * FACTOR_CONVERSION * precio_grasa)
+                    if p_gramo_prot and p_gramo_grasa:
+                        prot_mult  = proteina * FACTOR_CONVERSION
+                        grasa_mult = grasa    * FACTOR_CONVERSION
+                        precio = (prot_mult * p_gramo_prot) + (grasa_mult * p_gramo_grasa)
 
             # CASO C: Sólidos Totales
             elif 'SOLIDOS TOTALES' in concepto:
                 solidos = fila.get(COLUMNAS['SOLIDOS'])
 
                 if solidos and region != "SIN CLASIFICAR":
-                    precio_solidos = self.config.obtener_precio_gramo('SÓLIDOS TOTALES', region)
+                    p_gramo_sol = self.config.obtener_precio_gramo('SÓLIDOS TOTALES', region)
 
-                    if precio_solidos:
-                        precio = solidos * FACTOR_CONVERSION * precio_solidos
+                    if p_gramo_sol:
+                        sol_mult = solidos * FACTOR_CONVERSION
+                        precio   = sol_mult * p_gramo_sol
 
             precios_calculados.append(precio)
+            col_precio_promedio_nacional.append(ppn)
+            col_prot_multiplicacion.append(prot_mult)
+            col_precio_gramo_proteina.append(p_gramo_prot)
+            col_grasa_multiplicacion.append(grasa_mult)
+            col_precio_gramo_grasa.append(p_gramo_grasa)
+            col_solidos_multiplicacion.append(sol_mult)
+            col_precio_gramo_solidos.append(p_gramo_sol)
 
         df = df.with_columns([
-            pl.Series('PRECIO_CONCEPTO_CALCULADO', precios_calculados)
+            pl.Series('PRECIO_CONCEPTO_CALCULADO',          precios_calculados),
+            pl.Series('PRECIO PROMEDIO NACIONAL',           col_precio_promedio_nacional),
+            pl.Series('concepto proteina multiplicacion',   col_prot_multiplicacion),
+            pl.Series('precio_gramo_proteína_región',       col_precio_gramo_proteina),
+            pl.Series('concepto grasa multiplicacion',      col_grasa_multiplicacion),
+            pl.Series('precio_gramo_grasa_región',          col_precio_gramo_grasa),
+            pl.Series('solidos totales multiplicacion',     col_solidos_multiplicacion),
+            pl.Series('precio_gramo_sólidos_región',        col_precio_gramo_solidos),
         ])
 
         print(f"   ✓ Precios calculados: {len([p for p in precios_calculados if p is not None]):,} registros")
@@ -1335,9 +1481,7 @@ class ProcesadorCruce:
             distancia_total = rango_acopio + rango_planta
             distancias_totales.append(distancia_total)
 
-            vehiculo = fila.get(COLUMNAS['VEHICULO_ACOPIO'])
-            if not vehiculo or pd.isna(vehiculo):
-                vehiculo = fila.get(COLUMNAS['VEHICULO_PLANTA'])
+            vehiculo = fila.get('TIPO VEHICULO normalizado adoptado')
 
             region = fila['REGION_CALCULADA']
             tarifa_tabla = None
@@ -1849,6 +1993,9 @@ def generar_consolidado(df_merged, archivo_consolidado):
     if '_merge' in df_consolidado.columns:
         df_consolidado = df_consolidado.drop(columns=['_merge'])
 
+    # Aplicar columnas de salida (filtro + orden)
+    df_consolidado = _aplicar_columnas_salida(df_consolidado)
+
     # Guardar en Excel con una sola hoja
     with pd.ExcelWriter(archivo_consolidado, engine='openpyxl') as writer:
         df_consolidado.to_excel(writer, sheet_name='CONSOLIDADO', index=False)
@@ -1861,8 +2008,7 @@ def generar_consolidado(df_merged, archivo_consolidado):
     return archivo_consolidado
 
 
-def guardar_resultados(df_merged, df_sin_resolucion, errores, archivo_resultado, archivo_resumen,
-                       columnas_acopio, columnas_liquidacion):
+def guardar_resultados(df_merged, df_sin_resolucion, errores, archivo_resultado, archivo_resumen):
     """Guarda los archivos de resultado"""
     print("\n💾 Guardando archivos de resultados...")
 
@@ -1875,14 +2021,10 @@ def guardar_resultados(df_merged, df_sin_resolucion, errores, archivo_resultado,
     if len(coincidencias) > 0:
         coincidencias = coincidencias.drop(columns=['_merge'])
 
-    # Filtrar columnas de no_match
-    if len(no_match_acopio) > 0:
-        cols_acopio_disponibles = [col for col in columnas_acopio if col in no_match_acopio.columns]
-        no_match_acopio = no_match_acopio[cols_acopio_disponibles].copy()
-
-    if len(no_match_liquidacion) > 0:
-        cols_liq_disponibles = [col for col in columnas_liquidacion if col in no_match_liquidacion.columns]
-        no_match_liquidacion = no_match_liquidacion[cols_liq_disponibles].copy()
+    # Aplicar columnas de salida (filtro + orden) en todas las hojas
+    coincidencias      = _aplicar_columnas_salida(coincidencias)
+    no_match_acopio    = _aplicar_columnas_salida(no_match_acopio)
+    no_match_liquidacion = _aplicar_columnas_salida(no_match_liquidacion)
 
     # ARCHIVO 1: Resultado del cruce
     with pd.ExcelWriter(archivo_resultado, engine='openpyxl') as writer:
@@ -2256,7 +2398,7 @@ def main():
         interfaz.agregar_log(texto_logs, "=" * 60, ventana_progreso)
         interfaz.agregar_log(texto_logs, "📂 PASO 1/7: Cargando archivo de Liquidación", ventana_progreso)
         interfaz.agregar_log(texto_logs, f"   Archivo: {Path(archivo_liquidacion).name}", ventana_progreso)
-        df_liquidacion, cols_orig_liq, cols_final_liq = procesador.cargar_y_preparar_liquidacion(archivo_liquidacion)
+        df_liquidacion, cols_orig_liq, _ = procesador.cargar_y_preparar_liquidacion(archivo_liquidacion)
         interfaz.agregar_log(texto_logs, f"   ✓ {len(df_liquidacion):,} filas cargadas", ventana_progreso)
 
         # Paso 2: Cargar acopio
@@ -2266,7 +2408,7 @@ def main():
         interfaz.agregar_log(texto_logs, "", ventana_progreso)
         interfaz.agregar_log(texto_logs, "📂 PASO 2/7: Cargando archivo de Acopio", ventana_progreso)
         interfaz.agregar_log(texto_logs, f"   Archivo: {Path(archivo_acopio).name}", ventana_progreso)
-        df_acopio, cols_orig_acopio, cols_final_acopio = procesador.cargar_y_preparar_acopio(archivo_acopio)
+        df_acopio, cols_orig_acopio, _ = procesador.cargar_y_preparar_acopio(archivo_acopio)
         interfaz.agregar_log(texto_logs, f"   ✓ {len(df_acopio):,} filas cargadas", ventana_progreso)
 
         # Paso 3: Realizar cruce
@@ -2312,8 +2454,7 @@ def main():
         interfaz.agregar_log(texto_logs, "   - Generando hoja de No_Match_Acopio", ventana_progreso)
         interfaz.agregar_log(texto_logs, "   - Generando hoja de No_Match_Liquidacion", ventana_progreso)
         archivo_resultado, archivo_resumen = guardar_resultados(
-            df_merged, df_sin_resolucion, procesador.errores, archivo_resultado, archivo_resumen,
-            cols_final_acopio, cols_final_liq
+            df_merged, df_sin_resolucion, procesador.errores, archivo_resultado, archivo_resumen
         )
         interfaz.agregar_log(texto_logs, f"   ✓ Archivo guardado: {Path(archivo_resultado).name}", ventana_progreso)
 

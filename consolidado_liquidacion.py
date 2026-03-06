@@ -144,15 +144,19 @@ class ConfiguracionConsolidacion:
         "Source.Name"
     ]
     
-    # Columnas finales para consolidado (esperadas + extract + normalizaciones)
+    # Columnas finales permitidas en el consolidado.
+    # Solo estas columnas aparecen en el archivo de salida; cualquier columna extra
+    # que provenga de los archivos de entrada (ej. DCTO DIAN) se descarta automáticamente.
     COLUMNAS_CONSOLIDADO = COLUMNAS_ESPERADAS + COLUMNAS_EXTRACT + [
         "DEPARTAMENTO",
         "MUNICIPIO",
-        "TIPO DE PLANTA",
-        "tipo de planta usp",
-        "agente_provedor_comprador",
         "TIPO DE PROVEEDOR FINAL",
-        "CREACION_TIPO_PROVEEDOR_FINAL"
+        "duplicado",
+        "Identificacion Acopio",
+        "clave_duplicacion",
+        "duplicado_segun_clave",
+        "Fecha Inicio Periodo Validada",
+        "Fecha Fin Periodo Validada",
     ]
 
 
@@ -1605,11 +1609,13 @@ class ProcesadorArchivos:
             how="left"
         )
         
-        # Renombrar columnas
+        # Renombrar columnas y eliminar CLAVE_GEO (ya no se necesita)
         df = df.rename({
             "DEPARTAMENTO_NORMALIZADO": "DEPARTAMENTO",
             "MUNICIPIO_NORMALIZADO": "MUNICIPIO"
         })
+        if "CLAVE_GEO" in df.columns:
+            df = df.drop("CLAVE_GEO")
         
         # Registrar errores (valores sin normalizar)
         errores_dept_mun = df.filter(pl.col("DEPARTAMENTO").is_null())
@@ -2026,7 +2032,117 @@ class Consolidador:
         num_duplicados = df_consolidado.filter(pl.col("duplicado_segun_clave") == "Duplicado").height
         self.gestor_logs.logger.info(f"   ✅ duplicado_segun_clave creada ({num_duplicados} registros duplicados)")
 
+        # 6. Eliminar columnas de paso que ya cumplieron su función
+        cols_eliminar = [
+            "TIPO DE PLANTA",
+            "tipo de planta usp",
+            "agente_provedor_comprador",
+            "CREACION_TIPO_PROVEEDOR_FINAL",
+        ]
+        cols_a_drop = [c for c in cols_eliminar if c in df_consolidado.columns]
+        if cols_a_drop:
+            df_consolidado = df_consolidado.drop(cols_a_drop)
+            self.gestor_logs.logger.info(f"   ✅ Columnas de paso eliminadas: {', '.join(cols_a_drop)}")
+
+        # 7. COLUMNAS: Fecha Inicio Periodo Validada / Fecha Fin Periodo Validada
+        # Extrae las fechas de PERIODO LIQUIDADO (solo formato "DD/MM/YYYY a DD/MM/YYYY").
+        # Valida coherencia: inicio < fin, ambas entre 01/01/2022 y la fecha actual.
+        # Si no es válido, usa Extracted_fecha_inicio / Extracted_fecha_final (yyyy-mm-dd → dd/mm/yyyy).
+        # Si el fallback tampoco pasa validación, deja el valor del Extracted convertido tal cual.
+        df_consolidado = self._agregar_fechas_periodo_validadas(df_consolidado)
+        self.gestor_logs.logger.info("   ✅ Fecha Inicio Periodo Validada / Fecha Fin Periodo Validada creadas")
+
         return df_consolidado
+
+    def _agregar_fechas_periodo_validadas(self, df: pl.DataFrame) -> pl.DataFrame:
+        """
+        Crea las columnas 'Fecha Inicio Periodo Validada' y 'Fecha Fin Periodo Validada'.
+
+        Reglas:
+        1. Parsear PERIODO LIQUIDADO con formato 'DD/MM/YYYY a DD/MM/YYYY' (a/A).
+           Validar: inicio < fin, ambas entre 01/01/2022 y hoy.
+        2. Si falla, convertir Extracted_fecha_inicio / Extracted_fecha_final (yyyy-mm-dd)
+           a dd/mm/yyyy y aplicar la misma validación.
+        3. Si el fallback tampoco pasa, usar el valor Extracted convertido sin validar.
+        """
+        import re as _re
+        from datetime import datetime as _dt, date as _date
+
+        FECHA_MIN = _date(2022, 1, 1)
+        FECHA_MAX = _dt.now().date()
+        _PATRON_PERIODO = _re.compile(
+            r'^(\d{2}/\d{2}/\d{4})\s+[aA]\s+(\d{2}/\d{2}/\d{4})$'
+        )
+
+        def _parse_ddmmyyyy(s: str):
+            try:
+                return _dt.strptime(s.strip(), '%d/%m/%Y').date()
+            except Exception:
+                return None
+
+        def _parse_yyyymmdd(s: str):
+            try:
+                return _dt.strptime(s.strip(), '%Y-%m-%d').date()
+            except Exception:
+                return None
+
+        def _fmt(d) -> str:
+            return d.strftime('%d/%m/%Y') if d else ''
+
+        def _es_valida(d) -> bool:
+            return d is not None and FECHA_MIN <= d <= FECHA_MAX
+
+        def _calcular(row: dict) -> dict:
+            periodo   = str(row.get('PERIODO LIQUIDADO') or '')
+            ext_ini   = str(row.get('Extracted_fecha_inicio') or '')
+            ext_fin   = str(row.get('Extracted_fecha_final') or '')
+
+            # ── Intento 1: parsear PERIODO LIQUIDADO ──────────────────────────
+            inicio, fin = None, None
+            m = _PATRON_PERIODO.match(periodo.strip())
+            if m:
+                inicio = _parse_ddmmyyyy(m.group(1))
+                fin    = _parse_ddmmyyyy(m.group(2))
+
+            if _es_valida(inicio) and _es_valida(fin) and inicio < fin:
+                return {'inicio': _fmt(inicio), 'fin': _fmt(fin)}
+
+            # ── Intento 2: Extracted (yyyy-mm-dd → dd/mm/yyyy) + validación ──
+            ini_ext = _parse_yyyymmdd(ext_ini) if ext_ini not in ('', 'nan', 'None', 'null') else None
+            fin_ext = _parse_yyyymmdd(ext_fin) if ext_fin not in ('', 'nan', 'None', 'null') else None
+
+            if _es_valida(ini_ext) and _es_valida(fin_ext) and ini_ext < fin_ext:
+                return {'inicio': _fmt(ini_ext), 'fin': _fmt(fin_ext)}
+
+            # ── Fallback: Extracted convertido sin validar ────────────────────
+            return {
+                'inicio': _fmt(ini_ext) if ini_ext else ext_ini,
+                'fin':    _fmt(fin_ext) if fin_ext else ext_fin,
+            }
+
+        # Verificar que las columnas fuente existen
+        cols_necesarias = ['PERIODO LIQUIDADO', 'Extracted_fecha_inicio', 'Extracted_fecha_final']
+        for col in cols_necesarias:
+            if col not in df.columns:
+                df = df.with_columns([
+                    pl.lit(None).cast(pl.Utf8).alias(col)
+                ])
+
+        resultado = df.select([
+            pl.struct(cols_necesarias)
+            .map_elements(_calcular, return_dtype=pl.Struct({
+                'inicio': pl.Utf8,
+                'fin':    pl.Utf8,
+            }))
+            .alias('_fechas_struct')
+        ])
+
+        df = df.with_columns([
+            resultado['_fechas_struct'].struct.field('inicio').alias('Fecha Inicio Periodo Validada'),
+            resultado['_fechas_struct'].struct.field('fin').alias('Fecha Fin Periodo Validada'),
+        ])
+
+        return df
 
     def _eliminar_duplicados(self, df_consolidado: pl.DataFrame) -> pl.DataFrame:
         """
@@ -2250,17 +2366,18 @@ class GeneradorReportes:
 
             self.gestor_logs.logger.info("   ✅ Columna 'Identificacion Acopio' creada exitosamente")
 
-            # Definir orden prioritario de columnas
-            columnas_orden_prioritario = ConfiguracionConsolidacion.COLUMNAS_ESPERADAS
+            # Definir orden de columnas según la lista permitida completa.
+            # Columnas extra provenientes de los archivos de entrada (no en la lista)
+            # son descartadas automáticamente del archivo de salida.
+            columnas_permitidas = ConfiguracionConsolidacion.COLUMNAS_CONSOLIDADO
+            orden_final = [col for col in columnas_permitidas if col in df_pandas.columns]
 
-            # Obtener columnas que existen en el DataFrame
-            columnas_existentes_prioritarias = [col for col in columnas_orden_prioritario if col in df_pandas.columns]
-
-            # Obtener las columnas restantes que no están en la lista prioritaria
-            columnas_restantes = [col for col in df_pandas.columns if col not in columnas_orden_prioritario]
-
-            # Crear el orden final: prioritarias + restantes
-            orden_final = columnas_existentes_prioritarias + columnas_restantes
+            cols_descartadas = [col for col in df_pandas.columns if col not in columnas_permitidas]
+            if cols_descartadas:
+                self.gestor_logs.logger.info(
+                    f"   ℹ️ Columnas extra descartadas del consolidado ({len(cols_descartadas)}): "
+                    f"{', '.join(cols_descartadas)}"
+                )
 
             # Reordenar el DataFrame
             df_pandas = df_pandas[orden_final]

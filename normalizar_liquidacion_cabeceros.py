@@ -1356,7 +1356,19 @@ class ProcesadorArchivos:
                 resultado['categoria'] = 'no_compatibles'
                 resultado['error_general'] = f"Faltan columnas críticas: {', '.join(columnas_faltantes)}"
                 return resultado
-            
+
+            # Calcular suma de litros desde datos crudos.
+            # Se hace aquí (después de confirmar que la columna existe) para que los archivos
+            # clasificados como no compatibles por validaciones posteriores también tengan el valor.
+            # Para archivos compatibles, el cálculo al final del proceso sobreescribirá este valor.
+            try:
+                total_litros_raw = pd.to_numeric(
+                    data['NÚMERO TOTAL DE LITROS COMPRADOS'], errors='coerce'
+                ).sum()
+                resultado['total_litros_comprados'] = float(total_litros_raw) if pd.notna(total_litros_raw) else 0.0
+            except Exception:
+                resultado['total_litros_comprados'] = 0.0
+
             # Limpiar filas
             data, filas_elim = self.limpiar_filas(data, file_name)
             resultado['filas_eliminadas'] = filas_elim
