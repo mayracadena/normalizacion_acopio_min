@@ -90,6 +90,7 @@ COLUMNAS_SALIDA = [
     'VOLUMEN_FINAL',
     'TIPO VEHICULO normalizado adoptado',
     'DISTANCIA_TOTAL_KM',
+    'TARIFA TRANSPORTE CALCULADO',
     'BONIFICACION_UFC_NORMA',
     'COMPARACION_BONIF_UFC',
     'PRECIO PROMEDIO NACIONAL',
@@ -100,13 +101,97 @@ COLUMNAS_SALIDA = [
     'solidos totales multiplicacion',
     'precio_gramo_sólidos_región',
     'PRECIO_CONCEPTO_CALCULADO',
-    'OBSERVACIONES',
+    'comparacion precios concepto',
+    'precio resolucion 017 calculado',
+    'diferencias precios resolucion 017',
 ]
 
+# Mapeo de nombres internos → nombres de encabezado en los Excel de salida.
+RENAME_MAP = {
+    'CLAVE_MERGE':                                                          '(A)CLAVE_MERGE',
+    'periodo-archivo':                                                      '(A)periodo-archivo',
+    'PERIODO REPORTE (Año)':                                                '(A)PERIODO REPORTE (Año)',
+    'PERIODO REPORTE (mes)':                                                '(A)PERIODO REPORTE (mes)',
+    'CORECCION TIPO DE PROVEEDOR':                                          '(A)CORECCION TIPO DE PROVEEDOR',
+    'CÓDIGO DE PREDIO NormalizarIdentificador':                             '(A)CÓDIGO DE PREDIO NormalizarIdentificador',
+    'DEPARTAMENTO_predio_norm NormalizarIdentificador':                     '(A)DEPARTAMENTO_predio_norm NormalizarIdentificador',
+    'MUNICIPIO_predio_norm NormalizarIdentificador':                        '(A)MUNICIPIO_predio_norm NormalizarIdentificador',
+    'DESTINO CENTRO DE ACOPIO':                                             '(A)DESTINO CENTRO DE ACOPIO',
+    'VEHICULO UTILIZADO HASTA EL CENTRO DE ACOPIO':                        '(A)VEHICULO UTILIZADO HASTA EL CENTRO DE ACOPIO',
+    'RANGO EN (KM) HASTA EL CENTRO DE ACOPIO':                             '(A)RANGO EN (KM) HASTA EL CENTRO DE ACOPIO',
+    'DESTINO PLANTA PROCESADORA':                                           '(A)DESTINO PLANTA PROCESADORA',
+    'VEHICULO UTILIZADO HASTA LA PLANTA PROCESADORA':                       '(A)VEHICULO UTILIZADO HASTA LA PLANTA PROCESADORA',
+    'RANGO EN (KM) HASTA LA PLANTA PROCESADORA':                           '(A)RANGO EN (KM) HASTA LA PLANTA PROCESADORA',
+    'Suma de Vol. Recibido DE LECHE CRUDA (Lts)':                          '(A)Suma de Vol. Recibido DE LECHE CRUDA (Lts)',
+    'COMPROBANTE DE PAGO':                                                  '(L)COMPROBANTE DE PAGO',
+    'NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA':                    '(L)NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA',
+    'NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA':                           '(L)NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA',
+    'DEPARTAMENTO DEL PREDIO':                                              '(L)DEPARTAMENTO DEL PREDIO',
+    'MUNICIPIO DEL PREDIO':                                                 '(L)MUNICIPIO DEL PREDIO',
+    'VEREDA DEL PREDIO':                                                    '(L)VEREDA DEL PREDIO',
+    'CÓDIGO DE PREDIO':                                                     '(L)CÓDIGO DE PREDIO',
+    'TIPO DE PROVEEDOR':                                                    '(L)TIPO DE PROVEEDOR',
+    'PERIODO LIQUIDADO':                                                    '(L)PERIODO LIQUIDADO',
+    'FECHA DE LIQUIDACIÓN':                                                 '(L)FECHA DE LIQUIDACIÓN',
+    'PROMEDIO MÓVIL % PROTEÍNA':                                            '(L)PROMEDIO MÓVIL % PROTEÍNA',
+    'PROMEDIO MÓVIL % GRASA':                                               '(L)PROMEDIO MÓVIL % GRASA',
+    'PROMEDIO MÓVIL % SOLIDOS TOTALES':                                     '(L)PROMEDIO MÓVIL % SOLIDOS TOTALES',
+    'PROMEDIO MÓVIL % UFC/ML X 1000':                                       '(L)PROMEDIO MÓVIL % UFC/ML X 1000',
+    'PROMEDIO MÓVIL % RCS/ML X 1000':                                       '(L)PROMEDIO MÓVIL % RCS/ML X 1000',
+    'CERTIFICACIÓN HATO LIBRE DE TUBERCULOSIS ($/LT)':                     '(L)CERTIFICACIÓN HATO LIBRE DE TUBERCULOSIS ($/LT)',
+    'CERTIFICACIÓN HATO LIBRE DE BRUCELOSIS ($/LT)':                       '(L)CERTIFICACIÓN HATO LIBRE DE BRUCELOSIS ($/LT)',
+    'HATO CERTIFICADO EN BPG ($/LT)':                                      '(L)HATO CERTIFICADO EN BPG ($/LT)',
+    'CERTIFICACIÓN NTC 6550 (SI/NO)':                                      '(L)CERTIFICACIÓN NTC 6550 (SI/NO)',
+    'CONCEPTO DE PAGO':                                                     '(L)CONCEPTO DE PAGO',
+    'BONIFICACIÓN POR FRIO ($/LT)':                                        '(L)BONIFICACIÓN POR FRIO ($/LT)',
+    'BONIFICACIONES HIGIÉNICAS ($/LT)':                                    '(L)BONIFICACIONES HIGIÉNICAS ($/LT)',
+    'BONIFICACIONES VOLUNTARIAS ($/LT)':                                   '(L)BONIFICACIONES VOLUNTARIAS ($/LT)',
+    'DESCUENTO POR TRANSPORTE ($/LT)':                                     '(L)DESCUENTO POR TRANSPORTE ($/LT)',
+    'PRECIO PAGADO CALIDAD COMPOSICIONAL POR LITRO DE LECHE CRUDA ($/LT)': '(L)PRECIO PAGADO CALIDAD COMPOSICIONAL POR LITRO DE LECHE CRUDA ($/LT)',
+    'PRECIO POR LITRO DE LECHE CRUDA RESOLUCION 017 DE 2012 ($/LT)':       '(L)PRECIO POR LITRO DE LECHE CRUDA RESOLUCION 017 DE 2012 ($/LT)',
+    'NÚMERO TOTAL DE LITROS COMPRADOS':                                     '(L)NÚMERO TOTAL DE LITROS COMPRADOS',
+    'CUOTA DE FOMENTO GANADERO Y LECHERO (CFGL) LEY 89 DE 1993':           '(L)CUOTA DE FOMENTO GANADERO Y LECHERO (CFGL) LEY 89 DE 1993',
+    'TOTAL A PAGAR ($)':                                                    '(L)TOTAL A PAGAR ($)',
+    'Extracted_NIT':                                                        '(C)Extracted_NIT',
+    'Extracted_divipola':                                                   '(C)Extracted_divipola',
+    'Extracted_usp_codigo':                                                 '(C)Extracted_usp_codigo',
+    'Extracted_fecha_inicio':                                               '(C)Extracted_fecha_inicio',
+    'Extracted_fecha_final':                                                '(C)Extracted_fecha_final',
+    'Source.Name':                                                          '(C)Source.Name',
+    'TIPO DE PROVEEDOR FINAL':                                              '(C)TIPO DE PROVEEDOR FINAL',
+    'Fecha Inicio Periodo Validada':                                        '(C)Fecha Inicio Periodo Validada',
+    'Fecha Fin Periodo Validada':                                           '(C)Fecha Fin Periodo Validada',
+    'diferencia_vol':                                                       '(C)diferencia_vol',
+    'Vol_Comparado':                                                        '(C)Vol_Comparado',
+    'Depto_Igual':                                                          '(C)Depto_Igual',
+    'Muni_Igual':                                                           '(C)Muni_Igual',
+    'DEPARTAMENTO_USADO':                                                   '(C)DEPARTAMENTO_USADO',
+    'MUNICIPIO_USADO':                                                      '(C)MUNICIPIO_USADO',
+    'REGION_CALCULADA':                                                     '(C)REGION_CALCULADA',
+    'VOLUMEN_FINAL':                                                        '(C)VOLUMEN_FINAL',
+    'TIPO VEHICULO normalizado adoptado':                                   '(C)TIPO VEHICULO normalizado adoptado',
+    'DISTANCIA_TOTAL_KM':                                                   '(C)DISTANCIA_TOTAL_KM',
+    'TARIFA TRANSPORTE CALCULADO':                                          '(C)TARIFA TRANSPORTE CALCULADO',
+    'BONIFICACION_UFC_NORMA':                                               '(C)BONIFICACION_UFC_NORMA',
+    'COMPARACION_BONIF_UFC':                                                '(C)COMPARACION_BONIF_UFC',
+    'PRECIO PROMEDIO NACIONAL':                                             '(C)PRECIO PROMEDIO NACIONAL',
+    'concepto proteina multiplicacion':                                     '(C)concepto proteina multiplicacion',
+    'precio_gramo_proteína_región':                                         '(C)precio_gramo_proteína_región',
+    'concepto grasa multiplicacion':                                        '(C)concepto grasa multiplicacion',
+    'precio_gramo_grasa_región':                                            '(C)precio_gramo_grasa_región',
+    'solidos totales multiplicacion':                                       '(C)solidos totales multiplicacion',
+    'precio_gramo_sólidos_región':                                          '(C)precio_gramo_sólidos_región',
+    'PRECIO_CONCEPTO_CALCULADO':                                            '(C)PRECIO_CONCEPTO_CALCULADO',
+    'comparacion precios concepto':                                         '(C)comparacion precios concepto',
+    'precio resolucion 017 calculado':                                      '(C)precio resolucion 017 calculado',
+    'diferencias precios resolucion 017':                                   '(C)diferencias precios resolucion 017',
+}
+
 def _aplicar_columnas_salida(df: 'pd.DataFrame') -> 'pd.DataFrame':
-    """Filtra y ordena el DataFrame según COLUMNAS_SALIDA. Omite las que no existan."""
+    """Filtra, ordena y renombra el DataFrame según COLUMNAS_SALIDA y RENAME_MAP."""
     orden = [c for c in COLUMNAS_SALIDA if c in df.columns]
-    return df[orden]
+    df = df[orden]
+    return df.rename(columns={c: RENAME_MAP[c] for c in orden if c in RENAME_MAP})
 
 # Mapeo de nombres de columnas según especificación
 COLUMNAS = {
@@ -142,9 +227,9 @@ COLUMNAS = {
     'RCS': 'PROMEDIO MÓVIL % RCS/ML X 1000',
 
     # Bonificaciones y Descuentos
-    'BONIF_VOLUNTARIA': 'BONIFICACIONES VOLUNTARIAS ($/LT) ',  # Nota: tiene espacio al final
+    'BONIF_VOLUNTARIA': 'BONIFICACIONES VOLUNTARIAS ($/LT)',
     'DESCUENTO_TRANSPORTE': 'DESCUENTO POR TRANSPORTE ($/LT)',
-    'BONIF_HIGIENICA': 'BONIFICACIONES HIGIÉNICAS ($/LT) ',  # Nota: tiene espacio al final
+    'BONIF_HIGIENICA': 'BONIFICACIONES HIGIÉNICAS ($/LT)',
     'BONIF_FRIO': 'BONIFICACIÓN POR FRIO ($/LT)',
 
     # Certificaciones
@@ -850,7 +935,7 @@ class ProcesadorCruce:
         columnas_finales = df.columns.tolist()
         return df, columnas_originales, columnas_finales
 
-    def resolver_multiples_coincidencias(self, df_merged, df_acopio, df_liquidacion, clave_col='CLAVE_MERGE'):
+    def resolver_multiples_coincidencias(self, df_merged, df_acopio, _df_liquidacion=None, clave_col='CLAVE_MERGE'):
         """
         Resuelve casos donde hay múltiples filas de Acopio para una misma clave.
         Prioriza coincidencia por volumen exacto (tolerancia 0.01), luego por CÓDIGO DE PREDIO.
@@ -1187,6 +1272,68 @@ class ProcesadorCruce:
         # Paso 5: Validación higiénica
         df_pl = self.paso5_validacion_higienica(df_pl)
 
+        # Precio resolución 017 calculado y diferencia
+        print("\n🔄 Calculando precio resolución 017 calculado...")
+        col_bonif_voluntaria = COLUMNAS['BONIF_VOLUNTARIA']
+        col_bonif_frio       = COLUMNAS['BONIF_FRIO']
+        col_resolucion_017   = COLUMNAS['PRECIO_RESOLUCION_017']
+        col_cert_tuberc      = COLUMNAS['CERT_TUBERCULOSIS']
+        col_cert_bruce       = COLUMNAS['CERT_BRUCELOSIS']
+        col_cert_bpg         = COLUMNAS['CERT_BPG']
+
+        def _safe(col: str) -> pl.Expr:
+            """Devuelve la columna como Float64 rellenando nulos con 0."""
+            return pl.col(col).cast(pl.Float64, strict=False).fill_null(0.0)
+
+        def _safe_abs(col: str) -> pl.Expr:
+            """Devuelve valor absoluto (nulos → 0)."""
+            return pl.col(col).cast(pl.Float64, strict=False).fill_null(0.0).abs()
+
+        def _safe_abs_opt(col: str, df: pl.DataFrame) -> pl.Expr:
+            """_safe_abs si la columna existe, 0 si no."""
+            return _safe_abs(col) if col in df.columns else pl.lit(0.0)
+
+        def _cert_14_5(col: str, df: pl.DataFrame) -> pl.Expr:
+            """Si la columna existe y su valor != 0, suma 14.5; si es 0 o nulo, suma 0."""
+            if col not in df.columns:
+                return pl.lit(0.0)
+            return pl.when(
+                pl.col(col).cast(pl.Float64, strict=False).fill_null(0.0) != 0.0
+            ).then(pl.lit(14.5)).otherwise(pl.lit(0.0))
+
+        cols_para_precio_r017 = [
+            'PRECIO_CONCEPTO_CALCULADO', 'BONIFICACION_UFC_NORMA', 'TARIFA TRANSPORTE CALCULADO',
+            col_bonif_voluntaria, col_bonif_frio, col_cert_tuberc, col_cert_bruce, col_cert_bpg,
+        ]
+        cols_faltantes = [c for c in cols_para_precio_r017 if c not in df_pl.columns]
+        if cols_faltantes:
+            print(f"   ⚠ Columnas no encontradas para precio R017: {cols_faltantes}")
+
+        if all(c in df_pl.columns for c in ['PRECIO_CONCEPTO_CALCULADO', 'BONIFICACION_UFC_NORMA',
+                                             'TARIFA TRANSPORTE CALCULADO']):
+            precio_r017_expr = (
+                _safe('PRECIO_CONCEPTO_CALCULADO') +
+                _safe('BONIFICACION_UFC_NORMA') -
+                _safe('TARIFA TRANSPORTE CALCULADO') +
+                _safe_abs_opt(col_bonif_voluntaria, df_pl) +
+                _cert_14_5(col_cert_tuberc,         df_pl) +
+                _cert_14_5(col_cert_bruce,          df_pl) +
+                _cert_14_5(col_cert_bpg,            df_pl)
+            )
+            df_pl = df_pl.with_columns([
+                precio_r017_expr.round(2).alias('precio resolucion 017 calculado'),
+            ])
+            if col_resolucion_017 in df_pl.columns:
+                df_pl = df_pl.with_columns([
+                    (_safe('precio resolucion 017 calculado') -
+                     _safe(col_resolucion_017))
+                    .round(2)
+                    .alias('diferencias precios resolucion 017'),
+                ])
+            print("   ✓ precio resolucion 017 calculado y diferencias calculados")
+        else:
+            print("   ⚠ No se pudo calcular precio resolucion 017 calculado por columnas faltantes")
+
         # Paso 6: Auditoría
         df_pl = self.paso6_auditoria(df_pl)
 
@@ -1279,6 +1426,18 @@ class ProcesadorCruce:
         print("   ✓ Regiones calculadas:")
         for fila in conteo_regiones.iter_rows(named=True):
             print(f"     - {fila['REGION_CALCULADA']}: {fila['len']:,} registros")
+
+        # Diferencia de volumen: Acopio - Liquidación (con signo)
+        # Para no-match, el lado faltante queda null y el resultado también es null.
+        col_acopio = COLUMNAS['VOL_ACOPIO']
+        col_liq    = COLUMNAS['VOL_LIQUIDACION']
+        if col_acopio in df.columns and col_liq in df.columns:
+            df = df.with_columns([
+                (pl.col(col_acopio).cast(pl.Float64, strict=False) -
+                 pl.col(col_liq).cast(pl.Float64, strict=False))
+                .alias('diferencia_vol')
+            ])
+            print(f"   ✓ diferencia_vol calculada ({col_acopio} - {col_liq})")
 
         return df
 
@@ -1450,6 +1609,33 @@ class ProcesadorCruce:
             pl.Series('precio_gramo_sólidos_región',        col_precio_gramo_solidos),
         ])
 
+        df = df.with_columns([
+            pl.col('PRECIO_CONCEPTO_CALCULADO').cast(pl.Float64, strict=False).round(2).alias('PRECIO_CONCEPTO_CALCULADO'),
+        ])
+
+        # comparacion precios concepto:
+        #   Si concepto es Precio Promedio Nacional → PRECIO_CONCEPTO_CALCULADO - PRECIO_RESOLUCION_017
+        #   Caso contrario                          → PRECIO_CONCEPTO_CALCULADO - PRECIO_PAGADO_CALIDAD
+        col_precio_calidad   = COLUMNAS['PRECIO_PAGADO_CALIDAD']
+        col_precio_resolucion = COLUMNAS['PRECIO_RESOLUCION_017']
+        col_concepto         = COLUMNAS['CONCEPTO_PAGO']
+        if col_precio_calidad in df.columns and col_precio_resolucion in df.columns and col_concepto in df.columns:
+            df = df.with_columns([
+                pl.when(
+                    pl.col(col_concepto).cast(pl.Utf8).str.to_uppercase().str.contains('PRECIO PROMEDIO NACIONAL')
+                )
+                .then(
+                    pl.col('PRECIO_CONCEPTO_CALCULADO').cast(pl.Float64, strict=False) -
+                    pl.col(col_precio_resolucion).cast(pl.Float64, strict=False)
+                )
+                .otherwise(
+                    pl.col('PRECIO_CONCEPTO_CALCULADO').cast(pl.Float64, strict=False) -
+                    pl.col(col_precio_calidad).cast(pl.Float64, strict=False)
+                )
+                .round(2)
+                .alias('comparacion precios concepto')
+            ])
+
         print(f"   ✓ Precios calculados: {len([p for p in precios_calculados if p is not None]):,} registros")
         if errores_precio:
             print(f"   ⚠ Errores detectados: {len(errores_precio)}")
@@ -1462,6 +1648,7 @@ class ProcesadorCruce:
         print("\n🔄 PASO 4: Validando Transporte...")
 
         distancias_totales = []
+        tarifas_transporte_calculadas = []
         errores_transporte = []
 
         for idx, fila in enumerate(df.iter_rows(named=True)):
@@ -1491,6 +1678,8 @@ class ProcesadorCruce:
                     distancia_total, vehiculo, region
                 )
 
+            tarifas_transporte_calculadas.append(tarifa_tabla)
+
             descuento_aplicado = fila.get(COLUMNAS['DESCUENTO_TRANSPORTE'])
 
             try:
@@ -1509,7 +1698,8 @@ class ProcesadorCruce:
                     })
 
         df = df.with_columns([
-            pl.Series('DISTANCIA_TOTAL_KM', distancias_totales)
+            pl.Series('DISTANCIA_TOTAL_KM', distancias_totales),
+            pl.Series('TARIFA TRANSPORTE CALCULADO', tarifas_transporte_calculadas),
         ])
 
         print(f"   ✓ Distancias calculadas")

@@ -2739,7 +2739,7 @@ class GestorArchivos:
         # Fallback 1: Buscar hasta antes de "CORREGIDO" (todas las variaciones)
         # Búsqueda case-insensitive
         nombre_upper = nombre_archivo.upper()
-        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION', 'CORECCIÓN', 'CORRECCIÓN']
+        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION', 'CORECCIÓN', 'CORRECCIÓN', 'CORRECIÓN']
 
         for variacion in variaciones:
             if variacion in nombre_upper:
@@ -2768,7 +2768,7 @@ class GestorArchivos:
         nombre_upper = nombre_archivo.upper()
 
         # Lista de variaciones (todas en mayúsculas)
-        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION', 'CORECCIÓN', 'CORRECCIÓN']
+        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION', 'CORECCIÓN', 'CORRECCIÓN', 'CORRECIÓN']
 
         return any(variacion in nombre_upper for variacion in variaciones)
 
@@ -2785,7 +2785,7 @@ class GestorArchivos:
         """
         # Si tiene CORRECCION, buscar el timestamp DESPUÉS de cualquier variación
         nombre_upper = nombre_archivo.upper()
-        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION', 'CORECCIÓN', 'CORRECCIÓN']
+        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION', 'CORECCIÓN', 'CORRECCIÓN', 'CORRECIÓN']
 
         for variacion in variaciones:
             if variacion in nombre_upper:
@@ -2846,7 +2846,7 @@ class GestorArchivos:
         """
         # Si tiene CORRECCION, remover desde CORRECCION hasta el final
         nombre_upper = nombre_archivo.upper()
-        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION', 'CORECCIÓN', 'CORRECCIÓN']
+        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION', 'CORECCIÓN', 'CORRECCIÓN', 'CORRECIÓN']
 
         for variacion in variaciones:
             if variacion in nombre_upper:
