@@ -821,7 +821,10 @@ class ProcesadorCruce:
     def cargar_y_preparar_liquidacion(self, ruta_archivo):
         """Carga el archivo de liquidación y prepara las columnas necesarias"""
         print(f"📂 Cargando archivo de Liquidación: {ruta_archivo}")
-        df = pd.read_excel(ruta_archivo, dtype={'COMPROBANTE DE PAGO': str})
+        if Path(ruta_archivo).suffix.lower() == '.csv':
+            df = pd.read_csv(ruta_archivo, dtype={'COMPROBANTE DE PAGO': str}, encoding='utf-8-sig')
+        else:
+            df = pd.read_excel(ruta_archivo, dtype={'COMPROBANTE DE PAGO': str})
         print(f"   ✓ {len(df):,} filas cargadas")
 
         # Limpiar COMPROBANTE DE PAGO: remover decimales y preservar como texto
@@ -863,7 +866,10 @@ class ProcesadorCruce:
     def cargar_y_preparar_acopio(self, ruta_archivo):
         """Carga el archivo de acopio y prepara las columnas necesarias"""
         print(f"📂 Cargando archivo de Acopio: {ruta_archivo}")
-        df = pd.read_excel(ruta_archivo, dtype={'COMPROBANTE DE PAGO': str})
+        if Path(ruta_archivo).suffix.lower() == '.csv':
+            df = pd.read_csv(ruta_archivo, dtype={'COMPROBANTE DE PAGO': str}, encoding='utf-8-sig')
+        else:
+            df = pd.read_excel(ruta_archivo, dtype={'COMPROBANTE DE PAGO': str})
         print(f"   ✓ {len(df):,} filas cargadas")
 
         # Limpiar COMPROBANTE DE PAGO: remover decimales y preservar como texto
@@ -1256,6 +1262,12 @@ class ProcesadorCruce:
         Convierte a Polars, procesa, y devuelve Pandas
         """
         print("\n⚙️ Procesando lógica de negocio...")
+
+        # Normalizar columnas object con tipos mixtos antes de convertir a Polars.
+        # Polars lanza "Expected bytes, got a 'int' object" cuando una columna object
+        # de pandas mezcla strings e integers (frecuente tras merges/concat con Excel).
+        for col in df.select_dtypes(include='object').columns:
+            df[col] = df[col].where(df[col].isna(), df[col].astype(str))
 
         # Convertir a Polars para procesamiento rápido
         df_pl = pl.from_pandas(df)
@@ -2166,6 +2178,26 @@ def generar_detalle_no_coincidencias(df_merged):
     return df_detalle_acopio, df_detalle_liquidacion
 
 
+EXCEL_MAX_ROWS = 1_000_000  # margen seguro bajo el límite real de 1,048,576
+
+
+def _guardar_hoja_con_limite(writer, df: 'pd.DataFrame', sheet_name: str, ruta_base: str) -> list:
+    """
+    Escribe df en sheet_name del ExcelWriter dado.
+    Si df supera EXCEL_MAX_ROWS, también guarda un CSV junto al Excel y
+    devuelve lista con los paths CSV generados; de lo contrario devuelve [].
+    """
+    df.to_excel(writer, sheet_name=sheet_name, index=False)
+    archivos_csv = []
+    if len(df) > EXCEL_MAX_ROWS:
+        ruta_csv = Path(ruta_base).with_suffix('') / f"{sheet_name}.csv"
+        ruta_csv.parent.mkdir(parents=True, exist_ok=True)
+        df.to_csv(ruta_csv, index=False, encoding='utf-8-sig')
+        print(f"   ⚠ Hoja '{sheet_name}' supera {EXCEL_MAX_ROWS:,} filas → CSV adicional: {ruta_csv}")
+        archivos_csv.append(str(ruta_csv))
+    return archivos_csv
+
+
 def generar_consolidado(df_merged, archivo_consolidado):
     """
     Genera el archivo CONSOLIDADO con Coincidencias + No_Match_Liquidacion en una sola hoja
@@ -2186,9 +2218,9 @@ def generar_consolidado(df_merged, archivo_consolidado):
     # Aplicar columnas de salida (filtro + orden)
     df_consolidado = _aplicar_columnas_salida(df_consolidado)
 
-    # Guardar en Excel con una sola hoja
+    # Guardar en Excel con una sola hoja (+ CSV si supera el límite)
     with pd.ExcelWriter(archivo_consolidado, engine='openpyxl') as writer:
-        df_consolidado.to_excel(writer, sheet_name='CONSOLIDADO', index=False)
+        _guardar_hoja_con_limite(writer, df_consolidado, 'CONSOLIDADO', archivo_consolidado)
 
     print(f"   ✓ Archivo guardado: {archivo_consolidado}")
     print(f"   ✓ Registros: {len(df_consolidado):,}")
@@ -2219,21 +2251,21 @@ def guardar_resultados(df_merged, df_sin_resolucion, errores, archivo_resultado,
     # ARCHIVO 1: Resultado del cruce
     with pd.ExcelWriter(archivo_resultado, engine='openpyxl') as writer:
         if len(coincidencias) > 0:
-            coincidencias.to_excel(writer, sheet_name='Coincidencias', index=False)
+            _guardar_hoja_con_limite(writer, coincidencias, 'Coincidencias', archivo_resultado)
         else:
             pd.DataFrame({'Mensaje': ['No hay coincidencias']}).to_excel(
                 writer, sheet_name='Coincidencias', index=False
             )
 
         if len(no_match_acopio) > 0:
-            no_match_acopio.to_excel(writer, sheet_name='No_Match_Acopio', index=False)
+            _guardar_hoja_con_limite(writer, no_match_acopio, 'No_Match_Acopio', archivo_resultado)
         else:
             pd.DataFrame({'Mensaje': ['No hay registros sin coincidencia']}).to_excel(
                 writer, sheet_name='No_Match_Acopio', index=False
             )
 
         if len(no_match_liquidacion) > 0:
-            no_match_liquidacion.to_excel(writer, sheet_name='No_Match_Liquidacion', index=False)
+            _guardar_hoja_con_limite(writer, no_match_liquidacion, 'No_Match_Liquidacion', archivo_resultado)
         else:
             pd.DataFrame({'Mensaje': ['No hay registros sin coincidencia']}).to_excel(
                 writer, sheet_name='No_Match_Liquidacion', index=False
@@ -2309,10 +2341,15 @@ class InterfazUsuario:
         self.root.withdraw()
 
     def seleccionar_archivo(self, titulo: str) -> str:
-        """Permite seleccionar un archivo Excel"""
+        """Permite seleccionar un archivo Excel o CSV"""
         archivo = filedialog.askopenfilename(
             title=titulo,
-            filetypes=[("Archivos Excel", "*.xlsx *.xls"), ("Todos los archivos", "*.*")]
+            filetypes=[
+                ("Archivos Excel y CSV", "*.xlsx *.xls *.csv"),
+                ("Archivos Excel", "*.xlsx *.xls"),
+                ("Archivos CSV", "*.csv"),
+                ("Todos los archivos", "*.*"),
+            ]
         )
         return archivo
 

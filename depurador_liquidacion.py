@@ -366,7 +366,7 @@ class DepuradorLiquidacion:
             self.gestor_logs.logger.info("✓ No se encontraron duplicados, todos los registros son únicos")
             return df_unicos.drop("_count_por_clave")
 
-    def generar_archivo_depurado(self, df: pl.DataFrame, directorio_salida: str) -> str:
+    def generar_archivo_depurado(self, df: pl.DataFrame, directorio_salida: str, periodo: str = "") -> str:
         """Genera el archivo Excel depurado"""
         self.gestor_logs.logger.info("\n" + "=" * 80)
         self.gestor_logs.logger.info("GENERANDO ARCHIVO DEPURADO")
@@ -385,9 +385,10 @@ class DepuradorLiquidacion:
             self.gestor_logs.estadisticas['litros_totales_finales']
         )
 
-        # Nombre del archivo con timestamp
+        # Nombre del archivo con periodo y timestamp
         timestamp = datetime.now().strftime("%d_%m_%Y")
-        nombre_archivo = f"datos_depurados_LIQUIDACION_{timestamp}.xlsx"
+        sufijo_periodo = f"_{periodo}" if periodo else ""
+        nombre_archivo = f"datos_depurados_LIQUIDACION{sufijo_periodo}_{timestamp}.xlsx"
         ruta_salida = os.path.join(directorio_salida, nombre_archivo)
 
         # Verificar si el archivo existe
@@ -400,11 +401,6 @@ class DepuradorLiquidacion:
                 self.gestor_logs.logger.warning("Operación cancelada por el usuario")
                 return None
 
-        # Eliminar columna 'duplicado_segun_clave' si existe
-        if "duplicado_segun_clave" in df.columns:
-            df = df.drop("duplicado_segun_clave")
-            self.gestor_logs.logger.info("✓ Columna 'duplicado_segun_clave' eliminada del archivo final")
-
         # Convertir a Pandas para escritura (más compatible con formato Excel)
         df_pandas = df.to_pandas()
 
@@ -416,15 +412,16 @@ class DepuradorLiquidacion:
 
         return ruta_salida
 
-    def generar_archivo_estadisticas(self, directorio_salida: str) -> str:
+    def generar_archivo_estadisticas(self, directorio_salida: str, periodo: str = "") -> str:
         """Genera el archivo Excel de estadísticas con registros eliminados"""
         self.gestor_logs.logger.info("\n" + "=" * 80)
         self.gestor_logs.logger.info("GENERANDO ARCHIVO DE ESTADÍSTICAS")
         self.gestor_logs.logger.info("=" * 80)
 
-        # Nombre del archivo con timestamp
+        # Nombre del archivo con periodo y timestamp
         timestamp = datetime.now().strftime("%d_%m_%Y")
-        nombre_archivo = f"estadisticas_depuracion_{timestamp}.xlsx"
+        sufijo_periodo = f"_{periodo}" if periodo else ""
+        nombre_archivo = f"estadisticas_depuracion{sufijo_periodo}_{timestamp}.xlsx"
         ruta_salida = os.path.join(directorio_salida, nombre_archivo)
 
         # Crear DataFrames de estadísticas
@@ -579,6 +576,22 @@ class OrquestadorDepuracion:
 
         return tipo_seleccionado.get()
 
+    @staticmethod
+    def extraer_periodo_nombre(nombre_archivo: str) -> str:
+        """
+        Extrae el periodo del nombre del archivo consolidado.
+        Ejemplo: 'CONSOLIDADO_LIQUIDACION_Abr 2025_DATOS_20260311_104404.xlsx'
+                 -> 'Abr 2025'
+        Retorna cadena vacía si no coincide el patrón.
+        """
+        import re
+        nombre_sin_ext = Path(nombre_archivo).stem
+        patron = re.compile(r'CONSOLIDADO_LIQUIDACION_(.+?)_DATOS_', re.IGNORECASE)
+        match = patron.search(nombre_sin_ext)
+        if match:
+            return match.group(1).strip()
+        return ""
+
     def seleccionar_archivo_entrada(self) -> str:
         """Abre diálogo para seleccionar archivo de entrada"""
         root = tk.Tk()
@@ -624,7 +637,13 @@ class OrquestadorDepuracion:
             # 2. Seleccionar archivo de entrada
             print("\nSeleccionando archivo de entrada...")
             archivo_entrada = self.seleccionar_archivo_entrada()
-            print(f"✓ Archivo seleccionado: {os.path.basename(archivo_entrada)}")
+            nombre_base = os.path.basename(archivo_entrada)
+            print(f"✓ Archivo seleccionado: {nombre_base}")
+            periodo = self.extraer_periodo_nombre(nombre_base)
+            if periodo:
+                print(f"✓ Periodo detectado: {periodo}")
+            else:
+                print("  (No se detectó periodo en el nombre del archivo)")
 
             # 3. Seleccionar directorio de salida
             print("\nSeleccionando directorio de salida...")
@@ -656,14 +675,14 @@ class OrquestadorDepuracion:
                 df_final = self.depurador.paso2_tipo2_eliminar_duplicados_con_prioridad(df)
 
             # 8. Generar archivo depurado
-            ruta_depurado = self.depurador.generar_archivo_depurado(df_final, directorio_salida)
+            ruta_depurado = self.depurador.generar_archivo_depurado(df_final, directorio_salida, periodo)
 
             if ruta_depurado is None:
                 self.gestor_logs.logger.warning("Proceso cancelado")
                 return
 
             # 9. Generar archivo de estadísticas
-            ruta_estadisticas = self.depurador.generar_archivo_estadisticas(directorio_salida)
+            ruta_estadisticas = self.depurador.generar_archivo_estadisticas(directorio_salida, periodo)
 
             # 10. Finalizar log
             self.gestor_logs.finalizar_procesamiento()
