@@ -950,7 +950,10 @@ class ProcesadorArchivos:
             
             valores_validos = 0
             for valor in data[columna]:
-                if self._es_valor_util(valor):
+                # COMPROBANTE DE PAGO puede ser N/A legítimamente (ej. pago sin número)
+                if columna == "COMPROBANTE DE PAGO" and not (pd.isna(valor) or valor == '' or valor is None):
+                    valores_validos += 1
+                elif columna != "COMPROBANTE DE PAGO" and self._es_valor_util(valor):
                     valores_validos += 1
             
             porcentaje_valido = valores_validos / len(data) if len(data) > 0 else 0

@@ -157,6 +157,8 @@ class ConfiguracionConsolidacion:
         "duplicado_segun_clave",
         "Fecha Inicio Periodo Validada",
         "Fecha Fin Periodo Validada",
+        "CIERRE DE REPORTES",
+        "PERIODO REPORTE",
     ]
 
 
@@ -1886,12 +1888,11 @@ class Consolidador:
                 f"{len(df_consolidado.columns)} columnas"
             )
 
-            # Eliminar duplicados basándose en columnas clave
+            # Eliminar filas completamente idénticas en todas las columnas
             registros_antes = len(df_consolidado)
-            df_consolidado = self._eliminar_duplicados(df_consolidado)
+            df_consolidado = df_consolidado.unique(keep='first')
             registros_despues = len(df_consolidado)
             duplicados_eliminados = registros_antes - registros_despues
-
             if duplicados_eliminados > 0:
                 self.gestor_logs.logger.info(
                     f"🗑️ Duplicados eliminados: {duplicados_eliminados:,} registros "
@@ -2147,7 +2148,8 @@ class Consolidador:
     def _eliminar_duplicados(self, df_consolidado: pl.DataFrame) -> pl.DataFrame:
         """
         Elimina duplicados basándose en las columnas clave de liquidación.
-        Mantiene la primera ocurrencia de cada registro duplicado.
+        Prioriza versiones corregidas ("Existe versión inicial") y archivos más
+        recientes ("Existe archivo inicial") sobre los originales.
         """
         # Definir columnas para identificar duplicados
         columnas_clave = [
@@ -2195,8 +2197,25 @@ class Consolidador:
             f"🔍 Eliminando duplicados basándose en {len(columnas_existentes)} columnas clave..."
         )
 
-        # Eliminar duplicados usando Polars (mantiene la primera ocurrencia)
-        df_sin_duplicados = df_consolidado.unique(subset=columnas_existentes, keep='first')
+        # Priorizar versión corregida o más reciente antes de deduplicar:
+        # prioridad=1 → se conserva (corregido / más reciente)
+        # prioridad=2 → se descarta si existe un duplicado con prioridad=1
+        valores_prioritarios = ["Existe versión inicial", "Existe archivo inicial"]
+        col_duplicado = "duplicado"
+
+        if col_duplicado in df_consolidado.columns:
+            df_consolidado = df_consolidado.with_columns(
+                pl.when(pl.col(col_duplicado).is_in(valores_prioritarios))
+                  .then(pl.lit(1))
+                  .otherwise(pl.lit(2))
+                  .alias("_prioridad_dedup")
+            ).sort("_prioridad_dedup")
+
+            df_sin_duplicados = df_consolidado.unique(subset=columnas_existentes, keep='first')
+            df_sin_duplicados = df_sin_duplicados.drop("_prioridad_dedup")
+        else:
+            # Sin columna 'duplicado', mantener primera ocurrencia como antes
+            df_sin_duplicados = df_consolidado.unique(subset=columnas_existentes, keep='first')
 
         return df_sin_duplicados
 
@@ -3171,7 +3190,7 @@ class OrquestadorPrincipal:
             if not archivo_salida:
                 messagebox.showinfo("Cancelado", "No se seleccionó archivo de salida")
                 return
-            
+
             # Extraer directorio y nombre base
             directorio_salida = os.path.dirname(archivo_salida)
             nombre_base_completo = os.path.basename(archivo_salida)
@@ -3180,6 +3199,7 @@ class OrquestadorPrincipal:
             # 3. Carpeta de configuración: buscar en el directorio del script
             script_dir = os.path.dirname(os.path.abspath(__file__))
             config_dir = os.path.join(script_dir, "config")
+            archivo_registro_historico = os.path.join(config_dir, "REGISTRO HISTORICO DE REPORTES.xlsm")
 
             # 4. Inicializar gestor de logs (se guardará en el mismo directorio de salida)
             self.gestor_logs = GestorLogs(carpeta_entrada, directorio_salida)
@@ -3269,7 +3289,8 @@ class OrquestadorPrincipal:
                         mapa_relaciones,
                         directorio_salida,
                         nombre_base,
-                        ventana_progreso
+                        ventana_progreso,
+                        archivo_registro_historico
                     )
                 except Exception as e:
                     self.gestor_logs.logger.error(f"Error en worker: {str(e)}")
@@ -3318,7 +3339,8 @@ class OrquestadorPrincipal:
     
     def _procesar_archivos(self, archivos: List[str], info_relaciones: List[Dict],
                           mapa_relaciones: Dict[str, str], directorio_salida: str,
-                          nombre_base: str, ventana: VentanaProgreso):
+                          nombre_base: str, ventana: VentanaProgreso,
+                          archivo_registro_historico: str = None):
         """Procesa todos los archivos"""
 
         resultados_procesamiento = []
@@ -3370,9 +3392,15 @@ class OrquestadorPrincipal:
         self.gestor_logs.logger.info(f"Consolidando {len(resultados_exitosos)} DataFrames...")
         
         df_consolidado = self.consolidador.consolidar_dataframes(resultados_exitosos)
-        
+
         self.gestor_logs.estadisticas['registros_consolidados'] = len(df_consolidado)
-        
+
+        # Enriquecer con columnas del REGISTRO HISTORICO DE REPORTES
+        if archivo_registro_historico:
+            df_consolidado = self._agregar_columnas_registro_historico(
+                df_consolidado, archivo_registro_historico
+            )
+
         # Finalizar
         self.gestor_logs.finalizar_procesamiento()
         
@@ -3398,6 +3426,88 @@ class OrquestadorPrincipal:
         # Mensaje final
         self._mostrar_resumen_final(ruta_datos, ruta_reporte)
     
+    def _agregar_columnas_registro_historico(self, df_consolidado: pl.DataFrame, archivo_registro_historico: str) -> pl.DataFrame:
+        """
+        Lee el archivo REGISTRO HISTORICO DE REPORTES y enriquece el consolidado
+        con las columnas CIERRE DE REPORTES y PERIODO REPORTE.
+        Clave de cruce: Source.Name == 'Archivo de liqidación de leche cruda' (typo original).
+        Las columnas siempre se agregan; sin coincidencia quedan vacías.
+        """
+        HOJA = "REGISTRO HISTORICO DE REPORTES"
+        COL_ARCHIVO = "Archivo de liqidación de leche cruda"  # typo original en el archivo fuente
+        COLS_TRAER = ["CIERRE DE REPORTES", "PERIODO REPORTE"]
+
+        self.gestor_logs.logger.info(f"\n📋 Enriqueciendo con REGISTRO HISTORICO DE REPORTES...")
+
+        # Construir diccionarios de lookup: {nombre_archivo → valor}
+        mapa_cierre = {}
+        mapa_periodo = {}
+
+        try:
+            if not os.path.isfile(archivo_registro_historico):
+                self.gestor_logs.logger.error(f"❌ Archivo no encontrado: {archivo_registro_historico}")
+            else:
+                df_hist = pd.read_excel(
+                    archivo_registro_historico,
+                    sheet_name=HOJA,
+                    dtype=str,
+                    engine="openpyxl"
+                )
+                self.gestor_logs.logger.info(f"   📊 Filas en registro histórico: {len(df_hist)}")
+
+                cols_faltantes = [c for c in [COL_ARCHIVO] + COLS_TRAER if c not in df_hist.columns]
+                if cols_faltantes:
+                    self.gestor_logs.logger.warning(f"⚠️ Columnas no encontradas: {cols_faltantes}")
+                else:
+                    for _, row in df_hist.iterrows():
+                        clave = str(row[COL_ARCHIVO]).strip() if pd.notna(row[COL_ARCHIVO]) else ""
+                        if clave and clave != "nan":
+                            if clave not in mapa_cierre:  # primera ocurrencia gana
+                                mapa_cierre[clave] = str(row["CIERRE DE REPORTES"]).strip() if pd.notna(row["CIERRE DE REPORTES"]) else ""
+                                mapa_periodo[clave] = str(row["PERIODO REPORTE"]).strip() if pd.notna(row["PERIODO REPORTE"]) else ""
+
+                    self.gestor_logs.logger.info(f"   🔑 Entradas válidas en registro: {len(mapa_cierre)}")
+                    muestra = list(mapa_cierre.keys())[:3]
+                    self.gestor_logs.logger.info(f"   🔑 Muestra claves registro: {muestra}")
+
+        except Exception as e:
+            self.gestor_logs.logger.error(
+                f"❌ Error leyendo REGISTRO HISTORICO: {str(e)}\n{traceback.format_exc()}"
+            )
+
+        # Aplicar el mapeo via pandas (método más robusto, siempre se ejecuta)
+        try:
+            df_pd = df_consolidado.to_pandas()
+
+            muestra_src = df_pd["Source.Name"].dropna().head(3).tolist()
+            self.gestor_logs.logger.info(f"   🔑 Muestra Source.Name consolidado: {muestra_src}")
+
+            df_pd["CIERRE DE REPORTES"] = (
+                df_pd["Source.Name"].astype(str).str.strip().map(mapa_cierre)
+            )
+            df_pd["PERIODO REPORTE"] = (
+                df_pd["Source.Name"].astype(str).str.strip().map(mapa_periodo)
+            )
+
+            coincidencias = df_pd["CIERRE DE REPORTES"].notna().sum()
+            self.gestor_logs.logger.info(
+                f"   ✅ Coincidencias encontradas: {coincidencias} de {len(df_pd)}"
+            )
+
+            df_consolidado = pl.from_pandas(df_pd)
+
+        except Exception as e:
+            self.gestor_logs.logger.error(
+                f"❌ Error aplicando mapeo de registro histórico: {str(e)}\n{traceback.format_exc()}"
+            )
+            # Agregar columnas vacías para que siempre existan en la salida
+            if "CIERRE DE REPORTES" not in df_consolidado.columns:
+                df_consolidado = df_consolidado.with_columns(pl.lit(None).cast(pl.Utf8).alias("CIERRE DE REPORTES"))
+            if "PERIODO REPORTE" not in df_consolidado.columns:
+                df_consolidado = df_consolidado.with_columns(pl.lit(None).cast(pl.Utf8).alias("PERIODO REPORTE"))
+
+        return df_consolidado
+
     def _mostrar_resumen_final(self, ruta_datos: str, ruta_reporte: str):
         """Muestra resumen final"""
         
