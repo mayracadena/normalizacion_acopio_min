@@ -153,6 +153,7 @@ class ConfiguracionConsolidacion:
         "TIPO DE PROVEEDOR FINAL",
         "duplicado",
         "Identificacion Acopio",
+        "Identificacion Liquidacion",
         "clave_duplicacion",
         "duplicado_segun_clave",
         "Fecha Inicio Periodo Validada",
@@ -2005,13 +2006,28 @@ class Consolidador:
                 pl.col("DEPARTAMENTO").fill_null("").cast(pl.Utf8) + pl.lit("|") +
                 pl.col("MUNICIPIO").fill_null("").cast(pl.Utf8) + pl.lit("|") +
                 pl.col("PERIODO LIQUIDADO").fill_null("").cast(pl.Utf8) + pl.lit("|") +
-                pl.col("NÚMERO TOTAL DE LITROS COMPRADOS").fill_null("").cast(pl.Utf8)
+                pl.col("NÚMERO TOTAL DE LITROS COMPRADOS").fill_null("").cast(pl.Utf8) + pl.lit("|") +
+                pl.col("Extracted_NIT").fill_null("").cast(pl.Utf8) + pl.lit("-") +
+                pl.col("Extracted_divipola").fill_null("").cast(pl.Utf8) + pl.lit("-") +
+                pl.col("Extracted_usp_codigo").fill_null("").cast(pl.Utf8)
             ).alias("clave_duplicacion")
         ])
 
         self.gestor_logs.logger.info("   ✅ clave_duplicacion creada")
 
-        # 5. COLUMNA: duplicado_segun_clave
+        # 5. COLUMNA: Identificacion Liquidacion
+        # Formato: Extracted_NIT-Extracted_divipola-Extracted_usp_codigo  (ej: 900167311-05088-000416)
+        df_consolidado = df_consolidado.with_columns([
+            (
+                pl.col("Extracted_NIT").fill_null("").cast(pl.Utf8) + pl.lit("-") +
+                pl.col("Extracted_divipola").fill_null("").cast(pl.Utf8) + pl.lit("-") +
+                pl.col("Extracted_usp_codigo").fill_null("").cast(pl.Utf8)
+            ).alias("Identificacion Liquidacion")
+        ])
+
+        self.gestor_logs.logger.info("   ✅ Identificacion Liquidacion creada")
+
+        # 6. COLUMNA: duplicado_segun_clave
         # Marca como "Duplicado" si la clave aparece más de una vez en el consolidado
         # Primero contar cuántas veces aparece cada clave
         df_consolidado = df_consolidado.with_columns([
