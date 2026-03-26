@@ -150,6 +150,10 @@ class ConfiguracionConsolidacion:
     COLUMNAS_CONSOLIDADO = COLUMNAS_ESPERADAS + COLUMNAS_EXTRACT + [
         "DEPARTAMENTO",
         "MUNICIPIO",
+        "tipo de planta usp",
+        "agente_provedor_comprador",
+        "TIPO DE PLANTA",
+        "CREACION_TIPO_PROVEEDOR_FINAL",
         "TIPO DE PROVEEDOR FINAL",
         "duplicado",
         "Identificacion Acopio",
@@ -2049,17 +2053,6 @@ class Consolidador:
         num_duplicados = df_consolidado.filter(pl.col("duplicado_segun_clave") == "Duplicado").height
         self.gestor_logs.logger.info(f"   ✅ duplicado_segun_clave creada ({num_duplicados} registros duplicados)")
 
-        # 6. Eliminar columnas de paso que ya cumplieron su función
-        cols_eliminar = [
-            "TIPO DE PLANTA",
-            "tipo de planta usp",
-            "agente_provedor_comprador",
-            "CREACION_TIPO_PROVEEDOR_FINAL",
-        ]
-        cols_a_drop = [c for c in cols_eliminar if c in df_consolidado.columns]
-        if cols_a_drop:
-            df_consolidado = df_consolidado.drop(cols_a_drop)
-            self.gestor_logs.logger.info(f"   ✅ Columnas de paso eliminadas: {', '.join(cols_a_drop)}")
 
         # 7. COLUMNAS: Fecha Inicio Periodo Validada / Fecha Fin Periodo Validada
         # Extrae las fechas de PERIODO LIQUIDADO (solo formato "DD/MM/YYYY a DD/MM/YYYY").
