@@ -2385,7 +2385,7 @@ class GeneradorReportes:
 
             # Crear la columna final concatenando todos los segmentos con '|'
             df_pandas['Identificacion Acopio'] = (
-                df_pandas['COMPROBANTE DE PAGO'].fillna('').astype(str) + '|' +
+                df_pandas['COMPROBANTE DE PAGO'].apply(lambda x: 'nan' if (x == '' or x != x or x is None or str(x).strip() == '') else str(x)) + '|' +
                 segundo_segmento + '|' +
                 df_pandas['NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA'].fillna('').astype(str) + '|' +
                 df_pandas['Extracted_periodo_liquidacion_archivo'].fillna('').astype(str) + '|' +
