@@ -164,6 +164,8 @@ class ConfiguracionConsolidacion:
         "Fecha Fin Periodo Validada",
         "CIERRE DE REPORTES",
         "PERIODO REPORTE",
+        "END - Fecha",
+        "END - Hora",
     ]
 
 
@@ -2157,8 +2159,8 @@ class Consolidador:
     def _eliminar_duplicados(self, df_consolidado: pl.DataFrame) -> pl.DataFrame:
         """
         Elimina duplicados basándose en las columnas clave de liquidación.
-        Prioriza versiones corregidas ("Existe versión inicial") y archivos más
-        recientes ("Existe archivo inicial") sobre los originales.
+        Prioriza la versión más reciente ("Versión más reciente") sobre las antiguas
+        ("Versión antigua"), determinadas por END - Fecha y END - Hora.
         """
         # Definir columnas para identificar duplicados
         columnas_clave = [
@@ -2206,10 +2208,10 @@ class Consolidador:
             f"🔍 Eliminando duplicados basándose en {len(columnas_existentes)} columnas clave..."
         )
 
-        # Priorizar versión corregida o más reciente antes de deduplicar:
-        # prioridad=1 → se conserva (corregido / más reciente)
+        # Priorizar versión más reciente antes de deduplicar:
+        # prioridad=1 → se conserva ("Versión más reciente")
         # prioridad=2 → se descarta si existe un duplicado con prioridad=1
-        valores_prioritarios = ["Existe versión inicial", "Existe archivo inicial"]
+        valores_prioritarios = ["Versión más reciente"]
         col_duplicado = "duplicado"
 
         if col_duplicado in df_consolidado.columns:
@@ -2655,102 +2657,12 @@ class GestorArchivos:
         return archivos_finales, info_relaciones, mapa_relaciones
     
     def _filtrar_archivos_corregidos(self, archivos: List[str]) -> Tuple[List[str], List[Dict], Dict[str, str]]:
-        """Analiza archivos para detectar relaciones entre originales y corregidos, pero procesa TODOS"""
-        # Agrupar archivos por nombre base (hasta la fecha final)
-        grupos = {}
-
-        for archivo in archivos:
-            nombre = os.path.basename(archivo)
-            nombre_base = self._extraer_nombre_base(nombre)
-
-            if nombre_base not in grupos:
-                grupos[nombre_base] = []
-
-            grupos[nombre_base].append(archivo)
-
-        # PROCESAR TODOS LOS ARCHIVOS (sin descartar ninguno)
-        archivos_a_procesar = archivos.copy()
-        info_relaciones = []
-        mapa_relaciones = {}  # Mapa: nombre_archivo -> tipo de relación
-
-        for nombre_base, lista_archivos in grupos.items():
-            # Separar corregidos y no corregidos
-            corregidos = [a for a in lista_archivos if self._tiene_corregido(os.path.basename(a))]
-            no_corregidos = [a for a in lista_archivos if not self._tiene_corregido(os.path.basename(a))]
-
-            # PRIORIDAD 1: Si hay archivos CORREGIDOS
-            if corregidos and no_corregidos:
-                # Marcar archivos originales (tienen versión corregida)
-                for archivo_original in no_corregidos:
-                    mapa_relaciones[os.path.basename(archivo_original)] = "Existe versión CORREGIDO"
-
-                # Marcar archivos corregidos (existe versión inicial)
-                for archivo_corregido in corregidos:
-                    mapa_relaciones[os.path.basename(archivo_corregido)] = "Existe versión inicial"
-
-                info_relaciones.append({
-                    'Nombre_Base': nombre_base,
-                    'Archivos_Originales': ', '.join([os.path.basename(nc) for nc in no_corregidos]),
-                    'Archivos_Corregidos': ', '.join([os.path.basename(c) for c in corregidos]),
-                    'Total_Archivos': len(lista_archivos),
-                    'Observacion': f'{len(no_corregidos)} original(es) + {len(corregidos)} corregido(s)'
-                })
-
-                self.gestor_logs.logger.info(
-                    f"   📋 Detectado grupo '{nombre_base}': "
-                    f"{len(no_corregidos)} original(es) + {len(corregidos)} corregido(s)"
-                )
-
-            # PRIORIDAD 2: Detectar archivos con diferentes timestamps (solo entre NO corregidos)
-            elif len(no_corregidos) > 1:
-                # Agrupar por nombre sin timestamp
-                grupos_timestamp = {}
-                for archivo in no_corregidos:
-                    nombre_archivo = os.path.basename(archivo)
-                    nombre_sin_ts = self._extraer_nombre_sin_timestamp(nombre_archivo)
-
-                    if nombre_sin_ts not in grupos_timestamp:
-                        grupos_timestamp[nombre_sin_ts] = []
-
-                    grupos_timestamp[nombre_sin_ts].append(archivo)
-
-                # Para cada grupo de archivos con el mismo nombre base pero diferentes timestamps
-                for nombre_sin_ts, archivos_ts in grupos_timestamp.items():
-                    if len(archivos_ts) > 1:
-                        # Extraer timestamps y ordenar
-                        archivos_con_ts = []
-                        for archivo in archivos_ts:
-                            nombre_archivo = os.path.basename(archivo)
-                            timestamp = self._extraer_timestamp(nombre_archivo)
-                            archivos_con_ts.append((archivo, timestamp, nombre_archivo))
-
-                        # Ordenar por timestamp (más antiguo primero)
-                        archivos_con_ts.sort(key=lambda x: x[1] if x[1] else (0, 0, 0))
-
-                        # Marcar archivos antiguos como "Existe archivo final"
-                        for i in range(len(archivos_con_ts) - 1):
-                            _, _, nombre = archivos_con_ts[i]
-                            mapa_relaciones[nombre] = "Existe archivo final"
-
-                        # Marcar archivo más reciente como "Existe archivo inicial"
-                        _, _, nombre_reciente = archivos_con_ts[-1]
-                        mapa_relaciones[nombre_reciente] = "Existe archivo inicial"
-
-                        # Registrar información
-                        info_relaciones.append({
-                            'Nombre_Base': nombre_sin_ts,
-                            'Archivos_Originales': ', '.join([os.path.basename(a[0]) for a in archivos_con_ts[:-1]]),
-                            'Archivos_Corregidos': os.path.basename(archivos_con_ts[-1][0]),
-                            'Total_Archivos': len(archivos_con_ts),
-                            'Observacion': f'{len(archivos_con_ts)} versiones con diferentes timestamps'
-                        })
-
-                        self.gestor_logs.logger.info(
-                            f"   📋 Detectado grupo con timestamps '{nombre_sin_ts}': "
-                            f"{len(archivos_con_ts)} versiones (más reciente: {nombre_reciente})"
-                        )
-
-        return archivos_a_procesar, info_relaciones, mapa_relaciones
+        """
+        Retorna todos los archivos para procesar sin pre-clasificar.
+        La detección de duplicados se realiza en post-consolidación usando
+        las columnas END - Fecha y END - Hora.
+        """
+        return archivos.copy(), [], {}
     
     def _extraer_nombre_base(self, nombre_archivo: str) -> str:
         """
@@ -2758,7 +2670,9 @@ class GestorArchivos:
         Maneja separadores flexibles (- o _) después de la fecha final.
         """
         # Patrón: NIT-DIVIPOLA-CODUSP-TIPO-FECHAINICIO-FECHAFINAL
-        patron = r'^(\d+)-(\d+)-(\d+)-([A-Z]+)-(\d{4}-\d{2}-\d{2})-(\d{4}-\d{2}-\d{2})'
+        # La tercera parte usa [^-]* para tolerar caracteres especiales (ej: 00011¿)
+        # igual que _agregar_columnas_extract
+        patron = r'^(\d+)-(\d+)-(\d+[^-]*)-([A-Z]+)-(\d{4}-\d{2}-\d{2})-(\d{4}-\d{2}-\d{2})'
         match = re.match(patron, nombre_archivo)
 
         if match:
@@ -2787,111 +2701,6 @@ class GestorArchivos:
 
         return nombre_archivo
     
-    def _tiene_corregido(self, nombre_archivo: str) -> bool:
-        """
-        Verifica si el archivo contiene la palabra CORREGIDO (con todas sus variaciones).
-        Búsqueda case-insensitive y flexible (con/sin guiones, espacios, etc.)
-        """
-        # Convertir a mayúsculas para búsqueda case-insensitive
-        nombre_upper = nombre_archivo.upper()
-
-        # Lista de variaciones (todas en mayúsculas)
-        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION', 'CORECCIÓN', 'CORRECCIÓN', 'CORRECIÓN']
-
-        return any(variacion in nombre_upper for variacion in variaciones)
-
-    def _extraer_timestamp(self, nombre_archivo: str) -> tuple:
-        """
-        Extrae el timestamp del nombre del archivo.
-        Si el archivo tiene CORRECCION, extrae el timestamp que viene DESPUÉS.
-        Si no tiene CORRECCION, extrae el timestamp antes de .xlsx
-        Retorna tupla (hora, minuto, segundo) o None si no encuentra el patrón.
-        Ejemplos:
-          - archivo-9_31_27.xlsx -> (9, 31, 27)
-          - archivo-11_50_4.xlsx -> (11, 50, 4)
-          - archivo-18_50_54 CORRECCION-9_6_31.xlsx -> (9, 6, 31)
-        """
-        # Si tiene CORRECCION, buscar el timestamp DESPUÉS de cualquier variación
-        nombre_upper = nombre_archivo.upper()
-        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION', 'CORECCIÓN', 'CORRECCIÓN', 'CORRECIÓN']
-
-        for variacion in variaciones:
-            if variacion in nombre_upper:
-                # Encontrar la posición de la variación
-                pos = nombre_upper.index(variacion)
-                # Buscar timestamp después de esa posición
-                substring = nombre_archivo[pos:]
-                # Patrón flexible: acepta 1 o 2 dígitos en minutos y segundos
-                patron = r'(\d{1,2})_(\d{1,2})_(\d{1,2})\.xlsx$'
-                match = re.search(patron, substring)
-
-                if match:
-                    hora = int(match.group(1))
-                    minuto = int(match.group(2))
-                    segundo = int(match.group(3))
-                    return (hora, minuto, segundo)
-
-        # Si no tiene CORRECCION, buscar timestamp normal antes de .xlsx
-        # Patrón flexible: acepta 1 o 2 dígitos en minutos y segundos
-        patron = r'(\d{1,2})_(\d{1,2})_(\d{1,2})\.xlsx$'
-        match = re.search(patron, nombre_archivo)
-
-        if match:
-            hora = int(match.group(1))
-            minuto = int(match.group(2))
-            segundo = int(match.group(3))
-            return (hora, minuto, segundo)
-
-        return None
-
-    def _comparar_timestamps(self, timestamp1: tuple, timestamp2: tuple) -> int:
-        """
-        Compara dos timestamps.
-        Retorna: 1 si timestamp1 > timestamp2, -1 si timestamp1 < timestamp2, 0 si son iguales
-        """
-        if timestamp1 is None and timestamp2 is None:
-            return 0
-        if timestamp1 is None:
-            return -1
-        if timestamp2 is None:
-            return 1
-
-        # Comparar (hora, minuto, segundo)
-        if timestamp1 > timestamp2:
-            return 1
-        elif timestamp1 < timestamp2:
-            return -1
-        else:
-            return 0
-
-    def _extraer_nombre_sin_timestamp(self, nombre_archivo: str) -> str:
-        """
-        Extrae el nombre del archivo sin el timestamp.
-        Maneja casos con CORRECCION y múltiples timestamps.
-        Ejemplos:
-          - archivo-9_31_27.xlsx -> archivo
-          - archivo-18_50_54 CORRECCION-9_6_31.xlsx -> archivo
-        """
-        # Si tiene CORRECCION, remover desde CORRECCION hasta el final
-        nombre_upper = nombre_archivo.upper()
-        variaciones = ['CORREGIDO', 'CORRECCION', 'CORRECION', 'CORECCIÓN', 'CORRECCIÓN', 'CORRECIÓN']
-
-        for variacion in variaciones:
-            if variacion in nombre_upper:
-                pos = nombre_upper.index(variacion)
-                # Remover desde CORRECCION en adelante, y limpiar espacios/guiones/guiones_bajos finales
-                nombre_sin_correccion = nombre_archivo[:pos].rstrip(' -_')
-                # Ahora remover el timestamp que pueda quedar antes de CORRECCION
-                # Patrón flexible: acepta 1 o 2 dígitos en minutos y segundos
-                patron = r'[-_]?\s*\d{1,2}_\d{1,2}_\d{1,2}\s*$'
-                nombre_limpio = re.sub(patron, '', nombre_sin_correccion)
-                return nombre_limpio
-
-        # Si no tiene CORRECCION, remover solo el timestamp final
-        # Patrón flexible: acepta 1 o 2 dígitos en minutos y segundos
-        patron = r'[-_]?\s*\d{1,2}_\d{1,2}_\d{1,2}\.xlsx$'
-        nombre_sin_timestamp = re.sub(patron, '', nombre_archivo)
-        return nombre_sin_timestamp
 
 
 # ============================================================================
@@ -3410,6 +3219,9 @@ class OrquestadorPrincipal:
                 df_consolidado, archivo_registro_historico
             )
 
+        # Determinar columna 'duplicado' usando END - Fecha y END - Hora
+        df_consolidado, info_relaciones = self._determinar_columna_duplicado(df_consolidado)
+
         # Finalizar
         self.gestor_logs.finalizar_procesamiento()
         
@@ -3434,7 +3246,122 @@ class OrquestadorPrincipal:
         
         # Mensaje final
         self._mostrar_resumen_final(ruta_datos, ruta_reporte)
-    
+
+    def _determinar_columna_duplicado(self, df_consolidado: pl.DataFrame) -> Tuple[pl.DataFrame, List[Dict]]:
+        """
+        Determina la columna 'duplicado' comparando END - Fecha y END - Hora
+        entre archivos que comparten la misma clave base:
+        NIT-DIVIPOLA-CODUSP-LIQUID-YYYY-MM-DD-YYYY-MM-DD
+
+        Valores asignados por archivo:
+        - "Versión más reciente" : archivo con el END más reciente del grupo
+        - "Versión antigua"      : archivos con END anterior al más reciente
+        - "sin información"      : archivos sin datos válidos en END - Fecha/Hora
+        - ""                     : archivo único en su grupo (sin duplicados)
+        """
+        self.gestor_logs.logger.info("\n📋 Determinando columna 'duplicado' por END - Fecha/Hora...")
+
+        df_pd = df_consolidado.to_pandas()
+
+        # Extraer clave base de cada Source.Name para agrupar archivos del mismo periodo/planta
+        df_pd['_base_key'] = df_pd['Source.Name'].astype(str).apply(
+            lambda x: self.gestor_archivos._extraer_nombre_base(os.path.basename(x.strip()))
+        )
+
+        # Parsear END - Fecha + END - Hora como datetime combinado
+        def parse_end_dt(fecha_str, hora_str):
+            try:
+                fecha = str(fecha_str).strip() if pd.notna(fecha_str) else ""
+                hora = str(hora_str).strip() if pd.notna(hora_str) else ""
+                if not fecha or not hora or fecha == "nan" or hora == "nan":
+                    return pd.NaT
+                # END - Fecha: "2026-03-13 00:00:00" → tomar solo la parte de fecha
+                fecha_clean = fecha.split(' ')[0]
+                # Combinar con END - Hora: "16:27:41.196000"
+                return pd.to_datetime(f"{fecha_clean} {hora}", errors='coerce')
+            except Exception:
+                return pd.NaT
+
+        df_pd['_end_dt'] = df_pd.apply(
+            lambda row: parse_end_dt(row.get('END - Fecha'), row.get('END - Hora')), axis=1
+        )
+
+        # Por archivo: tomar el primer valor END (todos los registros del mismo archivo tienen el mismo END)
+        end_por_archivo = (
+            df_pd.groupby('Source.Name', sort=False)['_end_dt']
+            .first()
+            .rename('_end_dt_archivo')
+        )
+        df_pd = df_pd.join(end_por_archivo, on='Source.Name')
+
+        # Para cada grupo de archivos con la misma clave base, clasificar cuál es el más reciente
+        mapa_duplicado = {}
+        info_relaciones = []
+
+        archivos_unicos = (
+            df_pd[['Source.Name', '_base_key', '_end_dt_archivo']]
+            .drop_duplicates(subset='Source.Name')
+        )
+
+        for base_key, grupo in archivos_unicos.groupby('_base_key', sort=False):
+            if len(grupo) == 1:
+                # Archivo único en su grupo: no hay duplicados, dejar vacío
+                continue
+
+            con_end = grupo[grupo['_end_dt_archivo'].notna()]
+            sin_end = grupo[grupo['_end_dt_archivo'].isna()]
+
+            # Archivos sin información END
+            for _, row in sin_end.iterrows():
+                mapa_duplicado[row['Source.Name']] = "sin información"
+
+            if not con_end.empty:
+                # El archivo con el END más reciente es la versión que se conserva
+                idx_max = con_end['_end_dt_archivo'].idxmax()
+                archivo_reciente = con_end.loc[idx_max, 'Source.Name']
+
+                for _, row in con_end.iterrows():
+                    if row['Source.Name'] == archivo_reciente:
+                        mapa_duplicado[row['Source.Name']] = "Versión más reciente"
+                    else:
+                        mapa_duplicado[row['Source.Name']] = "Versión antigua"
+
+                archivos_viejos = [
+                    r['Source.Name'] for _, r in con_end.iterrows()
+                    if r['Source.Name'] != archivo_reciente
+                ]
+                archivos_sin_info = [r['Source.Name'] for _, r in sin_end.iterrows()]
+
+                info_relaciones.append({
+                    'Nombre_Base': base_key,
+                    'Archivos_Versión_Antigua': ', '.join(archivos_viejos) if archivos_viejos else '',
+                    'Archivos_Sin_Información': ', '.join(archivos_sin_info) if archivos_sin_info else '',
+                    'Archivo_Versión_Más_Reciente': archivo_reciente,
+                    'Total_Archivos': len(grupo),
+                    'Observacion': f'{len(archivos_viejos)} versión(es) antigua(s) + 1 versión más reciente'
+                })
+
+                self.gestor_logs.logger.info(
+                    f"   📋 Grupo '{base_key}': "
+                    f"{len(archivos_viejos)} antigua(s), 1 más reciente ({os.path.basename(archivo_reciente)})"
+                )
+
+        # Aplicar clasificación a la columna duplicado
+        df_pd['duplicado'] = df_pd['Source.Name'].map(mapa_duplicado).fillna('')
+
+        # Limpiar columnas temporales
+        df_pd = df_pd.drop(columns=['_base_key', '_end_dt', '_end_dt_archivo'])
+
+        num_recientes = sum(1 for v in mapa_duplicado.values() if v == "Versión más reciente")
+        num_antiguas = sum(1 for v in mapa_duplicado.values() if v == "Versión antigua")
+        num_sin_info = sum(1 for v in mapa_duplicado.values() if v == "sin información")
+        self.gestor_logs.logger.info(
+            f"   ✅ Columna 'duplicado' actualizada: "
+            f"{num_recientes} más reciente(s), {num_antiguas} antigua(s), {num_sin_info} sin información"
+        )
+
+        return pl.from_pandas(df_pd), info_relaciones
+
     def _agregar_columnas_registro_historico(self, df_consolidado: pl.DataFrame, archivo_registro_historico: str) -> pl.DataFrame:
         """
         Lee el archivo REGISTRO HISTORICO DE REPORTES y enriquece el consolidado
@@ -3444,13 +3371,15 @@ class OrquestadorPrincipal:
         """
         HOJA = "REGISTRO HISTORICO DE REPORTES"
         COL_ARCHIVO = "Archivo de liqidación de leche cruda"  # typo original en el archivo fuente
-        COLS_TRAER = ["CIERRE DE REPORTES", "PERIODO REPORTE"]
+        COLS_TRAER = ["CIERRE DE REPORTES", "PERIODO REPORTE", "END - Fecha", "END - Hora"]
 
         self.gestor_logs.logger.info(f"\n📋 Enriqueciendo con REGISTRO HISTORICO DE REPORTES...")
 
         # Construir diccionarios de lookup: {nombre_archivo → valor}
         mapa_cierre = {}
         mapa_periodo = {}
+        mapa_end_fecha = {}
+        mapa_end_hora = {}
 
         try:
             if not os.path.isfile(archivo_registro_historico):
@@ -3474,6 +3403,8 @@ class OrquestadorPrincipal:
                             if clave not in mapa_cierre:  # primera ocurrencia gana
                                 mapa_cierre[clave] = str(row["CIERRE DE REPORTES"]).strip() if pd.notna(row["CIERRE DE REPORTES"]) else ""
                                 mapa_periodo[clave] = str(row["PERIODO REPORTE"]).strip() if pd.notna(row["PERIODO REPORTE"]) else ""
+                                mapa_end_fecha[clave] = str(row["END - Fecha"]).strip() if pd.notna(row["END - Fecha"]) else ""
+                                mapa_end_hora[clave] = str(row["END - Hora"]).strip() if pd.notna(row["END - Hora"]) else ""
 
                     self.gestor_logs.logger.info(f"   🔑 Entradas válidas en registro: {len(mapa_cierre)}")
                     muestra = list(mapa_cierre.keys())[:3]
@@ -3497,6 +3428,12 @@ class OrquestadorPrincipal:
             df_pd["PERIODO REPORTE"] = (
                 df_pd["Source.Name"].astype(str).str.strip().map(mapa_periodo)
             )
+            df_pd["END - Fecha"] = (
+                df_pd["Source.Name"].astype(str).str.strip().map(mapa_end_fecha)
+            )
+            df_pd["END - Hora"] = (
+                df_pd["Source.Name"].astype(str).str.strip().map(mapa_end_hora)
+            )
 
             coincidencias = df_pd["CIERRE DE REPORTES"].notna().sum()
             self.gestor_logs.logger.info(
@@ -3514,6 +3451,10 @@ class OrquestadorPrincipal:
                 df_consolidado = df_consolidado.with_columns(pl.lit(None).cast(pl.Utf8).alias("CIERRE DE REPORTES"))
             if "PERIODO REPORTE" not in df_consolidado.columns:
                 df_consolidado = df_consolidado.with_columns(pl.lit(None).cast(pl.Utf8).alias("PERIODO REPORTE"))
+            if "END - Fecha" not in df_consolidado.columns:
+                df_consolidado = df_consolidado.with_columns(pl.lit(None).cast(pl.Utf8).alias("END - Fecha"))
+            if "END - Hora" not in df_consolidado.columns:
+                df_consolidado = df_consolidado.with_columns(pl.lit(None).cast(pl.Utf8).alias("END - Hora"))
 
         return df_consolidado
 

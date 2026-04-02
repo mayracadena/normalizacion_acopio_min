@@ -623,32 +623,36 @@ class ConfiguracionCruce:
 
         return (None, None)
 
-    def obtener_precio_promedio_nacional(self, fecha_inicio) -> float:
+    def obtener_precio_promedio_nacional(self, periodo_reporte) -> float:
         """
-        Obtiene el Precio Promedio Nacional según la fecha de inicio
-        Compara mes y año de fecha_inicio con la columna "Mes a Liquidar"
+        Obtiene el Precio Promedio Nacional según el período de reporte.
+        Acepta texto como "febrero 2026", "mayo 2024", etc.
+        Compara mes y año con la columna "Mes a Liquidar" de la tabla PPN.
 
         Args:
-            fecha_inicio: Fecha en formato string (ej: '2025-09-01') o datetime
+            periodo_reporte: Texto en formato "mes año" (ej: 'febrero 2026')
 
         Returns:
             Precio Promedio Nacional o None si no se encuentra
         """
-        if not fecha_inicio or pd.isna(fecha_inicio):
+        if not periodo_reporte or pd.isna(periodo_reporte):
             return None
 
-        # Convertir fecha_inicio a datetime si es string
+        MESES_ES = {
+            'enero': 1, 'febrero': 2, 'marzo': 3, 'abril': 4,
+            'mayo': 5, 'junio': 6, 'julio': 7, 'agosto': 8,
+            'septiembre': 9, 'octubre': 10, 'noviembre': 11, 'diciembre': 12,
+        }
+
+        # Parsear "mes año" desde texto en español
         try:
-            if isinstance(fecha_inicio, str):
-                fecha_dt = pd.to_datetime(fecha_inicio)
-            else:
-                fecha_dt = pd.Timestamp(fecha_inicio)
-        except:
+            partes = str(periodo_reporte).strip().lower().split()
+            mes_buscar  = MESES_ES.get(partes[0])
+            anio_buscar = int(partes[1])
+            if not mes_buscar:
+                return None
+        except (IndexError, ValueError):
             return None
-
-        # Extraer mes y año de la fecha de inicio
-        mes_buscar = fecha_dt.month
-        anio_buscar = fecha_dt.year
 
         columnas_disponibles = self.precio_promedio_nacional.columns
 
@@ -1291,7 +1295,6 @@ class ProcesadorCruce:
         # Precio resolución 017 calculado y diferencia
         print("\n🔄 Calculando precio resolución 017 calculado...")
         col_bonif_voluntaria = COLUMNAS['BONIF_VOLUNTARIA']
-        col_bonif_frio       = COLUMNAS['BONIF_FRIO']
         col_resolucion_017   = COLUMNAS['PRECIO_RESOLUCION_017']
         col_cert_tuberc      = COLUMNAS['CERT_TUBERCULOSIS']
         col_cert_bruce       = COLUMNAS['CERT_BRUCELOSIS']
@@ -1317,25 +1320,41 @@ class ProcesadorCruce:
                 pl.col(col).cast(pl.Float64, strict=False).fill_null(0.0) != 0.0
             ).then(pl.lit(14.5)).otherwise(pl.lit(0.0))
 
-        cols_para_precio_r017 = [
-            'PRECIO_CONCEPTO_CALCULADO', 'BONIFICACION_UFC_NORMA', 'TARIFA TRANSPORTE CALCULADO',
-            col_bonif_voluntaria, col_bonif_frio, col_cert_tuberc, col_cert_bruce, col_cert_bpg,
-        ]
-        cols_faltantes = [c for c in cols_para_precio_r017 if c not in df_pl.columns]
-        if cols_faltantes:
-            print(f"   ⚠ Columnas no encontradas para precio R017: {cols_faltantes}")
+        if 'PRECIO_CONCEPTO_CALCULADO' not in df_pl.columns:
+            print("   ⚠ No se pudo calcular precio resolucion 017 calculado: falta PRECIO_CONCEPTO_CALCULADO")
+        else:
+            col_concepto = COLUMNAS['CONCEPTO_PAGO']
+            es_ppn = pl.col(col_concepto).cast(pl.Utf8).str.to_uppercase().str.contains('PRECIO PROMEDIO NACIONAL')
 
-        if all(c in df_pl.columns for c in ['PRECIO_CONCEPTO_CALCULADO', 'BONIFICACION_UFC_NORMA',
-                                             'TARIFA TRANSPORTE CALCULADO']):
-            precio_r017_expr = (
+            # Fórmula PPN: PRECIO_CONCEPTO_CALCULADO + |BONIFICACION_VOLUNTARIA|
+            precio_ppn_expr = (
                 _safe('PRECIO_CONCEPTO_CALCULADO') +
-                _safe('BONIFICACION_UFC_NORMA') -
-                _safe('TARIFA TRANSPORTE CALCULADO') +
-                _safe_abs_opt(col_bonif_voluntaria, df_pl) +
-                _cert_14_5(col_cert_tuberc,         df_pl) +
-                _cert_14_5(col_cert_bruce,          df_pl) +
-                _cert_14_5(col_cert_bpg,            df_pl)
+                _safe_abs_opt(col_bonif_voluntaria, df_pl)
             )
+
+            # Fórmula no-PPN: fórmula completa con UFC, transporte y certificaciones
+            if all(c in df_pl.columns for c in ['BONIFICACION_UFC_NORMA', 'TARIFA TRANSPORTE CALCULADO']):
+                precio_no_ppn_expr = (
+                    _safe('PRECIO_CONCEPTO_CALCULADO') +
+                    _safe('BONIFICACION_UFC_NORMA') -
+                    _safe('TARIFA TRANSPORTE CALCULADO') +
+                    _safe_abs_opt(col_bonif_voluntaria, df_pl) +
+                    _cert_14_5(col_cert_tuberc,         df_pl) +
+                    _cert_14_5(col_cert_bruce,          df_pl) +
+                    _cert_14_5(col_cert_bpg,            df_pl)
+                )
+            else:
+                cols_faltantes_noppn = [c for c in ['BONIFICACION_UFC_NORMA', 'TARIFA TRANSPORTE CALCULADO']
+                                        if c not in df_pl.columns]
+                print(f"   ⚠ Columnas faltantes para precio R017 (no-PPN): {cols_faltantes_noppn}")
+                precio_no_ppn_expr = precio_ppn_expr
+
+            precio_r017_expr = (
+                pl.when(es_ppn)
+                  .then(precio_ppn_expr)
+                  .otherwise(precio_no_ppn_expr)
+            )
+
             df_pl = df_pl.with_columns([
                 precio_r017_expr.round(2).alias('precio resolucion 017 calculado'),
             ])
@@ -1347,8 +1366,23 @@ class ProcesadorCruce:
                     .alias('diferencias precios resolucion 017'),
                 ])
             print("   ✓ precio resolucion 017 calculado y diferencias calculados")
-        else:
-            print("   ⚠ No se pudo calcular precio resolucion 017 calculado por columnas faltantes")
+
+        # Corrección TIPO DE PROVEEDOR FINAL según CORECCION TIPO DE PROVEEDOR (acopio)
+        col_correccion = 'CORECCION TIPO DE PROVEEDOR'
+        col_tipo_final = 'TIPO DE PROVEEDOR FINAL'
+        if col_correccion in df_pl.columns and col_tipo_final in df_pl.columns:
+            df_pl = df_pl.with_columns([
+                pl.when(
+                    pl.col(col_correccion).cast(pl.Utf8).str.strip_chars().str.to_uppercase()
+                      .is_in(['DIRECTO', 'INDIRECTO'])
+                )
+                .then(
+                    pl.col(col_correccion).cast(pl.Utf8).str.strip_chars().str.to_uppercase()
+                )
+                .otherwise(pl.col(col_tipo_final))
+                .alias(col_tipo_final)
+            ])
+            print("   ✓ TIPO DE PROVEEDOR FINAL corregido según CORECCION TIPO DE PROVEEDOR (acopio)")
 
         # Paso 6: Auditoría
         df_pl = self.paso6_auditoria(df_pl)
@@ -1576,8 +1610,8 @@ class ProcesadorCruce:
                         'Detalle': "ERROR: Precio Nacional con datos de calidad"
                     })
 
-                fecha_inicio = fila.get(COLUMNAS['FECHA_INICIO'])
-                precio = self.config.obtener_precio_promedio_nacional(fecha_inicio)
+                periodo_reporte = fila.get('PERIODO REPORTE')
+                precio = self.config.obtener_precio_promedio_nacional(periodo_reporte)
                 ppn = precio
 
             # CASO B: Proteína y Grasa

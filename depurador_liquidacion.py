@@ -11,8 +11,8 @@ PASO 0 - Filtro por CIERRE DE REPORTES:
   Mantiene: vacío, "CIERRE DE MES", "RESOLUCION 017 DE 2012"
 
 PASO 1 - Filtro por columna 'duplicado':
-  Mantiene: vacío, "Existe archivo inicial", "Existe versión inicial"
-  Elimina: "Existe versión CORREGIDO", "Existe archivo final", etc.
+  Mantiene: vacío, "Versión más reciente"
+  Elimina: "Versión antigua", "sin información"
 
 PASO 2 - Eliminación de duplicados:
   Recalcula duplicados según la columna "clave_duplicacion"
@@ -36,6 +36,7 @@ Fecha: 2024-2026
 import polars as pl
 import pandas as pd
 import os
+import re
 import sys
 import queue
 import time
@@ -84,9 +85,13 @@ class GestorLogs:
             'duplicados_encontrados': 0,
             'duplicados_eliminados': 0,
             'registros_finales': 0,
+            'total_filas_eliminadas': 0,
             'litros_totales_iniciales': 0.0,
             'litros_totales_finales': 0.0,
             'litros_eliminados': 0.0,
+            'litros_eliminados_paso0': 0.0,
+            'litros_eliminados_paso1': 0.0,
+            'litros_eliminados_paso2': 0.0,
         }
 
         self.registros_eliminados: List[Dict] = []
@@ -110,15 +115,19 @@ class GestorLogs:
         self.logger.info(f"Registros iniciales:                     {e['registros_iniciales']:,}")
         self.logger.info(f"Eliminados Paso 0 (CIERRE REPORTES):     {e['registros_eliminados_paso0']:,}")
         self.logger.info(f"Registros después de Paso 0:             {e['registros_filtrados_paso0']:,}")
-        self.logger.info(f"Eliminados Paso 1 (filtro duplicado):    {e['registros_eliminados_paso1']:,}")
+        self.logger.info(f"Eliminados Paso 1 (Versión antigua):     {e['registros_eliminados_paso1']:,}")
         self.logger.info(f"Registros después de Paso 1:             {e['registros_filtrados_paso1']:,}")
         self.logger.info(f"Duplicados encontrados (Paso 2):         {e['duplicados_encontrados']:,}")
         self.logger.info(f"Duplicados eliminados (Paso 2):          {e['duplicados_eliminados']:,}")
         self.logger.info(f"Registros finales:                       {e['registros_finales']:,}")
+        self.logger.info(f"TOTAL filas eliminadas (todos los pasos):{e['total_filas_eliminadas']:,}")
         self.logger.info("-" * 80)
-        self.logger.info(f"Litros iniciales:  {e['litros_totales_iniciales']:,.2f}")
-        self.logger.info(f"Litros finales:    {e['litros_totales_finales']:,.2f}")
-        self.logger.info(f"Litros eliminados: {e['litros_eliminados']:,.2f}")
+        self.logger.info(f"Litros iniciales:                        {e['litros_totales_iniciales']:,.2f}")
+        self.logger.info(f"Litros finales:                          {e['litros_totales_finales']:,.2f}")
+        self.logger.info(f"Litros eliminados (total):               {e['litros_eliminados']:,.2f}")
+        self.logger.info(f"  • Litros eliminados Paso 0:            {e['litros_eliminados_paso0']:,.2f}")
+        self.logger.info(f"  • Litros eliminados Paso 1:            {e['litros_eliminados_paso1']:,.2f}")
+        self.logger.info(f"  • Litros eliminados Paso 2:            {e['litros_eliminados_paso2']:,.2f}")
         self.logger.info("=" * 80)
         self.logger.info(f"Fecha/Hora fin: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
         self.logger.info("=" * 80)
@@ -309,13 +318,17 @@ class VentanaDepuracion:
             f"📊 ESTADÍSTICAS:\n"
             f"  • Registros iniciales: {s['registros_iniciales']:,}\n"
             f"  • Eliminados Paso 0 (CIERRE REPORTES): {s['registros_eliminados_paso0']:,}\n"
-            f"  • Eliminados Paso 1 (filtro duplicado): {s['registros_eliminados_paso1']:,}\n"
+            f"  • Eliminados Paso 1 (Versión antigua): {s['registros_eliminados_paso1']:,}\n"
             f"  • Duplicados eliminados Paso 2: {s['duplicados_eliminados']:,}\n"
+            f"  • TOTAL filas eliminadas: {s['total_filas_eliminadas']:,}\n"
             f"  • Registros finales: {s['registros_finales']:,}\n\n"
             f"🥛 LITROS:\n"
             f"  • Litros iniciales: {s['litros_totales_iniciales']:,.2f}\n"
             f"  • Litros finales: {s['litros_totales_finales']:,.2f}\n"
-            f"  • Litros eliminados: {s['litros_eliminados']:,.2f}\n\n"
+            f"  • Litros eliminados (total): {s['litros_eliminados']:,.2f}\n"
+            f"    - Paso 0: {s['litros_eliminados_paso0']:,.2f}\n"
+            f"    - Paso 1: {s['litros_eliminados_paso1']:,.2f}\n"
+            f"    - Paso 2: {s['litros_eliminados_paso2']:,.2f}\n\n"
             f"📁 ARCHIVOS GENERADOS:\n"
             f"  • Datos depurados: {os.path.basename(msg['ruta_depurado'])}\n"
             f"  • Estadísticas: {os.path.basename(msg['ruta_estadisticas'])}\n"
@@ -424,17 +437,20 @@ class DepuradorLiquidacion:
             self.gestor_logs.logger.info(f"Registros a eliminar: {len(df_eliminar):,}")
 
             for row in df_eliminar.to_dicts():
-                litros = row.get(self.columna_litros, 0)
-                litros = float(litros) if litros is not None else 0.0
+                litros = float(row.get(self.columna_litros) or 0)
                 self.gestor_logs.agregar_registro_eliminado({
-                    'razon_eliminacion': f"Filtro paso 0: CIERRE DE REPORTES = \"{row.get(self.columna_cierre, 'N/A')}\"",
+                    'paso': 0,
+                    'razon_eliminacion': f"CIERRE DE REPORTES = \"{row.get(self.columna_cierre, 'N/A')}\"",
+                    'archivo_eliminado': str(row.get('Source.Name', '')),
+                    'archivo_que_quedo': '',
                     'clave_duplicacion': row.get(self.columna_clave, ''),
-                    'litros_comprados': litros,
-                    'valor_columna_duplicado': row.get(self.columna_duplicado, ''),
-                    'extract_archivo_origen': row.get('EXTRACT_archivo_origen', ''),
+                    'litros_eliminados': litros,
+                    'litros_archivo_que_quedo': 0.0,
+                    'valor_columna_duplicado': str(row.get(self.columna_duplicado, '')),
                 })
 
-            litros_elim = df_eliminar[self.columna_litros].sum()
+            litros_elim = float(df_eliminar[self.columna_litros].sum() or 0)
+            self.gestor_logs.estadisticas['litros_eliminados_paso0'] = litros_elim
             self.gestor_logs.logger.info(f"Litros eliminados en paso 0: {litros_elim:,.2f}")
         else:
             self.gestor_logs.logger.info("No se encontraron registros con valores a eliminar en Paso 0")
@@ -449,14 +465,14 @@ class DepuradorLiquidacion:
     def paso1_filtrar_por_duplicado(self, df: pl.DataFrame) -> pl.DataFrame:
         """
         PASO 1: Filtra registros según columna 'duplicado'
-        Mantiene: vacío, "Existe archivo inicial", "Existe versión inicial"
-        Elimina: "Existe versión CORREGIDO", "Existe archivo final"
+        Mantiene: vacío, "Versión más reciente"
+        Elimina: "Versión antigua", "sin información"
         """
         self.gestor_logs.logger.info("\n" + "=" * 80)
         self.gestor_logs.logger.info("PASO 1: FILTRADO POR COLUMNA 'duplicado'")
         self.gestor_logs.logger.info("=" * 80)
 
-        valores_mantener = [None, "", "Existe archivo inicial", "Existe versión inicial"]
+        valores_mantener = [None, "", "Versión más reciente"]
         mask_eliminar = (
             ~df[self.columna_duplicado].is_in(valores_mantener) &
             df[self.columna_duplicado].is_not_null()
@@ -466,19 +482,55 @@ class DepuradorLiquidacion:
         if len(df_eliminar) > 0:
             self.gestor_logs.logger.info(f"Registros a eliminar: {len(df_eliminar):,}")
 
-            for row in df_eliminar.to_dicts():
-                litros = row.get(self.columna_litros, 0)
-                litros = float(litros) if litros is not None else 0.0
-                self.gestor_logs.agregar_registro_eliminado({
-                    'razon_eliminacion': f"Filtro paso 1: {row.get(self.columna_duplicado, 'N/A')}",
-                    'clave_duplicacion': row.get(self.columna_clave, ''),
-                    'litros_comprados': litros,
-                    'valor_columna_duplicado': row.get(self.columna_duplicado, ''),
-                    'extract_archivo_origen': row.get('EXTRACT_archivo_origen', ''),
-                })
+            # Convertir a pandas para identificar el archivo de reemplazo por grupo
+            df_pd = df.to_pandas()
+            df_pd['_base_key'] = df_pd['Source.Name'].astype(str).apply(
+                lambda x: self._extraer_base_key(x)
+            )
 
-            litros_elim = df_eliminar[self.columna_litros].sum()
-            self.gestor_logs.logger.info(f"Litros eliminados en paso 1: {litros_elim:,.2f}")
+            # Litros y filas totales por archivo (Source.Name) en el df completo
+            litros_por_fuente = (
+                df_pd.groupby('Source.Name')[self.columna_litros]
+                .sum()
+                .to_dict()
+            )
+            filas_por_fuente = df_pd.groupby('Source.Name').size().to_dict()
+
+            # Mapa: clave_base → Source.Name del archivo "Versión más reciente"
+            recientes = df_pd[df_pd[self.columna_duplicado] == "Versión más reciente"]
+            mapa_reciente = (
+                recientes.groupby('_base_key')['Source.Name'].first().to_dict()
+                if not recientes.empty else {}
+            )
+
+            # Registrar cada fila eliminada con su archivo de reemplazo
+            df_elim_pd = df_pd[
+                df_pd[self.columna_duplicado].notna() &
+                ~df_pd[self.columna_duplicado].isin(["", "Versión más reciente"])
+            ]
+
+            litros_total_elim = 0.0
+            for _, row in df_elim_pd.iterrows():
+                litros = float(row.get(self.columna_litros) or 0)
+                base_key = row['_base_key']
+                archivo_quedo = str(mapa_reciente.get(base_key, ''))
+                litros_quedo = float(litros_por_fuente.get(archivo_quedo, 0) or 0)
+                filas_quedo = int(filas_por_fuente.get(archivo_quedo, 0))
+                self.gestor_logs.agregar_registro_eliminado({
+                    'paso': 1,
+                    'razon_eliminacion': str(row.get(self.columna_duplicado, 'N/A')),
+                    'archivo_eliminado': str(row.get('Source.Name', '')),
+                    'archivo_que_quedo': archivo_quedo,
+                    'clave_duplicacion': row.get(self.columna_clave, ''),
+                    'litros_eliminados': litros,
+                    'litros_archivo_que_quedo': litros_quedo,
+                    'filas_archivo_que_quedo': filas_quedo,
+                    'valor_columna_duplicado': str(row.get(self.columna_duplicado, '')),
+                })
+                litros_total_elim += litros
+
+            self.gestor_logs.estadisticas['litros_eliminados_paso1'] = litros_total_elim
+            self.gestor_logs.logger.info(f"Litros eliminados en paso 1: {litros_total_elim:,.2f}")
 
         df_filtrado = df.filter(~mask_eliminar)
         self.gestor_logs.estadisticas['registros_eliminados_paso1'] = len(df_eliminar)
@@ -510,21 +562,36 @@ class DepuradorLiquidacion:
             ])
 
             df_duplicados = df.filter(pl.col("_rank_duplicado") > 1)
+            df_keepers = df.filter(pl.col("_rank_duplicado") == 1)
 
+            # Construir lookup: clave → (Source.Name, litros) del registro que se conserva
+            keepers_pd = df_keepers.select([
+                self.columna_clave, 'Source.Name', self.columna_litros
+            ]).to_pandas().drop_duplicates(subset=self.columna_clave)
+            mapa_keeper_source = keepers_pd.set_index(self.columna_clave)['Source.Name'].to_dict()
+            mapa_keeper_litros = keepers_pd.set_index(self.columna_clave)[self.columna_litros].to_dict()
+
+            litros_total_elim = 0.0
             for row in df_duplicados.to_dicts():
-                litros = row.get(self.columna_litros, 0)
-                litros = float(litros) if litros is not None else 0.0
+                litros = float(row.get(self.columna_litros) or 0)
+                clave = row.get(self.columna_clave, '')
+                archivo_quedo = str(mapa_keeper_source.get(clave, ''))
+                litros_quedo = float(mapa_keeper_litros.get(clave, 0) or 0)
                 self.gestor_logs.agregar_registro_eliminado({
+                    'paso': 2,
                     'razon_eliminacion': 'Duplicado según clave_duplicacion',
-                    'clave_duplicacion': row.get(self.columna_clave, ''),
-                    'litros_comprados': litros,
-                    'valor_columna_duplicado': row.get(self.columna_duplicado, ''),
-                    'extract_archivo_origen': row.get('EXTRACT_archivo_origen', ''),
+                    'archivo_eliminado': str(row.get('Source.Name', '')),
+                    'archivo_que_quedo': archivo_quedo,
+                    'clave_duplicacion': clave,
+                    'litros_eliminados': litros,
+                    'litros_archivo_que_quedo': litros_quedo,
+                    'valor_columna_duplicado': str(row.get(self.columna_duplicado, '')),
                 })
+                litros_total_elim += litros
 
-            litros_elim = df_duplicados[self.columna_litros].sum()
             self.gestor_logs.estadisticas['duplicados_eliminados'] = len(df_duplicados)
-            self.gestor_logs.logger.info(f"Litros eliminados por duplicados: {litros_elim:,.2f}")
+            self.gestor_logs.estadisticas['litros_eliminados_paso2'] = litros_total_elim
+            self.gestor_logs.logger.info(f"Litros eliminados por duplicados: {litros_total_elim:,.2f}")
 
             df_sin_duplicados = df.filter(pl.col("_rank_duplicado") == 1).drop("_rank_duplicado")
             self.gestor_logs.logger.info(f"✓ Registros después de eliminar duplicados: {len(df_sin_duplicados):,}")
@@ -533,17 +600,40 @@ class DepuradorLiquidacion:
             self.gestor_logs.logger.info("✓ No se encontraron duplicados")
             return df
 
+    def _extraer_base_key(self, source_name: str) -> str:
+        """
+        Extrae la clave base del nombre del archivo:
+        NIT-DIVIPOLA-CODUSP-LIQUID-YYYY-MM-DD-YYYY-MM-DD
+
+        Si la tercera parte tiene caracteres especiales (ej: 00011¿) la regex
+        principal falla. En ese caso se usa el fallback que elimina el timestamp
+        HH_MM_SS al final, que es la misma lógica del consolidador.
+        """
+        nombre = os.path.basename(source_name.strip())
+        # La tercera parte usa [^-]* para tolerar caracteres especiales (ej: 00011¿)
+        patron = r'^(\d+)-(\d+)-(\d+[^-]*)-([A-Z]+)-(\d{4}-\d{2}-\d{2})-(\d{4}-\d{2}-\d{2})'
+        match = re.match(patron, nombre)
+        if match:
+            return match.group(0)
+        # Fallback: quitar el timestamp HH_MM_SS.xlsx y el separador anterior
+        # Ej: 890903711-05001-00011¿-LIQUID-2026-02-01-2026-02-28-21_47_51.xlsx
+        #  → 890903711-05001-00011¿-LIQUID-2026-02-01-2026-02-28
+        return re.sub(r'[-_]\d{1,2}_\d{1,2}_\d{1,2}\.xlsx$', '', nombre)
+
     def generar_archivo_depurado(self, df: pl.DataFrame, directorio_salida: str, periodo: str = "") -> str:
         """Genera el archivo Excel depurado"""
         self.gestor_logs.logger.info("\n" + "=" * 80)
         self.gestor_logs.logger.info("GENERANDO ARCHIVO DEPURADO")
         self.gestor_logs.logger.info("=" * 80)
 
-        self.gestor_logs.estadisticas['registros_finales'] = len(df)
-        self.gestor_logs.estadisticas['litros_totales_finales'] = float(df[self.columna_litros].sum())
-        self.gestor_logs.estadisticas['litros_eliminados'] = (
-            self.gestor_logs.estadisticas['litros_totales_iniciales'] -
-            self.gestor_logs.estadisticas['litros_totales_finales']
+        e = self.gestor_logs.estadisticas
+        e['registros_finales'] = len(df)
+        e['litros_totales_finales'] = float(df[self.columna_litros].sum())
+        e['litros_eliminados'] = e['litros_totales_iniciales'] - e['litros_totales_finales']
+        e['total_filas_eliminadas'] = (
+            e['registros_eliminados_paso0'] +
+            e['registros_eliminados_paso1'] +
+            e['duplicados_eliminados']
         )
 
         timestamp = datetime.now().strftime("%d_%m_%Y")
@@ -568,31 +658,88 @@ class DepuradorLiquidacion:
 
         e = self.gestor_logs.estadisticas
         df_resumen = pd.DataFrame([
-            {'Métrica': 'Registros iniciales',                                          'Valor': e['registros_iniciales']},
-            {'Métrica': 'Registros eliminados (Paso 0: CIERRE DE REPORTES)',            'Valor': e['registros_eliminados_paso0']},
-            {'Métrica': 'Registros después de Paso 0',                                  'Valor': e['registros_filtrados_paso0']},
-            {'Métrica': 'Registros eliminados (Paso 1: Filtro duplicado)',              'Valor': e['registros_eliminados_paso1']},
-            {'Métrica': 'Registros después de Paso 1',                                  'Valor': e['registros_filtrados_paso1']},
-            {'Métrica': 'Duplicados encontrados (Paso 2)',                              'Valor': e['duplicados_encontrados']},
-            {'Métrica': 'Duplicados eliminados (Paso 2)',                               'Valor': e['duplicados_eliminados']},
-            {'Métrica': 'Registros finales',                                            'Valor': e['registros_finales']},
-            {'Métrica': '---',                                                          'Valor': '---'},
-            {'Métrica': 'Litros iniciales',                                             'Valor': f"{e['litros_totales_iniciales']:,.2f}"},
-            {'Métrica': 'Litros finales',                                               'Valor': f"{e['litros_totales_finales']:,.2f}"},
-            {'Métrica': 'Litros eliminados',                                            'Valor': f"{e['litros_eliminados']:,.2f}"},
+            {'Métrica': 'Registros iniciales',                                               'Valor': e['registros_iniciales']},
+            {'Métrica': '---',                                                               'Valor': '---'},
+            {'Métrica': 'Registros eliminados (Paso 0: CIERRE DE REPORTES)',                 'Valor': e['registros_eliminados_paso0']},
+            {'Métrica': 'Registros después de Paso 0',                                       'Valor': e['registros_filtrados_paso0']},
+            {'Métrica': 'Registros eliminados (Paso 1: Versión antigua / sin información)',  'Valor': e['registros_eliminados_paso1']},
+            {'Métrica': 'Registros después de Paso 1',                                       'Valor': e['registros_filtrados_paso1']},
+            {'Métrica': 'Duplicados encontrados (Paso 2)',                                   'Valor': e['duplicados_encontrados']},
+            {'Métrica': 'Duplicados eliminados (Paso 2)',                                    'Valor': e['duplicados_eliminados']},
+            {'Métrica': 'Registros finales',                                                 'Valor': e['registros_finales']},
+            {'Métrica': 'TOTAL filas eliminadas (todos los pasos)',                          'Valor': e['total_filas_eliminadas']},
+            {'Métrica': '---',                                                               'Valor': '---'},
+            {'Métrica': 'Litros iniciales',                                                  'Valor': round(e['litros_totales_iniciales'], 2)},
+            {'Métrica': 'Litros finales',                                                    'Valor': round(e['litros_totales_finales'], 2)},
+            {'Métrica': 'Litros eliminados (total)',                                         'Valor': round(e['litros_eliminados'], 2)},
+            {'Métrica': '  • Litros eliminados Paso 0',                                     'Valor': round(e['litros_eliminados_paso0'], 2)},
+            {'Métrica': '  • Litros eliminados Paso 1 (Versión antigua)',                   'Valor': round(e['litros_eliminados_paso1'], 2)},
+            {'Métrica': '  • Litros eliminados Paso 2 (duplicados)',                        'Valor': round(e['litros_eliminados_paso2'], 2)},
         ])
 
+        # Construir DataFrame de registros eliminados con columnas estandarizadas
         df_eliminados = (
             pd.DataFrame(self.gestor_logs.registros_eliminados)
             if self.gestor_logs.registros_eliminados
             else pd.DataFrame()
         )
 
+        # Hoja "Detalle Paso 1": resumen a nivel de archivo eliminado vs archivo que quedó
+        df_detalle_paso1 = pd.DataFrame()
+        if not df_eliminados.empty and 'paso' in df_eliminados.columns:
+            paso1 = df_eliminados[df_eliminados['paso'] == 1].copy()
+            if not paso1.empty:
+                agg_dict = {
+                    'filas_eliminadas': ('litros_eliminados', 'count'),
+                    'litros_filas_eliminadas': ('litros_eliminados', 'sum'),
+                    'litros_archivo_que_quedo': ('litros_archivo_que_quedo', 'first'),
+                }
+                if 'filas_archivo_que_quedo' in paso1.columns:
+                    agg_dict['filas_archivo_que_quedo'] = ('filas_archivo_que_quedo', 'first')
+
+                df_detalle_paso1 = (
+                    paso1.groupby(['archivo_eliminado', 'archivo_que_quedo'], sort=False)
+                    .agg(**agg_dict)
+                    .reset_index()
+                    .rename(columns={
+                        'archivo_eliminado': 'Archivo eliminado (Versión antigua)',
+                        'archivo_que_quedo': 'Archivo que quedó (Versión más reciente)',
+                        'filas_eliminadas': 'Filas eliminadas',
+                        'litros_filas_eliminadas': 'Litros de filas eliminadas',
+                        'litros_archivo_que_quedo': 'Litros del archivo que quedó',
+                        'filas_archivo_que_quedo': 'Filas del archivo que quedó',
+                    })
+                )
+                # Reordenar columnas para que queden juntas las del archivo que quedó
+                cols_base = ['Archivo eliminado (Versión antigua)', 'Archivo que quedó (Versión más reciente)',
+                             'Filas eliminadas', 'Litros de filas eliminadas']
+                cols_quedo = [c for c in ['Filas del archivo que quedó', 'Litros del archivo que quedó']
+                              if c in df_detalle_paso1.columns]
+                df_detalle_paso1 = df_detalle_paso1[cols_base + cols_quedo]
+
         with pd.ExcelWriter(ruta_salida, engine='xlsxwriter') as writer:
             df_resumen.to_excel(writer, sheet_name="Resumen", index=False)
+            self.gestor_logs.logger.info("   ✓ Hoja Resumen generada")
+
+            if not df_detalle_paso1.empty:
+                df_detalle_paso1.to_excel(writer, sheet_name="Detalle Paso 1", index=False)
+                self.gestor_logs.logger.info(
+                    f"   ✓ Hoja Detalle Paso 1: {len(df_detalle_paso1)} grupo(s) de archivos"
+                )
+
             if not df_eliminados.empty:
-                df_eliminados.to_excel(writer, sheet_name="Registros Eliminados", index=False)
-                self.gestor_logs.logger.info(f"   ✓ Registros eliminados: {len(df_eliminados):,}")
+                # Ordenar columnas para mejor lectura
+                cols_orden = [
+                    'paso', 'razon_eliminacion', 'archivo_eliminado', 'archivo_que_quedo',
+                    'clave_duplicacion', 'litros_eliminados', 'filas_archivo_que_quedo',
+                    'litros_archivo_que_quedo', 'valor_columna_duplicado',
+                ]
+                cols_presentes = [c for c in cols_orden if c in df_eliminados.columns]
+                cols_extra = [c for c in df_eliminados.columns if c not in cols_presentes]
+                df_eliminados[cols_presentes + cols_extra].to_excel(
+                    writer, sheet_name="Registros Eliminados", index=False
+                )
+                self.gestor_logs.logger.info(f"   ✓ Hoja Registros Eliminados: {len(df_eliminados):,} filas")
 
         self.gestor_logs.logger.info(f"✓ Archivo de estadísticas generado: {ruta_salida}")
         return ruta_salida
@@ -611,7 +758,6 @@ class OrquestadorDepuracion:
     @staticmethod
     def extraer_periodo_nombre(nombre_archivo: str) -> str:
         """Extrae el periodo del nombre del archivo consolidado."""
-        import re
         nombre_sin_ext = Path(nombre_archivo).stem
         patron = re.compile(r'CONSOLIDADO_LIQUIDACION_(.+?)_DATOS_', re.IGNORECASE)
         match = patron.search(nombre_sin_ext)
@@ -744,8 +890,8 @@ def main():
     print("    • Mantiene: vacío, 'CIERRE DE MES', 'RESOLUCION 017 DE 2012'")
     print()
     print("  PASO 1 — Filtro columna 'duplicado':")
-    print("    • Mantiene: vacío, 'Existe archivo inicial', 'Existe versión inicial'")
-    print("    • Elimina: 'Existe versión CORREGIDO', 'Existe archivo final', etc.")
+    print("    • Mantiene: vacío, 'Versión más reciente'")
+    print("    • Elimina: 'Versión antigua', 'sin información'")
     print()
     print("  PASO 2 — Eliminación de duplicados:")
     print("    • Elimina duplicados según 'clave_duplicacion' (mantiene el primero)")
