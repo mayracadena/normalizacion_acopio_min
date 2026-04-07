@@ -996,7 +996,7 @@ class CargadorConfiguraciones:
         try:
             # Configuración por defecto para liquidación
             self.columnas_obligatorias = {
-                'COMPROBANTE DE PAGO': {'severidad': 'CRITICA', 'accion': 'ELIMINAR_FILA'},
+                'COMPROBANTE DE PAGO': {'severidad': 'ADVERTENCIA', 'accion': 'ADVERTENCIA'},
                 'NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA': {'severidad': 'CRITICA', 'accion': 'ELIMINAR_FILA'},
                 'NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA': {'severidad': 'CRITICA', 'accion': 'ELIMINAR_FILA'},
                 'FECHA DE LIQUIDACIÓN': {'severidad': 'CRITICA', 'accion': 'ELIMINAR_FILA'},
