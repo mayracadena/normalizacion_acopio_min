@@ -945,17 +945,17 @@ class CargadorConfiguraciones:
             return False
     
     def cargar_normalizacion_tipo_planta(self) -> bool:
-        """Carga normalización de tipo de planta (cruce por NIT)"""
+        """Carga normalización de tipo de planta (cruce por NIT y NIT COMPLETO)"""
         archivo_path = os.path.join(
             self.config_dir,
             ConfiguracionConsolidacion.NORMALIZADOR_TIPO_PLANTA_FILE
         )
-        
+
         try:
             self.norm_tipo_planta_df = pd.read_excel(archivo_path)
-            
+
             # Verificar columnas requeridas
-            columnas_req = ['NIT', 'TIPO DE PLANTA']
+            columnas_req = ['NIT', 'NIT COMPLETO', 'TIPO DE PLANTA']
             if not all(col in self.norm_tipo_planta_df.columns for col in columnas_req):
                 self.gestor_logs.registrar_evento(
                     "ERROR_CONFIG",
@@ -964,19 +964,24 @@ class CargadorConfiguraciones:
                     "ERROR"
                 )
                 return False
-            
+
             # Limpiar NITs (solo dígitos)
             self.norm_tipo_planta_df['NIT'] = (
                 self.norm_tipo_planta_df['NIT']
                 .astype(str)
                 .str.replace(r'[^\d]', '', regex=True)
             )
-            
+            self.norm_tipo_planta_df['NIT COMPLETO'] = (
+                self.norm_tipo_planta_df['NIT COMPLETO']
+                .astype(str)
+                .str.replace(r'[^\d]', '', regex=True)
+            )
+
             self.gestor_logs.logger.info(
-                f"✅ Cargadas {len(self.norm_tipo_planta_df)} normalizaciones de tipo planta (NIT)"
+                f"✅ Cargadas {len(self.norm_tipo_planta_df)} normalizaciones de tipo planta (NIT / NIT COMPLETO)"
             )
             return True
-            
+
         except Exception as e:
             self.gestor_logs.registrar_evento(
                 "ERROR_CARGAR_TIPO_PLANTA",
@@ -1719,7 +1724,12 @@ class ProcesadorArchivos:
         return df, num_errores
     
     def _normalizar_tipo_planta(self, df: pl.DataFrame, filename: str) -> Tuple[pl.DataFrame, int]:
-        """Normaliza tipo de planta mediante cruce de NIT proveedor con base de normalización"""
+        """Normaliza tipo de planta mediante cruce de NIT proveedor con base de normalización.
+
+        Estrategia de búsqueda:
+          PASO 1 - Buscar NIT del proveedor contra columna 'NIT COMPLETO' (con dígito de verificación).
+          PASO 2 - Si no encontró, buscar el mismo NIT contra columna 'NIT' (sin dígito de verificación).
+        """
         norm_df = self.configuraciones.norm_tipo_planta_df
 
         if norm_df.empty:
@@ -1740,15 +1750,14 @@ class ProcesadorArchivos:
             .alias("NIT_PROVEEDOR_LIMPIO")
         ])
 
-        # PASO 1: Join con NIT completo (búsqueda exacta)
+        # PASO 1: Join contra 'NIT COMPLETO' (NIT con dígito de verificación)
         df = df.join(
-            norm_pl.select(["NIT", "TIPO DE PLANTA"]),
+            norm_pl.select(["NIT COMPLETO", "TIPO DE PLANTA"]),
             left_on="NIT_PROVEEDOR_LIMPIO",
-            right_on="NIT",
+            right_on="NIT COMPLETO",
             how="left"
         )
 
-        # Renombrar columna (evitar duplicado)
         if "TIPO DE PLANTA_right" in df.columns:
             df = df.rename({"TIPO DE PLANTA_right": "tipo de planta usp"})
         else:
@@ -1756,44 +1765,31 @@ class ProcesadorArchivos:
                 pl.lit(None).alias("tipo de planta usp")
             ])
 
-        # PASO 2: Búsqueda flexible - intentar sin el último dígito para NITs no encontrados
-        # Identificar registros sin coincidencia
+        # PASO 2: Para los no encontrados, buscar contra 'NIT' (sin dígito de verificación)
         sin_coincidencia = df.filter(pl.col("tipo de planta usp").is_null())
 
         if len(sin_coincidencia) > 0:
-            # Crear versión del NIT sin el último dígito
-            sin_coincidencia = sin_coincidencia.with_columns([
-                pl.col("NIT_PROVEEDOR_LIMPIO")
-                .str.slice(0, pl.col("NIT_PROVEEDOR_LIMPIO").str.len_chars() - 1)
-                .alias("NIT_SIN_DIGITO")
-            ])
-
-            # Intentar join con NIT sin último dígito
             sin_coincidencia_con_match = sin_coincidencia.join(
                 norm_pl.select(["NIT", "TIPO DE PLANTA"]),
-                left_on="NIT_SIN_DIGITO",
+                left_on="NIT_PROVEEDOR_LIMPIO",
                 right_on="NIT",
                 how="left"
             )
 
-            # Contar cuántos se encontraron con búsqueda flexible
-            encontrados_flexible = sin_coincidencia_con_match.filter(
+            encontrados_paso2 = sin_coincidencia_con_match.filter(
                 pl.col("TIPO DE PLANTA_right").is_not_null()
             )
-            num_encontrados_flexible = len(encontrados_flexible)
+            num_encontrados_paso2 = len(encontrados_paso2)
 
-            if num_encontrados_flexible > 0:
+            if num_encontrados_paso2 > 0:
                 self.gestor_logs.logger.info(
-                    f"🔍 Búsqueda flexible: {num_encontrados_flexible} NITs encontrados sin último dígito en {filename}"
+                    f"🔍 Búsqueda por NIT (sin dígito verificación): {num_encontrados_paso2} NITs encontrados en {filename}"
                 )
 
-                # Actualizar los registros encontrados en el dataframe principal
-                # Primero, obtener los índices originales que necesitamos actualizar
-                for row in encontrados_flexible.iter_rows(named=True):
+                for row in encontrados_paso2.iter_rows(named=True):
                     nit_limpio = row["NIT_PROVEEDOR_LIMPIO"]
                     tipo_planta = row["TIPO DE PLANTA_right"]
 
-                    # Actualizar en df principal
                     df = df.with_columns([
                         pl.when(
                             (pl.col("NIT_PROVEEDOR_LIMPIO") == nit_limpio) &
@@ -1804,7 +1800,7 @@ class ProcesadorArchivos:
                         .alias("tipo de planta usp")
                     ])
 
-        # Registrar errores (NITs no encontrados ni con búsqueda exacta ni flexible)
+        # Registrar errores (NITs no encontrados en ninguna búsqueda)
         errores_tipo_planta = df.filter(pl.col("tipo de planta usp").is_null())
         num_errores = len(errores_tipo_planta)
 
@@ -1814,7 +1810,6 @@ class ProcesadorArchivos:
             )
             self.gestor_logs.incrementar_contador('errores_normalizacion_tipo_planta', num_errores)
 
-            # Guardar errores para reporte
             for idx in range(min(num_errores, 1000)):
                 row = errores_tipo_planta.row(idx, named=True)
                 self.gestor_logs.errores_tipo_planta.append({
