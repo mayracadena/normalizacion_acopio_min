@@ -937,12 +937,32 @@ class ProcesadorArchivos:
         
         return True
 
+    def _es_reporte_sin_compras(self, data: pd.DataFrame) -> bool:
+        """Detecta si el archivo es un reporte de cero compras (NIT proveedor == 0 en todas las filas)"""
+        col_proveedor = "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA"
+        if col_proveedor not in data.columns:
+            return False
+        nits = data[col_proveedor].dropna().astype(str).str.strip().str.replace(r'[^\d]', '', regex=True)
+        return len(nits) > 0 and (nits == "0").all()
+
     def validar_calidad_datos(self, data: pd.DataFrame, file_name: str) -> Tuple[bool, str]:
         """
         Valida que el archivo tenga datos útiles y de calidad
         Retorna: (es_valido, mensaje_error)
         """
-        
+
+        # Detectar reporte sin compras (NIT proveedor = 0): se omiten validaciones
+        # de datos de análisis y de longitud del NIT proveedor
+        es_sin_compras = self._es_reporte_sin_compras(data)
+        if es_sin_compras:
+            self.gestor_logs.registrar_evento(
+                "REPORTE_SIN_COMPRAS",
+                file_name,
+                "Archivo detectado como reporte de cero compras (NIT proveedor = 0). Validaciones de análisis omitidas.",
+                "INFO"
+            )
+            return True, ""
+
         # 1. Verificar columnas críticas tienen suficientes valores válidos
         for columna in self.config.COLUMNAS_CRITICAS:
             if columna not in data.columns:
