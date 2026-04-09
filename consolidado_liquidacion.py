@@ -62,6 +62,9 @@ class ConfiguracionConsolidacion:
     LIMITE_FILAS_EXCEL: int = 1000000
     UMBRAL_INCONSISTENCIAS: float = 0.9
     
+    # NIT especial que indica "sin proveedor" (empresa reporta cero compras)
+    NIT_SIN_PROVEEDOR: str = "0"
+
     # Validación de fechas
     ANIO_MINIMO_FECHAS: int = 2012
     FECHA_MAX = datetime.now()
@@ -1490,7 +1493,13 @@ class ProcesadorArchivos:
                     continue
                 
                 valor = df[col][idx]
-                
+
+                # Permitir NIT_SIN_PROVEEDOR (0) como valor válido para reportes sin compras
+                if col == 'NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA':
+                    valor_str = str(valor).strip().lstrip('0') if not pd.isna(valor) else ''
+                    if valor_str == '' or str(valor).strip() == self.config.NIT_SIN_PROVEEDOR:
+                        continue
+
                 if pd.isna(valor) or str(valor).strip() == '':
                     indices_eliminar.add(idx)
                     
@@ -1750,6 +1759,14 @@ class ProcesadorArchivos:
             .alias("NIT_PROVEEDOR_LIMPIO")
         ])
 
+        # Identificar filas sin proveedor (NIT == "0") antes de los joins
+        nit_placeholder = self.configuraciones.config.NIT_SIN_PROVEEDOR
+        num_sin_proveedor = df.filter(pl.col("NIT_PROVEEDOR_LIMPIO") == nit_placeholder).height
+        if num_sin_proveedor > 0:
+            self.gestor_logs.logger.info(
+                f"ℹ️ {num_sin_proveedor} filas con NIT proveedor=0 (reporte sin compras) en {filename}"
+            )
+
         # PASO 1: Join contra 'NIT COMPLETO' (NIT con dígito de verificación)
         df = df.join(
             norm_pl.select(["NIT COMPLETO", "TIPO DE PLANTA"]),
@@ -1800,8 +1817,18 @@ class ProcesadorArchivos:
                         .alias("tipo de planta usp")
                     ])
 
-        # Registrar errores (NITs no encontrados en ninguna búsqueda)
-        errores_tipo_planta = df.filter(pl.col("tipo de planta usp").is_null())
+        # Restaurar "SIN PROVEEDOR" para filas con NIT=0 (el join las dejó en null)
+        df = df.with_columns([
+            pl.when(pl.col("NIT_PROVEEDOR_LIMPIO") == nit_placeholder)
+            .then(pl.lit("SIN PROVEEDOR"))
+            .otherwise(pl.col("tipo de planta usp"))
+            .alias("tipo de planta usp")
+        ])
+
+        # Registrar errores (NITs no encontrados, excluyendo los SIN PROVEEDOR)
+        errores_tipo_planta = df.filter(
+            pl.col("tipo de planta usp").is_null()
+        )
         num_errores = len(errores_tipo_planta)
 
         if num_errores > 0:
@@ -1937,12 +1964,17 @@ class Consolidador:
         nits_compradores = [nit for nit in nits_compradores if nit and str(nit).strip()]
 
         # Ahora verificar si el NIT del proveedor está en la lista de compradores
+        # Excluir filas sin proveedor real (NIT == "0")
+        nit_placeholder = ConfiguracionConsolidacion.NIT_SIN_PROVEEDOR
         df_consolidado = df_consolidado.with_columns([
             pl.when(
+                (pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA")
+                    .cast(pl.Utf8)
+                    .str.replace_all(r'[^\d]', '') != nit_placeholder) &
                 pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA")
-                .cast(pl.Utf8)
-                .str.replace_all(r'[^\d]', '')
-                .is_in(nits_compradores)
+                    .cast(pl.Utf8)
+                    .str.replace_all(r'[^\d]', '')
+                    .is_in(nits_compradores)
             )
             .then(pl.col("tipo de planta usp"))
             .otherwise(None)
@@ -1964,18 +1996,20 @@ class Consolidador:
         #   * TIPO DE PLANTA es nulo/vacío → vacío
         #   * Cualquier otro valor → INDIRECTO
         df_consolidado = df_consolidado.with_columns([
-            pl.when(pl.col("tipo de planta usp").is_not_null() & (pl.col("tipo de planta usp").cast(pl.Utf8).str.strip_chars() != ""))
-            .then(pl.lit("AGENTE COMPRADOR"))  # Si tipo de planta usp tiene valor → AGENTE COMPRADOR
+            pl.when(pl.col("tipo de planta usp") == "SIN PROVEEDOR")
+            .then(pl.lit("SIN PROVEEDOR"))  # Reporte de cero compras
+            .when(pl.col("tipo de planta usp").is_not_null() & (pl.col("tipo de planta usp").cast(pl.Utf8).str.strip_chars() != ""))
+            .then(pl.lit("AGENTE COMPRADOR"))
             .otherwise(
                 pl.when(pl.col("TIPO DE PLANTA").is_null())
-                .then(None)  # Si TIPO DE PLANTA es nulo, dejar vacío
+                .then(None)
                 .when(pl.col("TIPO DE PLANTA") == "DIRECTO")
                 .then(pl.lit("DIRECTO"))
                 .when(pl.col("TIPO DE PLANTA") == "INDIRECTO")
                 .then(pl.lit("INDIRECTO"))
                 .when(pl.col("TIPO DE PLANTA") == "SIN IDENTIFICAR")
                 .then(pl.lit("INDIRECTO"))
-                .otherwise(pl.lit("INDIRECTO"))  # Cualquier otro valor → INDIRECTO
+                .otherwise(pl.lit("INDIRECTO"))
             )
             .alias("TIPO DE PROVEEDOR FINAL")
         ])
