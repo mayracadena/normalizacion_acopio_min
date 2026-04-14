@@ -119,7 +119,7 @@ class ConfiguracionPreprocesamiento:
 # ============================================================================
 
 class GestorLogs:
-    def __init__(self, nombre_carpeta: str):
+    def __init__(self, nombre_carpeta: str, carpeta_salida: str = ""):
         self.logs_procesamiento = []
         self.logs_errores = []
         self.filas_eliminadas = []
@@ -144,9 +144,13 @@ class GestorLogs:
             'tiempo_inicio': datetime.now(),
             'tiempo_fin': None
         }
-        
+
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.archivo_log = f"logs_preprocesamiento_{nombre_carpeta}_{timestamp}.log"
+        nombre_log = f"logs_preprocesamiento_{nombre_carpeta}_{timestamp}.log"
+        if carpeta_salida:
+            self.archivo_log = os.path.join(carpeta_salida, nombre_log)
+        else:
+            self.archivo_log = nombre_log
         self.logger = self._configurar_logging()
 
     def _configurar_logging(self) -> logging.Logger:
@@ -1058,6 +1062,67 @@ class ProcesadorArchivos:
         )
         self.validador_numerico = ValidadorNumerico(gestor_logs)
 
+    def limpiar_columnas_sobrantes(self, data: pd.DataFrame, file_name: str) -> Tuple[pd.DataFrame, str]:
+        """
+        Elimina columnas no reconocidas (Unnamed, sin nombre) y columnas duplicadas.
+        Mantiene únicamente la PRIMERA ocurrencia de cada nombre de columna.
+        Retorna (data_limpio, mensaje_descriptivo).
+        Si no hay nada que limpiar, el mensaje es vacío.
+        """
+        columnas_todas = data.columns.tolist()
+
+        # 1. Identificar columnas no reconocidas
+        columnas_no_reconocidas = []
+        for c in columnas_todas:
+            nombre = str(c).strip()
+            if nombre == '' or nombre.lower().startswith('unnamed:') or c is None:
+                columnas_no_reconocidas.append(c)
+
+        # 2. Identificar columnas duplicadas (excluyendo las no reconocidas)
+        vistas = set()
+        columnas_duplicadas = []
+        for c in columnas_todas:
+            if c in columnas_no_reconocidas:
+                continue
+            if c in vistas:
+                columnas_duplicadas.append(c)
+            else:
+                vistas.add(c)
+
+        if not columnas_no_reconocidas and not columnas_duplicadas:
+            return data, ""
+
+        # 3. Construir mensaje descriptivo
+        partes = []
+        if columnas_no_reconocidas:
+            nombres = ', '.join(str(c) for c in columnas_no_reconocidas)
+            partes.append(f"{len(columnas_no_reconocidas)} columna(s) sin nombre reconocido ({nombres})")
+        if columnas_duplicadas:
+            unicas = list(dict.fromkeys(columnas_duplicadas))
+            partes.append(f"{len(columnas_duplicadas)} columna(s) duplicada(s) ({', '.join(unicas)})")
+        mensaje = "COLUMNAS EXTRAS ELIMINADAS — " + " | ".join(partes)
+
+        # 4. Reconstruir DataFrame: primera aparición de cada columna, sin no-reconocidas
+        indices_a_mantener = []
+        vistas2 = set()
+        for i, c in enumerate(columnas_todas):
+            if str(c).strip() == '' or str(c).strip().lower().startswith('unnamed:'):
+                continue  # eliminar no reconocidas
+            if c not in vistas2:
+                indices_a_mantener.append(i)
+                vistas2.add(c)
+            # else: omitir duplicada
+
+        data = data.iloc[:, indices_a_mantener].copy()
+
+        self.gestor_logs.registrar_evento(
+            "COLUMNAS_EXTRA_ELIMINADAS",
+            file_name,
+            mensaje,
+            "WARNING"
+        )
+        return data, mensaje
+
     def _es_valor_util(self, valor: any) -> bool:
         """
         Determina si un valor es útil (no es N/A, vacío, o cero en contextos inapropiados)
@@ -1230,11 +1295,9 @@ class ProcesadorArchivos:
                     continue
                 
                 try:
-                    valor_num = float(valor)
-                    # Para datos de análisis, queremos valores > 0
-                    if valor_num > 0:
-                        tiene_datos_analisis = True
-                        break
+                    float(valor)  # basta con que sea numérico, incluido el cero
+                    tiene_datos_analisis = True
+                    break
                 except:
                     continue
             
@@ -1535,7 +1598,8 @@ class ProcesadorArchivos:
             'cabeceros_normalizados': [],
             'total_filas': 0,
             'porcentaje_inconsistencias': 0.0,
-            'error_general': None
+            'error_general': None,
+            'columnas_extra_eliminadas': None
         }
         
         try:
@@ -1577,6 +1641,15 @@ class ProcesadorArchivos:
             data.columns = cabeceros_normalizados
             resultado['cabeceros_normalizados'] = cabeceros_normalizados
             resultado['error_encabezados'] = errores_cabeceros
+
+            # NUEVO V3.3: Eliminar columnas no reconocidas y duplicadas antes de cualquier conversión
+            # Esto resuelve el error "truth value of a Series is ambiguous" causado por
+            # archivos que traen dos bloques de datos pegados horizontalmente (columnas duplicadas)
+            # o columnas extras sin nombre (Unnamed: X). Se eliminan silenciosamente y se registra
+            # el aviso en el log para trazabilidad.
+            data, msg_cols_extra = self.limpiar_columnas_sobrantes(data, file_name)
+            if msg_cols_extra:
+                resultado['columnas_extra_eliminadas'] = msg_cols_extra
 
             # NUEVO V3.2.1: Convertir columnas de fecha a string de manera segura
             # Esto previene errores de conversión con valores float/Timestamp
@@ -1769,7 +1842,8 @@ class GeneradorReportes:
                     'Errores Fechas': len(resultado['error_fechas']),
                     'Errores Validación': len(resultado['error_validaciones']),
                     'Procesado': 'Sí' if resultado['procesado'] else 'No',
-                    'Error General': resultado['error_general'] or 'Ninguno'
+                    'Error General': resultado['error_general'] or 'Ninguno',
+                    'Columnas Extra Eliminadas': resultado.get('columnas_extra_eliminadas') or 'Ninguna'
                 })
                 
                 for error in resultado['error_encabezados']:
@@ -2127,7 +2201,7 @@ def main():
         
         nombre_carpeta = os.path.basename(directorio)
         
-        gestor_logs = GestorLogs(nombre_carpeta)
+        gestor_logs = GestorLogs(nombre_carpeta, directorio)
         gestor_logs.registrar_evento(
             "INICIO_SISTEMA",
             "SISTEMA",

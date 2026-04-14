@@ -464,10 +464,12 @@ class NormalizadorFechasAvanzado:
                 'valido': self._validar_fecha_contra_politicas(resultado)
             }
         
-        # 2. Aplicar patrones automáticos (COMPLETOS - 14 PATRONES)
+        # 2. Aplicar patrones automáticos (COMPLETOS - 16 PATRONES)
         patrones = [
             ('serial_excel', 'Serial de Excel', self._patron_serial_excel),
             ('aaaa_mm_dd', 'Formato AAAA/MM/DD o AAAA-MM-DD', self._patron_aaaa_mm_dd),
+            ('fecha_texto_es', 'Fecha con texto en español', self._patron_fecha_texto_espanol),
+            ('fecha_mes_abreviado', 'Fecha con mes abreviado', self._patron_mes_abreviado),
             ('dd_mm_aa_especial', 'Formato DD_ X _ MM X_ AA_XXXX', self._patron_dd_mm_aa_especial),
             ('dd_mm_aa', 'Formato DD XX MM YY AA YYYY', self._patron_dd_mm_aa),
             ('rango_espacios', 'Rango con espacios', self._patron_rango_espacios),
@@ -505,9 +507,9 @@ class NormalizadorFechasAvanzado:
         }
     
     # ========================================================================
-    # MÉTODOS DE PATRONES (COMPLETOS - 14 PATRONES)
+    # MÉTODOS DE PATRONES (COMPLETOS - 16 PATRONES)
     # ========================================================================
-    
+
     def _patron_serial_excel(self, valor: str) -> Optional[str]:
         """Convierte serial de Excel a fecha"""
         try:
@@ -614,6 +616,80 @@ class NormalizadorFechasAvanzado:
         
         return None
     
+    def _patron_fecha_texto_espanol(self, valor: str) -> Optional[str]:
+        """
+        Convierte fechas en formato texto español a DD/MM/YYYY
+
+        Ejemplos:
+        - "15 de septiembre de 2025" → 15/09/2025
+        - "1 de enero de 2024" → 01/01/2024
+        - "31 de diciembre del 2023" → 31/12/2023
+        """
+        meses_es = {
+            'enero': '01', 'febrero': '02', 'marzo': '03', 'abril': '04',
+            'mayo': '05', 'junio': '06', 'julio': '07', 'agosto': '08',
+            'septiembre': '09', 'octubre': '10', 'noviembre': '11', 'diciembre': '12'
+        }
+
+        patron = r'(\d{1,2})\s+de\s+(\w+)\s+de[l]?\s+(\d{4})'
+        match = re.search(patron, valor.lower())
+
+        if match:
+            dia = match.group(1).zfill(2)
+            mes_texto = match.group(2)
+            anio = match.group(3)
+
+            if mes_texto in meses_es:
+                mes = meses_es[mes_texto]
+                resultado = f"{dia}/{mes}/{anio}"
+
+                try:
+                    fecha_obj = datetime.strptime(resultado, '%d/%m/%Y')
+                    if self.FECHA_MIN <= fecha_obj <= self.FECHA_MAX:
+                        return resultado
+                except:
+                    return None
+
+        return None
+
+    def _patron_mes_abreviado(self, valor: str) -> Optional[str]:
+        """
+        Convierte fechas con mes abreviado a DD/MM/YYYY
+
+        Ejemplos:
+        - "15-Sep-2025" → 15/09/2025
+        - "15/Sep/2025" → 15/09/2025
+        - "15 Sep 2025" → 15/09/2025
+        - "15-Ene-2024" → 15/01/2024
+        """
+        meses_abrev = {
+            'ene': '01', 'feb': '02', 'mar': '03', 'abr': '04',
+            'may': '05', 'jun': '06', 'jul': '07', 'ago': '08',
+            'sep': '09', 'oct': '10', 'nov': '11', 'dic': '12',
+            'jan': '01', 'apr': '04', 'aug': '08', 'dec': '12'
+        }
+
+        patron = r'(\d{1,2})[\s/-]([a-zA-Z]{3})[\s/-](\d{4})'
+        match = re.search(patron, valor)
+
+        if match:
+            dia = match.group(1).zfill(2)
+            mes_texto = match.group(2).lower()
+            anio = match.group(3)
+
+            if mes_texto in meses_abrev:
+                mes = meses_abrev[mes_texto]
+                resultado = f"{dia}/{mes}/{anio}"
+
+                try:
+                    fecha_obj = datetime.strptime(resultado, '%d/%m/%Y')
+                    if self.FECHA_MIN <= fecha_obj <= self.FECHA_MAX:
+                        return resultado
+                except:
+                    return None
+
+        return None
+
     def _extraer_fechas_de_rango(self, valor: str) -> Optional[str]:
         """Extrae todas las fechas de un rango y retorna la última válida"""
         patron_fecha = r'\d{1,2}[/\-\.]\d{1,2}[/\-\.]\d{2,4}'
