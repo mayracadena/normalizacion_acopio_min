@@ -49,7 +49,6 @@ class ConfiguracionPreprocesamiento:
         "NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA",
         "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA",
         "FECHA DE LIQUIDACIÓN",
-        "TOTAL A PAGAR ($)",
         "NÚMERO TOTAL DE LITROS COMPRADOS",
     ]
 
@@ -649,6 +648,8 @@ class CargadorConfiguraciones:
         self.gestor_logs = gestor_logs
         self.mapeo_cabeceros = {}
         self.validaciones = {}
+        self.columnas_criticas = []
+        self.columnas_eliminar_si_vacias = []
         self.excepciones_fechas_path = None
 
     def validar_existencia_config(self) -> Tuple[bool, List[str]]:
@@ -750,6 +751,45 @@ class CargadorConfiguraciones:
                 f"Error cargando validaciones: {str(e)}",
                 "ERROR",
                 traceback.format_exc()
+            )
+            return False
+
+    def cargar_columnas_obligatorias(self) -> bool:
+        """Carga columnas obligatorias desde la hoja columnas_obligatorias_liq del cabeceros_mapeo.xlsx"""
+        archivo_mapeo = os.path.join(self.config_dir, ConfiguracionPreprocesamiento.MAPEO_CABECEROS_FILE)
+
+        try:
+            df = pd.read_excel(archivo_mapeo, sheet_name='columnas_obligatorias_liq')
+
+            if 'Columna' not in df.columns:
+                self.gestor_logs.registrar_evento(
+                    "ERROR_CONFIG", "COLUMNAS_OBLIGATORIAS",
+                    "La hoja 'columnas_obligatorias_liq' no tiene la columna 'Columna'",
+                    "ERROR"
+                )
+                return False
+
+            self.columnas_criticas = df['Columna'].dropna().str.strip().tolist()
+
+            if 'Accion_Si_Vacia' in df.columns:
+                self.columnas_eliminar_si_vacias = (
+                    df[df['Accion_Si_Vacia'].str.strip().str.upper() == 'ELIMINAR_FILA']['Columna']
+                    .dropna().str.strip().tolist()
+                )
+            else:
+                self.columnas_eliminar_si_vacias = list(self.columnas_criticas)
+
+            self.gestor_logs.logger.info(
+                f"Cargadas {len(self.columnas_criticas)} columnas obligatorias de liquidación "
+                f"({len(self.columnas_eliminar_si_vacias)} con acción ELIMINAR_FILA)"
+            )
+            return True
+
+        except Exception as e:
+            self.gestor_logs.registrar_evento(
+                "ERROR_CARGAR_OBLIGATORIAS", "SISTEMA",
+                f"Error cargando columnas obligatorias: {str(e)}",
+                "ERROR", traceback.format_exc()
             )
             return False
 
@@ -964,7 +1004,7 @@ class ProcesadorArchivos:
             return True, ""
 
         # 1. Verificar columnas críticas tienen suficientes valores válidos
-        for columna in self.config.COLUMNAS_CRITICAS:
+        for columna in self.configuraciones.columnas_criticas:
             if columna not in data.columns:
                 continue
             
@@ -1076,7 +1116,7 @@ class ProcesadorArchivos:
                 })
 
         # Eliminar filas con obligatorias vacías
-        obligatorias_presentes = [col for col in self.config.COLUMNAS_CRITICAS if col in data_clean.columns]
+        obligatorias_presentes = [col for col in self.configuraciones.columnas_criticas if col in data_clean.columns]
         indices_a_eliminar = []
         
         if obligatorias_presentes:
@@ -1234,7 +1274,10 @@ class ProcesadorArchivos:
                                 valor_convertido = 0
                                 data.at[idx, columna] = valor_convertido
                             else:
-                                valor_convertido = float(valor)
+                                # Limpiar formato monetario: quitar $, espacios y separadores de miles (,)
+                                # pero conservar punto decimal y signo negativo
+                                cleaned_value = re.sub(r'[\$\s,]', '', cleaned_value)
+                                valor_convertido = float(cleaned_value)
                                 data.at[idx, columna] = valor_convertido
                         else:
                             valor_convertido = float(valor)
@@ -1374,7 +1417,7 @@ class ProcesadorArchivos:
             resultado['error_encabezados'] = errores_cabeceros
 
             # Validar columnas críticas presentes
-            columnas_faltantes = [col for col in self.config.COLUMNAS_CRITICAS if col not in data.columns]
+            columnas_faltantes = [col for col in self.configuraciones.columnas_criticas if col not in data.columns]
             if columnas_faltantes:
                 resultado['categoria'] = 'no_compatibles'
                 resultado['error_general'] = f"Faltan columnas críticas: {', '.join(columnas_faltantes)}"
@@ -1985,6 +2028,10 @@ def main():
         
         if not cargador_config.cargar_validaciones():
             messagebox.showerror("Error", "No se pudo cargar validaciones")
+            return
+
+        if not cargador_config.cargar_columnas_obligatorias():
+            messagebox.showerror("Error", "No se pudo cargar columnas obligatorias desde 'columnas_obligatorias_liq'")
             return
         
         archivos_excel = glob.glob(os.path.join(directorio, "*.xlsx"))

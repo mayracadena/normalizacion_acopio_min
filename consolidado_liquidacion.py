@@ -1076,30 +1076,69 @@ class CargadorConfiguraciones:
             self.config_dir,
             ConfiguracionConsolidacion.MAPEO_CABECEROS_FILE
         )
-        
+
+        defaults = {
+            'COMPROBANTE DE PAGO': {'severidad': 'ADVERTENCIA', 'accion': 'ADVERTENCIA'},
+            'NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA': {'severidad': 'CRITICA', 'accion': 'ELIMINAR_FILA'},
+            'NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA': {'severidad': 'CRITICA', 'accion': 'ELIMINAR_FILA'},
+            'FECHA DE LIQUIDACIÓN': {'severidad': 'CRITICA', 'accion': 'ELIMINAR_FILA'},
+            'TOTAL A PAGAR ($)': {'severidad': 'ADVERTENCIA', 'accion': 'ADVERTENCIA'}
+        }
+
         try:
-            # Configuración por defecto para liquidación
+            if not os.path.exists(archivo_path):
+                raise FileNotFoundError(f"No existe: {archivo_path}")
+
+            df_config = pd.read_excel(
+                archivo_path,
+                sheet_name=ConfiguracionConsolidacion.HOJA_COLUMNAS_OBLIGATORIAS,
+                dtype=str
+            )
+
+            columnas_requeridas = {'Columna', 'Severidad', 'Accion_Si_Vacia'}
+            if not columnas_requeridas.issubset(set(df_config.columns)):
+                raise ValueError(
+                    f"La hoja '{ConfiguracionConsolidacion.HOJA_COLUMNAS_OBLIGATORIAS}' "
+                    f"debe tener columnas: {columnas_requeridas}"
+                )
+
+            df_config = df_config.dropna(subset=['Columna'])
+
             self.columnas_obligatorias = {
-                'COMPROBANTE DE PAGO': {'severidad': 'ADVERTENCIA', 'accion': 'ADVERTENCIA'},
-                'NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA': {'severidad': 'CRITICA', 'accion': 'ELIMINAR_FILA'},
-                'NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA': {'severidad': 'CRITICA', 'accion': 'ELIMINAR_FILA'},
-                'FECHA DE LIQUIDACIÓN': {'severidad': 'CRITICA', 'accion': 'ELIMINAR_FILA'},
-                'TOTAL A PAGAR ($)': {'severidad': 'CRITICA', 'accion': 'ELIMINAR_FILA'}
+                row['Columna'].strip(): {
+                    'severidad': str(row['Severidad']).strip().upper(),
+                    'accion': str(row['Accion_Si_Vacia']).strip().upper()
+                }
+                for _, row in df_config.iterrows()
+                if str(row['Columna']).strip()
             }
-            
+
+            # TOTAL A PAGAR no está en el Excel — se agrega como advertencia si no viene
+            if 'TOTAL A PAGAR ($)' not in self.columnas_obligatorias:
+                self.columnas_obligatorias['TOTAL A PAGAR ($)'] = {
+                    'severidad': 'ADVERTENCIA', 'accion': 'ADVERTENCIA'
+                }
+
             self.gestor_logs.logger.info(
-                f"Cargadas {len(self.columnas_obligatorias)} columnas obligatorias (configuración por defecto)"
+                f"Cargadas {len(self.columnas_obligatorias)} columnas obligatorias "
+                f"desde '{ConfiguracionConsolidacion.HOJA_COLUMNAS_OBLIGATORIAS}' "
+                f"en {ConfiguracionConsolidacion.MAPEO_CABECEROS_FILE}"
             )
             return True
-            
+
         except Exception as e:
+            self.gestor_logs.logger.warning(
+                f"No se pudo leer columnas obligatorias desde Excel ({e}). "
+                f"Usando configuración por defecto."
+            )
             self.gestor_logs.registrar_evento(
                 "ERROR_CARGAR_COLUMNAS_OBLIGATORIAS",
                 "cabeceros_mapeo.xlsx",
                 f"Error: {str(e)}",
-                "ERROR"
+                "WARNING"
             )
-            return False
+            self.columnas_obligatorias = defaults
+            return True
     
     def cargar_validaciones_rangos(self) -> bool:
         """Carga validaciones de rangos desde validaciones_rangos.xlsx"""
@@ -1836,7 +1875,7 @@ class ProcesadorArchivos:
         ])
 
         # Identificar filas sin proveedor (NIT == "0") antes de los joins
-        nit_placeholder = self.configuraciones.config.NIT_SIN_PROVEEDOR
+        nit_placeholder = ConfiguracionConsolidacion.NIT_SIN_PROVEEDOR
         num_sin_proveedor = df.filter(pl.col("NIT_PROVEEDOR_LIMPIO") == nit_placeholder).height
         if num_sin_proveedor > 0:
             self.gestor_logs.logger.info(
@@ -2494,7 +2533,7 @@ class GeneradorReportes:
             df_pandas['Identificacion Acopio'] = (
                 df_pandas['COMPROBANTE DE PAGO'].apply(lambda x: 'nan' if (x == '' or x != x or x is None or str(x).strip() == '') else str(x)) + '|' +
                 segundo_segmento + '|' +
-                df_pandas['NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA'].fillna('').astype(str) + '|' +
+                df_pandas['NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA'].fillna('').apply(lambda x: str(int(float(x))) if x != '' and str(x).replace('.','',1).isdigit() else str(x)) + '|' +
                 df_pandas['Extracted_periodo_liquidacion_archivo'].fillna('').astype(str) + '|' +
                 df_pandas['NÚMERO TOTAL DE LITROS COMPRADOS'].fillna('').apply(lambda x: str(int(float(x))) if x != '' else '')
             )
