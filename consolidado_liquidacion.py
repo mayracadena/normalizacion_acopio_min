@@ -2102,30 +2102,34 @@ class Consolidador:
         self.gestor_logs.logger.info(f"   ✅ agente_provedor_comprador: {coincidencias} coincidencias")
         
         # 2. COLUMNA: TIPO DE PROVEEDOR FINAL
-        # Lógica:
-        # - Si 'tipo de planta usp' tiene valor (no es nulo ni vacío) → 'AGENTE COMPRADOR'
-        # - Si 'tipo de planta usp' está vacío, usa 'TIPO DE PLANTA':
-        #   * TIPO DE PLANTA = DIRECTO → DIRECTO
-        #   * TIPO DE PLANTA = INDIRECTO → INDIRECTO
-        #   * TIPO DE PLANTA = SIN IDENTIFICAR → INDIRECTO
-        #   * TIPO DE PLANTA es nulo/vacío → vacío
-        #   * Cualquier otro valor → INDIRECTO
+        # Lógica (prioridad):
+        # 1. 'tipo de planta usp' tiene valor real (no SIN PROVEEDOR) → 'AGENTE COMPRADOR'
+        # 2. 'TIPO DE PLANTA' tiene valor válido → DIRECTO / INDIRECTO
+        # 3. 'tipo de planta usp' == "SIN PROVEEDOR" y TIPO DE PLANTA sin valor → 'SIN PROVEEDOR'
+        # 4. Sin datos en ninguna fuente → vacío
+        tipo_planta_expr = (
+            pl.when(pl.col("TIPO DE PLANTA") == "DIRECTO")
+            .then(pl.lit("DIRECTO"))
+            .when(pl.col("TIPO DE PLANTA") == "INDIRECTO")
+            .then(pl.lit("INDIRECTO"))
+            .when(pl.col("TIPO DE PLANTA") == "SIN IDENTIFICAR")
+            .then(pl.lit("INDIRECTO"))
+            .when(pl.col("TIPO DE PLANTA").is_not_null())
+            .then(pl.lit("INDIRECTO"))
+            .otherwise(None)
+        )
         df_consolidado = df_consolidado.with_columns([
-            pl.when(pl.col("tipo de planta usp") == "SIN PROVEEDOR")
-            .then(pl.lit("SIN PROVEEDOR"))  # Reporte de cero compras
-            .when(pl.col("tipo de planta usp").is_not_null() & (pl.col("tipo de planta usp").cast(pl.Utf8).str.strip_chars() != ""))
-            .then(pl.lit("AGENTE COMPRADOR"))
-            .otherwise(
-                pl.when(pl.col("TIPO DE PLANTA").is_null())
-                .then(None)
-                .when(pl.col("TIPO DE PLANTA") == "DIRECTO")
-                .then(pl.lit("DIRECTO"))
-                .when(pl.col("TIPO DE PLANTA") == "INDIRECTO")
-                .then(pl.lit("INDIRECTO"))
-                .when(pl.col("TIPO DE PLANTA") == "SIN IDENTIFICAR")
-                .then(pl.lit("INDIRECTO"))
-                .otherwise(pl.lit("INDIRECTO"))
+            pl.when(
+                pl.col("tipo de planta usp").is_not_null() &
+                (pl.col("tipo de planta usp").cast(pl.Utf8).str.strip_chars() != "") &
+                (pl.col("tipo de planta usp") != "SIN PROVEEDOR")
             )
+            .then(pl.lit("AGENTE COMPRADOR"))
+            .when(pl.col("TIPO DE PLANTA").is_not_null() & (pl.col("TIPO DE PLANTA").cast(pl.Utf8).str.strip_chars() != ""))
+            .then(tipo_planta_expr)
+            .when(pl.col("tipo de planta usp") == "SIN PROVEEDOR")
+            .then(pl.lit("SIN PROVEEDOR"))
+            .otherwise(None)
             .alias("TIPO DE PROVEEDOR FINAL")
         ])
         

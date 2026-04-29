@@ -16,12 +16,42 @@ import tkinter as tk
 from tkinter import filedialog, ttk, messagebox
 from typing import Tuple
 import sys
+import unicodedata
 
 
 # ============================================================================
 # CONSTANTES
 # ============================================================================
 FACTOR_CONVERSION = 10.32  # Factor fijo para cálculos de calidad
+
+# Variantes conocidas de conceptos de pago escritos de forma distinta.
+# Clave: subcadena a buscar (sin tildes, mayúsculas).
+# Valor: texto canónico que reemplaza la clave dentro del concepto.
+_VARIANTES_CONCEPTO: dict[str, str] = {
+    # Abreviaciones PPN
+    'PPN':                  'PRECIO PROMEDIO NACIONAL',
+    'PRECIO NACIONAL':      'PRECIO PROMEDIO NACIONAL',
+    'P.P.N':                'PRECIO PROMEDIO NACIONAL',
+    # Proteína + Grasa
+    'PROT+GRASA':           'PROTEINA GRASA',
+    'PROTEINA+GRASA':       'PROTEINA GRASA',
+    'PROT Y GRASA':         'PROTEINA GRASA',
+    'PROTEINA Y GRASA':     'PROTEINA GRASA',
+    # Sólidos Totales
+    'SOL TOTALES':          'SOLIDOS TOTALES',
+    'SOLIDO TOTAL':         'SOLIDOS TOTALES',
+    'SOLIDOSTOTALES':       'SOLIDOS TOTALES',
+    'SOL. TOTALES':         'SOLIDOS TOTALES',
+}
+
+def _normalizar_concepto(texto: str) -> str:
+    """Quita tildes, pone en mayúsculas y aplica variantes conocidas."""
+    sin_tildes = unicodedata.normalize('NFD', texto).encode('ascii', 'ignore').decode('ascii')
+    normalizado = sin_tildes.upper().strip()
+    for variante, canonico in _VARIANTES_CONCEPTO.items():
+        if variante in normalizado:
+            normalizado = normalizado.replace(variante, canonico)
+    return normalizado
 
 # Columnas de salida para CONSOLIDADO_CRUCE y RESULTADO_CRUCE (orden definitivo).
 # Solo estas columnas aparecen en los archivos Excel de salida; cualquier columna
@@ -1368,21 +1398,49 @@ class ProcesadorCruce:
             print("   ✓ precio resolucion 017 calculado y diferencias calculados")
 
         # Corrección TIPO DE PROVEEDOR FINAL según CORECCION TIPO DE PROVEEDOR (acopio)
+        # Regla (misma lógica aplica tanto a acopio como al fallback de liquidación):
+        #   DIRECTO   → DIRECTO
+        #   INDIRECTO → INDIRECTO
+        #   cualquier otro valor (Centro de Acopio, Planta de proceso, etc.) → AGENTE COMPRADOR
+        #   acopio nulo/vacío/(EN BLANCO) → aplicar la misma regla al valor de TIPO DE PROVEEDOR (liquidación)
         col_correccion = 'CORECCION TIPO DE PROVEEDOR'
         col_tipo_final = 'TIPO DE PROVEEDOR FINAL'
+        col_tipo_liq = 'TIPO DE PROVEEDOR'
         if col_correccion in df_pl.columns and col_tipo_final in df_pl.columns:
+            correccion_upper = pl.col(col_correccion).cast(pl.Utf8).str.strip_chars().str.to_uppercase()
+            acopio_con_valor = (
+                correccion_upper.is_not_null() &
+                (correccion_upper != pl.lit('')) &
+                (correccion_upper != pl.lit('(EN BLANCO)'))
+            )
+
+            def _mapear_tipo(expr: pl.Expr) -> pl.Expr:
+                """DIRECTO/INDIRECTO se conservan; cualquier otra cosa → AGENTE COMPRADOR."""
+                val = expr.cast(pl.Utf8).str.strip_chars().str.to_uppercase()
+                tiene_valor = val.is_not_null() & (val != pl.lit(''))
+                return (
+                    pl.when(val == pl.lit('DIRECTO')).then(pl.lit('DIRECTO'))
+                    .when(val == pl.lit('INDIRECTO')).then(pl.lit('INDIRECTO'))
+                    .when(tiene_valor).then(pl.lit('AGENTE COMPRADOR'))
+                    .otherwise(pl.lit(None))
+                )
+
+            if col_tipo_liq in df_pl.columns:
+                fallback_expr = _mapear_tipo(pl.col(col_tipo_liq))
+            else:
+                fallback_expr = pl.col(col_tipo_final)
+
             df_pl = df_pl.with_columns([
-                pl.when(
-                    pl.col(col_correccion).cast(pl.Utf8).str.strip_chars().str.to_uppercase()
-                      .is_in(['DIRECTO', 'INDIRECTO'])
-                )
-                .then(
-                    pl.col(col_correccion).cast(pl.Utf8).str.strip_chars().str.to_uppercase()
-                )
-                .otherwise(pl.col(col_tipo_final))
+                pl.when(correccion_upper == pl.lit('DIRECTO'))
+                .then(pl.lit('DIRECTO'))
+                .when(correccion_upper == pl.lit('INDIRECTO'))
+                .then(pl.lit('INDIRECTO'))
+                .when(acopio_con_valor)
+                .then(pl.lit('AGENTE COMPRADOR'))
+                .otherwise(fallback_expr)
                 .alias(col_tipo_final)
             ])
-            print("   ✓ TIPO DE PROVEEDOR FINAL corregido según CORECCION TIPO DE PROVEEDOR (acopio)")
+            print("   ✓ TIPO DE PROVEEDOR FINAL corregido: DIRECTO/INDIRECTO respetados; otros → AGENTE COMPRADOR (acopio y liquidación)")
 
         # Paso 6: Auditoría
         df_pl = self.paso6_auditoria(df_pl)
@@ -1576,8 +1634,11 @@ class ProcesadorCruce:
         col_solidos_multiplicacion     = []
         col_precio_gramo_solidos       = []
 
+        conceptos_no_reconocidos = []
+
         for idx, fila in enumerate(df.iter_rows(named=True)):
-            concepto = str(fila.get(COLUMNAS['CONCEPTO_PAGO'], '')).upper().strip()
+            concepto_original = str(fila.get(COLUMNAS['CONCEPTO_PAGO'], ''))
+            concepto = _normalizar_concepto(concepto_original)
             region = fila['REGION_CALCULADA']
             precio = None
 
@@ -1587,8 +1648,11 @@ class ProcesadorCruce:
             grasa_mult = None; p_gramo_grasa = None
             sol_mult = None;   p_gramo_sol = None
 
+            concepto_reconocido = False
+
             # CASO A: Precio Promedio Nacional
             if 'PRECIO PROMEDIO NACIONAL' in concepto:
+                concepto_reconocido = True
                 proteina = fila.get(COLUMNAS['PROTEINA'])
                 grasa    = fila.get(COLUMNAS['GRASA'])
                 solidos  = fila.get(COLUMNAS['SOLIDOS'])
@@ -1616,6 +1680,7 @@ class ProcesadorCruce:
 
             # CASO B: Proteína y Grasa
             elif 'PROTEINA' in concepto and 'GRASA' in concepto:
+                concepto_reconocido = True
                 proteina = fila.get(COLUMNAS['PROTEINA'])
                 grasa    = fila.get(COLUMNAS['GRASA'])
 
@@ -1630,6 +1695,7 @@ class ProcesadorCruce:
 
             # CASO C: Sólidos Totales
             elif 'SOLIDOS TOTALES' in concepto:
+                concepto_reconocido = True
                 solidos = fila.get(COLUMNAS['SOLIDOS'])
 
                 if solidos and region != "SIN CLASIFICAR":
@@ -1639,6 +1705,13 @@ class ProcesadorCruce:
                         sol_mult = solidos * FACTOR_CONVERSION
                         precio   = sol_mult * p_gramo_sol
 
+            if not concepto_reconocido and concepto_original.strip():
+                conceptos_no_reconocidos.append({
+                    'Fila':              idx + 1,
+                    'Concepto_Original': concepto_original.strip(),
+                    'Concepto_Normalizado': concepto,
+                })
+
             precios_calculados.append(precio)
             col_precio_promedio_nacional.append(ppn)
             col_prot_multiplicacion.append(prot_mult)
@@ -1647,6 +1720,17 @@ class ProcesadorCruce:
             col_precio_gramo_grasa.append(p_gramo_grasa)
             col_solidos_multiplicacion.append(sol_mult)
             col_precio_gramo_solidos.append(p_gramo_sol)
+
+        if conceptos_no_reconocidos:
+            print(f"\n   ⚠ {len(conceptos_no_reconocidos)} fila(s) con CONCEPTO DE PAGO no reconocido "
+                  f"(PRECIO_CONCEPTO_CALCULADO quedará vacío):")
+            vistos = {}
+            for r in conceptos_no_reconocidos:
+                clave = r['Concepto_Original']
+                vistos[clave] = vistos.get(clave, 0) + 1
+            for texto, cant in sorted(vistos.items(), key=lambda x: -x[1]):
+                print(f"      • \"{texto}\"  →  {cant} fila(s)")
+            print("   💡 Agrega la variante a _VARIANTES_CONCEPTO si es un valor válido.")
 
         df = df.with_columns([
             pl.Series('PRECIO_CONCEPTO_CALCULADO',          precios_calculados),
