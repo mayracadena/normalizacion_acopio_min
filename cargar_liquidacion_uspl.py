@@ -59,6 +59,7 @@ def seleccionar_archivo():
 # ============================================================
 MAPEO_COLUMNAS = {
     "(A)CLAVE_MERGE":                                                           "clave_merge",
+    "(LA) Identificacion Laboratorio":                                          "la_identificacion_laboratorio",
     "(A)periodo-archivo":                                                       "a_periodo_archivo",
     "(A)PERIODO REPORTE (mes)":                                                 "a_periodo_reporte",
     "(A)CORECCION TIPO DE PROVEEDOR":                                           "a_correccion_tipo_proveedor",

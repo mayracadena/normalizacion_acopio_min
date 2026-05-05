@@ -58,6 +58,7 @@ def _normalizar_concepto(texto: str) -> str:
 # extra es descartada automáticamente.
 COLUMNAS_SALIDA = [
     'CLAVE_MERGE',
+    'Identificacion Liquidacion',
     'periodo-archivo',
     'PERIODO REPORTE (Año)',
     'PERIODO REPORTE (mes)',
@@ -141,6 +142,7 @@ COLUMNAS_SALIDA = [
 # Mapeo de nombres internos → nombres de encabezado en los Excel de salida.
 RENAME_MAP = {
     'CLAVE_MERGE':                                                          '(A)CLAVE_MERGE',
+    'Identificacion Liquidacion':                                           '(LA) Identificacion Laboratorio',
     'periodo-archivo':                                                      '(A)periodo-archivo',
     'PERIODO REPORTE (Año)':                                                '(A)PERIODO REPORTE (Año)',
     'PERIODO REPORTE (mes)':                                                '(A)PERIODO REPORTE (mes)',

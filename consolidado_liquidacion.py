@@ -2170,12 +2170,29 @@ class Consolidador:
         self.gestor_logs.logger.info("   ✅ clave_duplicacion creada")
 
         # 5. COLUMNA: Identificacion Liquidacion
-        # Formato: Extracted_NIT-Extracted_divipola-Extracted_usp_codigo  (ej: 900167311-05088-000416)
+        # Formato: COMPROBANTE|NIT-divipola-usp_codigo|NIT_PROVEEDOR|PERIODO
+        # Igual a Identificacion Acopio pero sin NÚMERO TOTAL DE LITROS COMPRADOS
         df_consolidado = df_consolidado.with_columns([
             (
+                pl.when(
+                    pl.col("COMPROBANTE DE PAGO").is_null() |
+                    (pl.col("COMPROBANTE DE PAGO").cast(pl.Utf8).str.strip_chars() == "")
+                )
+                .then(pl.lit("nan"))
+                .otherwise(pl.col("COMPROBANTE DE PAGO").cast(pl.Utf8)) +
+                pl.lit("|") +
                 pl.col("Extracted_NIT").fill_null("").cast(pl.Utf8) + pl.lit("-") +
                 pl.col("Extracted_divipola").fill_null("").cast(pl.Utf8) + pl.lit("-") +
-                pl.col("Extracted_usp_codigo").fill_null("").cast(pl.Utf8)
+                pl.col("Extracted_usp_codigo").fill_null("").cast(pl.Utf8) +
+                pl.lit("|") +
+                pl.when(
+                    pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA").cast(pl.Float64, strict=False).is_not_null() &
+                    (pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA").fill_null("").cast(pl.Utf8) != "")
+                )
+                .then(pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA").cast(pl.Float64, strict=False).cast(pl.Int64).cast(pl.Utf8))
+                .otherwise(pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA").fill_null("").cast(pl.Utf8)) +
+                pl.lit("|") +
+                pl.col("Extracted_periodo_liquidacion_archivo").fill_null("").cast(pl.Utf8)
             ).alias("Identificacion Liquidacion")
         ])
 

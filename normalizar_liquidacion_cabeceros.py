@@ -40,6 +40,7 @@ class ConfiguracionPreprocesamiento:
     MAPEO_CABECEROS_FILE: str = "cabeceros_mapeo.xlsx"
     VALIDACIONES_FILE: str = "validaciones_rangos.xlsx"
     EXCEPCIONES_FECHAS_FILE: str = "NORMALIZACION FECHA DE LIQUIDACION.xlsx"
+    CONCEPTO_PAGO_FILE: str = "normalizacion_concepto_pago.xlsx"
     HOJA_EXCEPCIONES_FECHAS: str = "normalizacion_fecha"
     HOJA_VALIDACIONES: str = "liquidacion"
 
@@ -651,6 +652,7 @@ class CargadorConfiguraciones:
         self.columnas_criticas = []
         self.columnas_eliminar_si_vacias = []
         self.excepciones_fechas_path = None
+        self.mapeo_concepto_pago = {}
 
     def validar_existencia_config(self) -> Tuple[bool, List[str]]:
         """Valida que existan todos los archivos de configuración necesarios"""
@@ -796,7 +798,90 @@ class CargadorConfiguraciones:
     def obtener_path_excepciones_fechas(self) -> str:
         """Retorna la ruta del archivo de excepciones de fechas"""
         return os.path.join(self.config_dir, ConfiguracionPreprocesamiento.EXCEPCIONES_FECHAS_FILE)
-    
+
+    @staticmethod
+    def _normalizar_clave_concepto(texto: str) -> str:
+        """Normaliza un texto para usarlo como clave de búsqueda (sin tildes, mayúsculas, sin guiones bajos)."""
+        try:
+            texto = str(texto).strip()
+            texto = re.sub(r'[_]+', ' ', texto)
+            texto = re.sub(r'\s+', ' ', texto)
+            texto_nfd = unicodedata.normalize('NFD', texto)
+            texto = re.sub(r'[̀-ͯ]', '', texto_nfd)
+            return texto.upper()
+        except Exception:
+            return str(texto).upper()
+
+    def _crear_config_concepto_pago(self, ruta: str):
+        """Crea el archivo de configuración con variaciones iniciales conocidas."""
+        variaciones_default = [
+            ("Proteina y Grasa",         "Proteina y Grasa"),
+            ("Proteína y Grasa",         "Proteina y Grasa"),
+            ("PROTEINA Y GRASA",         "Proteina y Grasa"),
+            ("PROTEINA_GRASA",           "Proteina y Grasa"),
+            ("proteina y grasa",         "Proteina y Grasa"),
+            ("Proteína y grasa",         "Proteina y Grasa"),
+            ("Solidos Totales",          "Solidos Totales"),
+            ("Sólidos Totales",          "Solidos Totales"),
+            ("SOLIDOS TOTALES",          "Solidos Totales"),
+            ("SOLIDOS_TOTALES",          "Solidos Totales"),
+            ("solidos totales",          "Solidos Totales"),
+            ("Sólidos totales",          "Solidos Totales"),
+            ("Precio Promedio Nacional", "Precio Promedio Nacional"),
+            ("PRECIO PROMEDIO NACIONAL", "Precio Promedio Nacional"),
+            ("precio promedio nacional", "Precio Promedio Nacional"),
+            ("Precio promedio Nacional", "Precio Promedio Nacional"),
+            ("Precio Promedio nacional", "Precio Promedio Nacional"),
+            ("PRECIO_PROMEDIO_NACIONAL", "Precio Promedio Nacional"),
+        ]
+        df = pd.DataFrame(variaciones_default, columns=["Variacion", "Valor Correcto"])
+        os.makedirs(os.path.dirname(ruta), exist_ok=True)
+        df.to_excel(ruta, index=False)
+        self.gestor_logs.logger.info(f"Archivo de configuración creado con valores por defecto: {ruta}")
+
+    def cargar_mapeo_concepto_pago(self) -> bool:
+        """Carga el mapeo de concepto de pago desde Excel. Crea el archivo si no existe."""
+        ruta = os.path.join(self.config_dir, ConfiguracionPreprocesamiento.CONCEPTO_PAGO_FILE)
+
+        if not os.path.exists(ruta):
+            self.gestor_logs.logger.warning(
+                f"Archivo '{ConfiguracionPreprocesamiento.CONCEPTO_PAGO_FILE}' no encontrado. "
+                "Creando con variaciones por defecto..."
+            )
+            self._crear_config_concepto_pago(ruta)
+
+        try:
+            df = pd.read_excel(ruta)
+
+            if 'Variacion' not in df.columns or 'Valor Correcto' not in df.columns:
+                self.gestor_logs.registrar_evento(
+                    "ERROR_CONFIG", "CONCEPTO_PAGO",
+                    "El archivo de concepto de pago no tiene las columnas requeridas: 'Variacion' y 'Valor Correcto'",
+                    "ERROR"
+                )
+                return False
+
+            for _, row in df.iterrows():
+                variacion = str(row['Variacion']).strip()
+                valor_correcto = str(row['Valor Correcto']).strip()
+                if variacion and valor_correcto and variacion != 'nan' and valor_correcto != 'nan':
+                    clave = self._normalizar_clave_concepto(variacion)
+                    self.mapeo_concepto_pago[clave] = valor_correcto
+
+            self.gestor_logs.logger.info(
+                f"Cargados {len(self.mapeo_concepto_pago)} mapeos de concepto de pago"
+            )
+            return True
+
+        except Exception as e:
+            self.gestor_logs.registrar_evento(
+                "ERROR_CARGAR_CONCEPTO_PAGO", "SISTEMA",
+                f"Error cargando mapeo concepto de pago: {str(e)}",
+                "ERROR",
+                traceback.format_exc()
+            )
+            return False
+
 # ============================================================================
 # NORMALIZADOR DE CABECEROS
 # ============================================================================
@@ -1222,6 +1307,47 @@ class ProcesadorArchivos:
 
         return data, errores_periodo
 
+    def normalizar_concepto_pago(self, data: pd.DataFrame, archivo: str) -> Tuple[pd.DataFrame, List[Dict]]:
+        """Normaliza la columna CONCEPTO DE PAGO usando el mapeo de config.
+        Deja el valor original intacto si no se encuentra en el mapeo y reporta la anomalía."""
+        anomalias = []
+        columna = "CONCEPTO DE PAGO"
+
+        if columna not in data.columns or not self.configuraciones.mapeo_concepto_pago:
+            return data, anomalias
+
+        self.gestor_logs.logger.info(f"   Normalizando columna CONCEPTO DE PAGO...")
+
+        for idx, valor in data[columna].items():
+            valor_str = str(valor).strip()
+            if pd.isna(valor) or valor_str == '' or valor_str == 'nan':
+                continue
+
+            clave = CargadorConfiguraciones._normalizar_clave_concepto(valor_str)
+
+            if clave in self.configuraciones.mapeo_concepto_pago:
+                valor_correcto = self.configuraciones.mapeo_concepto_pago[clave]
+                if valor_str != valor_correcto:
+                    data.at[idx, columna] = valor_correcto
+            else:
+                anomalias.append({
+                    'archivo': archivo,
+                    'fila': idx + 2,
+                    'valor_original': valor_str,
+                })
+
+        if anomalias:
+            self.gestor_logs.registrar_evento(
+                "ANOMALIAS_CONCEPTO_PAGO",
+                archivo,
+                f"{len(anomalias)} valor(es) de CONCEPTO DE PAGO no encontrados en configuración — valor original conservado",
+                "WARNING"
+            )
+        else:
+            self.gestor_logs.logger.info(f"   ✓ CONCEPTO DE PAGO normalizado sin anomalías")
+
+        return data, anomalias
+
     def convertir_y_validar_numericas(self, data: pd.DataFrame, archivo: str) -> Tuple[pd.DataFrame, List[Dict], List[Dict]]:
         """Convierte y valida todas las columnas numéricas"""
         errores_conversion = []
@@ -1348,6 +1474,7 @@ class ProcesadorArchivos:
             'error_conversion_numerica': [],
             'error_fechas': [],
             'error_periodo_liquidado': [],
+            'anomalias_concepto_pago': [],
             'error_validaciones': [],
             'filas_eliminadas': [],
             'cabeceros_originales': [],
@@ -1459,6 +1586,10 @@ class ProcesadorArchivos:
             # Normalizar período liquidado
             data, errores_periodo = self.normalizar_periodo_liquidado(data, file_name)
             resultado['error_periodo_liquidado'] = errores_periodo
+
+            # Normalizar concepto de pago
+            data, anomalias_concepto = self.normalizar_concepto_pago(data, file_name)
+            resultado['anomalias_concepto_pago'] = anomalias_concepto
 
             # Convertir y validar numéricas
             data, errores_conversion, errores_validacion = self.convertir_y_validar_numericas(data, file_name)
@@ -1637,6 +1768,7 @@ class GeneradorReportes:
             errores_conversion_numerica = []
             errores_fechas = []
             errores_periodo_liquidado = []
+            anomalias_concepto_pago = []
             errores_validaciones = []
             filas_eliminadas = []
             resumen_archivos = []
@@ -1697,6 +1829,14 @@ class GeneradorReportes:
                         'Descripción': error['descripcion']
                     })
 
+                for anomalia in resultado.get('anomalias_concepto_pago', []):
+                    anomalias_concepto_pago.append({
+                        'Archivo': file_name,
+                        'Fila': anomalia['fila'],
+                        'Valor Original (sin normalizar)': anomalia['valor_original'],
+                        'Acción requerida': f"Agregar al archivo {ConfiguracionPreprocesamiento.CONCEPTO_PAGO_FILE}"
+                    })
+
                 for error in resultado['error_validaciones']:
                     errores_validaciones.append({
                         'Archivo': file_name,
@@ -1721,6 +1861,7 @@ class GeneradorReportes:
             df_errores_numericos = pd.DataFrame(errores_conversion_numerica)
             df_errores_fechas = pd.DataFrame(errores_fechas)
             df_errores_periodo = pd.DataFrame(errores_periodo_liquidado)
+            df_anomalias_concepto = pd.DataFrame(anomalias_concepto_pago)
             df_errores_validacion = pd.DataFrame(errores_validaciones)
             df_eliminadas = pd.DataFrame(filas_eliminadas)
             df_estadisticas = pd.DataFrame([self.gestor_logs.estadisticas])
@@ -1749,6 +1890,10 @@ class GeneradorReportes:
                     if not df_errores_periodo.empty:
                         self.gestor_logs.logger.info("     - Hoja ERRORES PERIODO LIQUIDADO...")
                         df_errores_periodo.to_excel(writer, sheet_name="ERRORES PERIODO LIQUIDADO", index=False)
+
+                    if not df_anomalias_concepto.empty:
+                        self.gestor_logs.logger.info("     - Hoja ANOMALIAS CONCEPTO PAGO...")
+                        df_anomalias_concepto.to_excel(writer, sheet_name="ANOMALIAS CONCEPTO PAGO", index=False)
 
                     if not df_errores_validacion.empty:
                         self.gestor_logs.logger.info("     - Hoja ERRORES VALIDACION...")
@@ -2033,7 +2178,9 @@ def main():
         if not cargador_config.cargar_columnas_obligatorias():
             messagebox.showerror("Error", "No se pudo cargar columnas obligatorias desde 'columnas_obligatorias_liq'")
             return
-        
+
+        cargador_config.cargar_mapeo_concepto_pago()
+
         archivos_excel = glob.glob(os.path.join(directorio, "*.xlsx"))
         archivos_liquidacion = [
             f for f in archivos_excel
