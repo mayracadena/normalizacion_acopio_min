@@ -137,6 +137,9 @@ COLUMNAS_SALIDA = [
     'comparacion precios concepto',
     'precio resolucion 017 calculado',
     'diferencias precios resolucion 017',
+    'precio regulado calculado',
+    'precio regulado crudo',
+    'diferencia precio regulado',
 ]
 
 # Mapeo de nombres internos → nombres de encabezado en los Excel de salida.
@@ -221,6 +224,9 @@ RENAME_MAP = {
     'comparacion precios concepto':                                         '(C)comparacion precios concepto',
     'precio resolucion 017 calculado':                                      '(C)precio resolucion 017 calculado',
     'diferencias precios resolucion 017':                                   '(C)diferencias precios resolucion 017',
+    'precio regulado calculado':                                            '(C) precio regulado calculado',
+    'precio regulado crudo':                                                '(C) precio regulado crudo',
+    'diferencia precio regulado':                                           '(C) diferencia precio regulado',
 }
 
 def _aplicar_columnas_salida(df: 'pd.DataFrame') -> 'pd.DataFrame':
@@ -302,19 +308,19 @@ class ConfiguracionCruce:
         Carga el archivo de configuración con las 4 hojas requeridas
 
         Args:
-            ruta_config: Ruta al archivo regiones.xlsx. Si es None, busca en config/regiones.xlsx
+            ruta_config: Ruta al archivo regiones2026.xlsx. Si es None, busca en config/regiones2026.xlsx
         """
         if ruta_config is None:
             # Buscar en la carpeta config/ relativa al script
             script_dir = Path(__file__).parent
-            ruta_config = script_dir / 'config' / 'regiones.xlsx'
+            ruta_config = script_dir / 'config' / 'regiones2026.xlsx'
 
         self.ruta_config = Path(ruta_config)
 
         if not self.ruta_config.exists():
             raise FileNotFoundError(
                 f"❌ No se encuentra el archivo de configuración:\n{self.ruta_config}\n\n"
-                f"Asegúrese de que existe la carpeta 'config/' con el archivo 'regiones.xlsx'"
+                f"Asegúrese de que existe la carpeta 'config/' con el archivo 'regiones2026.xlsx'"
             )
 
         print(f"📂 Cargando configuración desde: {self.ruta_config}")
@@ -1398,6 +1404,62 @@ class ProcesadorCruce:
                     .alias('diferencias precios resolucion 017'),
                 ])
             print("   ✓ precio resolucion 017 calculado y diferencias calculados")
+
+            # -----------------------------------------------------------------
+            # precio regulado calculado: igual que precio R017 pero SIN bonif. voluntaria
+            # -----------------------------------------------------------------
+            precio_regulado_ppn_expr = _safe('PRECIO_CONCEPTO_CALCULADO')
+
+            if all(c in df_pl.columns for c in ['BONIFICACION_UFC_NORMA', 'TARIFA TRANSPORTE CALCULADO']):
+                precio_regulado_no_ppn_expr = (
+                    _safe('PRECIO_CONCEPTO_CALCULADO') +
+                    _safe('BONIFICACION_UFC_NORMA') -
+                    _safe('TARIFA TRANSPORTE CALCULADO') +
+                    _cert_14_5(col_cert_tuberc, df_pl) +
+                    _cert_14_5(col_cert_bruce,  df_pl) +
+                    _cert_14_5(col_cert_bpg,    df_pl)
+                )
+            else:
+                precio_regulado_no_ppn_expr = precio_regulado_ppn_expr
+
+            precio_regulado_expr = (
+                pl.when(es_ppn)
+                  .then(precio_regulado_ppn_expr)
+                  .otherwise(precio_regulado_no_ppn_expr)
+            )
+            df_pl = df_pl.with_columns([
+                precio_regulado_expr.round(2).alias('precio regulado calculado'),
+            ])
+            print("   ✓ precio regulado calculado calculado")
+
+            # -----------------------------------------------------------------
+            # precio regulado crudo: suma de columnas de liquidación originales
+            # -----------------------------------------------------------------
+            col_precio_pagado   = COLUMNAS['PRECIO_PAGADO_CALIDAD']
+            col_bonif_higienica = COLUMNAS['BONIF_HIGIENICA']
+            col_desc_transp     = COLUMNAS['DESCUENTO_TRANSPORTE']
+            cols_crudo_req      = [col_precio_pagado, col_bonif_higienica, col_desc_transp]
+            if all(c in df_pl.columns for c in cols_crudo_req):
+                precio_regulado_crudo_expr = (
+                    _safe(col_precio_pagado) +
+                    _safe(col_bonif_higienica) -
+                    _safe(col_desc_transp) +
+                    _safe_abs_opt(col_cert_tuberc, df_pl) +
+                    _safe_abs_opt(col_cert_bruce,  df_pl) +
+                    _safe_abs_opt(col_cert_bpg,    df_pl)
+                )
+                df_pl = df_pl.with_columns([
+                    precio_regulado_crudo_expr.round(2).alias('precio regulado crudo'),
+                ])
+                df_pl = df_pl.with_columns([
+                    (_safe('precio regulado crudo') - _safe('precio regulado calculado'))
+                    .round(2)
+                    .alias('diferencia precio regulado'),
+                ])
+                print("   ✓ precio regulado crudo y diferencia precio regulado calculados")
+            else:
+                cols_faltantes = [c for c in cols_crudo_req if c not in df_pl.columns]
+                print(f"   ⚠ Columnas faltantes para precio regulado crudo: {cols_faltantes}")
 
         # Corrección TIPO DE PROVEEDOR FINAL según CORECCION TIPO DE PROVEEDOR (acopio)
         # Regla (misma lógica aplica tanto a acopio como al fallback de liquidación):
