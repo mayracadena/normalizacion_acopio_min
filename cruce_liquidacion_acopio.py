@@ -1433,20 +1433,33 @@ class ProcesadorCruce:
             print("   ✓ precio regulado calculado calculado")
 
             # -----------------------------------------------------------------
-            # precio regulado crudo: suma de columnas de liquidación originales
+            # precio regulado crudo:
+            #   PPN    → PRECIO_RESOLUCION_017 - BONIFICACIONES_VOLUNTARIAS
+            #   no-PPN → PRECIO_PAGADO_CALIDAD + BONIF_HIGIENICA - DESC_TRANSPORTE
+            #            + CERT_TUBERCULOSIS + CERT_BRUCELOSIS + CERT_BPG
             # -----------------------------------------------------------------
             col_precio_pagado   = COLUMNAS['PRECIO_PAGADO_CALIDAD']
             col_bonif_higienica = COLUMNAS['BONIF_HIGIENICA']
             col_desc_transp     = COLUMNAS['DESCUENTO_TRANSPORTE']
             cols_crudo_req      = [col_precio_pagado, col_bonif_higienica, col_desc_transp]
             if all(c in df_pl.columns for c in cols_crudo_req):
-                precio_regulado_crudo_expr = (
+                crudo_ppn_expr = (
+                    _safe(col_resolucion_017) -
+                    _safe(col_bonif_voluntaria) if col_bonif_voluntaria in df_pl.columns
+                    else _safe(col_resolucion_017)
+                )
+                crudo_no_ppn_expr = (
                     _safe(col_precio_pagado) +
                     _safe(col_bonif_higienica) -
                     _safe(col_desc_transp) +
                     _safe_abs_opt(col_cert_tuberc, df_pl) +
                     _safe_abs_opt(col_cert_bruce,  df_pl) +
                     _safe_abs_opt(col_cert_bpg,    df_pl)
+                )
+                precio_regulado_crudo_expr = (
+                    pl.when(es_ppn)
+                      .then(crudo_ppn_expr)
+                      .otherwise(crudo_no_ppn_expr)
                 )
                 df_pl = df_pl.with_columns([
                     precio_regulado_crudo_expr.round(2).alias('precio regulado crudo'),
