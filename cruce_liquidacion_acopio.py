@@ -1465,7 +1465,7 @@ class ProcesadorCruce:
                     precio_regulado_crudo_expr.round(2).alias('precio regulado crudo'),
                 ])
                 df_pl = df_pl.with_columns([
-                    (_safe('precio regulado crudo') - _safe('precio regulado calculado'))
+                    (_safe('precio regulado calculado') - _safe('precio regulado crudo'))
                     .round(2)
                     .alias('diferencia precio regulado'),
                 ])
