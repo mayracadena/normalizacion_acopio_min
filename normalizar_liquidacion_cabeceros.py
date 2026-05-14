@@ -21,7 +21,7 @@ from normalizador_periodo_liquidado import NormalizadorPeriodoLiquidado
 # ============================================================================
 class ConfiguracionPreprocesamiento:
     MAX_WORKERS: int = 8
-    HOJA_OBJETIVO: str = "REG. LIQUIDACIÓN LECHE"
+    NOMBRES_HOJA_OBJETIVO: list = ["REG. LIQUIDACIÓN LECHE", "REG. LIQUIDACION LECHE"]
     FECHA_ACTUAL = datetime.now()
     EXCEL_ROW_LIMIT: int = 1048000
     FUZZY_THRESHOLD: int = 80
@@ -1493,11 +1493,16 @@ class ProcesadorArchivos:
                 return resultado
 
             # Validar que el archivo no esté corrupto
+            hoja_encontrada = None
             try:
                 with pd.ExcelFile(file_path) as xls:
-                    if self.config.HOJA_OBJETIVO not in xls.sheet_names:
+                    for nombre_hoja in self.config.NOMBRES_HOJA_OBJETIVO:
+                        if nombre_hoja in xls.sheet_names:
+                            hoja_encontrada = nombre_hoja
+                            break
+                    if hoja_encontrada is None:
                         resultado['categoria'] = 'no_compatibles'
-                        resultado['error_general'] = f"Hoja '{self.config.HOJA_OBJETIVO}' no encontrada"
+                        resultado['error_general'] = f"Hoja de liquidación no encontrada (buscadas: {', '.join(self.config.NOMBRES_HOJA_OBJETIVO)})"
                         return resultado
             except Exception as e:
                 resultado['categoria'] = 'no_compatibles'
@@ -1512,7 +1517,7 @@ class ProcesadorArchivos:
 
             # Leer datos del Excel con dtype=str para preservar ceros iniciales (ej: COMPROBANTE DE PAGO)
             try:
-                data = pd.read_excel(file_path, sheet_name=self.config.HOJA_OBJETIVO, engine='openpyxl',
+                data = pd.read_excel(file_path, sheet_name=hoja_encontrada, engine='openpyxl',
                                      dtype=str, na_values=[''], keep_default_na=False)
             except Exception as e:
                 resultado['categoria'] = 'no_compatibles'
@@ -1631,7 +1636,7 @@ class ProcesadorArchivos:
 
             # Guardar archivo procesado
             with pd.ExcelWriter(file_path, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
-                data.to_excel(writer, sheet_name=self.config.HOJA_OBJETIVO, index=False)
+                data.to_excel(writer, sheet_name=hoja_encontrada, index=False)
             
             resultado['procesado'] = True
             self.gestor_logs.registrar_evento(
