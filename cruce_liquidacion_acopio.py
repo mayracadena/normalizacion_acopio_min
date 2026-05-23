@@ -12,6 +12,7 @@ import pandas as pd
 import numpy as np
 from datetime import datetime
 from pathlib import Path
+import re
 import tkinter as tk
 from tkinter import filedialog, ttk, messagebox
 from typing import Tuple
@@ -23,6 +24,11 @@ import unicodedata
 # CONSTANTES
 # ============================================================================
 FACTOR_CONVERSION = 10.32  # Factor fijo para cálculos de calidad
+
+
+def _normalizar_texto_basico(texto) -> str:
+    """Strip, uppercase and collapse internal whitespace."""
+    return re.sub(r'\s+', ' ', str(texto).strip().upper())
 
 # Variantes conocidas de conceptos de pago escritos de forma distinta.
 # Clave: subcadena a buscar (sin tildes, mayúsculas).
@@ -47,7 +53,7 @@ _VARIANTES_CONCEPTO: dict[str, str] = {
 def _normalizar_concepto(texto: str) -> str:
     """Quita tildes, pone en mayúsculas y aplica variantes conocidas."""
     sin_tildes = unicodedata.normalize('NFD', texto).encode('ascii', 'ignore').decode('ascii')
-    normalizado = sin_tildes.upper().strip()
+    normalizado = _normalizar_texto_basico(sin_tildes.replace('_', ' '))
     for variante, canonico in _VARIANTES_CONCEPTO.items():
         if variante in normalizado:
             normalizado = normalizado.replace(variante, canonico)
@@ -308,19 +314,19 @@ class ConfiguracionCruce:
         Carga el archivo de configuración con las 4 hojas requeridas
 
         Args:
-            ruta_config: Ruta al archivo regiones2026.xlsx. Si es None, busca en config/regiones2026.xlsx
+            ruta_config: Ruta al archivo regiones.xlsx. Si es None, busca en config/regiones.xlsx
         """
         if ruta_config is None:
             # Buscar en la carpeta config/ relativa al script
             script_dir = Path(__file__).parent
-            ruta_config = script_dir / 'config' / 'regiones2026.xlsx'
+            ruta_config = script_dir / 'config' / 'regiones.xlsx'
 
         self.ruta_config = Path(ruta_config)
 
         if not self.ruta_config.exists():
             raise FileNotFoundError(
                 f"❌ No se encuentra el archivo de configuración:\n{self.ruta_config}\n\n"
-                f"Asegúrese de que existe la carpeta 'config/' con el archivo 'regiones2026.xlsx'"
+                f"Asegúrese de que existe la carpeta 'config/' con el archivo 'regiones.xlsx'"
             )
 
         print(f"📂 Cargando configuración desde: {self.ruta_config}")
@@ -398,8 +404,8 @@ class ConfiguracionCruce:
         if not departamento or pd.isna(departamento):
             return "SIN CLASIFICAR"
 
-        # Normalizar departamento (uppercase, strip)
-        dept_normalizado = str(departamento).strip().upper()
+        # Normalizar departamento (uppercase, strip, espacios internos compactados)
+        dept_normalizado = _normalizar_texto_basico(departamento)
 
         # Detectar el nombre de la columna de departamento
         columnas_disponibles = self.departamentos_regiones.columns
@@ -431,7 +437,12 @@ class ConfiguracionCruce:
 
         # Buscar en la tabla
         resultado = self.departamentos_regiones.filter(
-            pl.col(columna_dept).str.to_uppercase().str.strip_chars() == dept_normalizado
+            pl.col(columna_dept)
+            .cast(pl.Utf8)
+            .str.to_uppercase()
+            .str.strip_chars()
+            .str.replace_all(r'\s+', ' ')
+            == dept_normalizado
         )
 
         if resultado.height > 0:
@@ -821,10 +832,10 @@ class ConfiguracionCruce:
 # FUNCIONES AUXILIARES
 # ============================================================================
 def normalizar_texto_pandas(df, columnas):
-    """Normaliza texto: strip, uppercase"""
+    """Normaliza texto: strip, uppercase y espacios internos compactados."""
     for col in columnas:
         if col in df.columns:
-            df[col] = df[col].astype(str).str.strip().str.upper()
+            df[col] = df[col].astype(str).str.strip().str.upper().str.replace(r'\s+', ' ', regex=True)
     return df
 
 
@@ -885,11 +896,19 @@ class ProcesadorCruce:
         # Guardar columnas originales
         columnas_originales = df.columns.tolist()
 
-        # Crear columna de departamento con fallback
-        df['DEPTO_FINAL'] = df['DEPARTAMENTO'].fillna(df['DEPARTAMENTO DEL PREDIO'])
+        # Verificar que existan las columnas requeridas
+        columnas_requeridas = ['DEPARTAMENTO', 'MUNICIPIO']
+        faltantes = [col for col in columnas_requeridas if col not in df.columns]
+        
+        if faltantes:
+            raise ValueError(
+                f"El archivo de Liquidación seleccionado no tiene las columnas requeridas: {', '.join(faltantes)}.\n\n"
+                f"Asegúrese de estar seleccionando el archivo original de Liquidación y NO un archivo CONSOLIDADO o RESULTADO generado previamente, "
+                f"ya que estos últimos tienen los nombres de las columnas modificados (ej. con prefijos (L) o (C))."
+            )
 
-        # Crear columna de municipio con fallback
-        df['MUNI_FINAL'] = df['MUNICIPIO'].fillna(df['MUNICIPIO DEL PREDIO'])
+        df['DEPTO_FINAL'] = df['DEPARTAMENTO']
+        df['MUNI_FINAL'] = df['MUNICIPIO']
 
         # Normalizar
         df = normalizar_texto_pandas(df, ['DEPTO_FINAL', 'MUNI_FINAL', 'CÓDIGO DE PREDIO'])

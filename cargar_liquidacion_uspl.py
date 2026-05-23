@@ -61,6 +61,7 @@ MAPEO_COLUMNAS = {
     "(A)CLAVE_MERGE":                                                           "clave_merge",
     "(LA) Identificacion Laboratorio":                                          "la_identificacion_laboratorio",
     "(A)periodo-archivo":                                                       "a_periodo_archivo",
+    "(A)PERIODO REPORTE (Año)":                                                 "a_periodo_reporte_anio",
     "(A)PERIODO REPORTE (mes)":                                                 "a_periodo_reporte",
     "(A)CORECCION TIPO DE PROVEEDOR":                                           "a_correccion_tipo_proveedor",
     "(A)CÓDIGO DE PREDIO NormalizarIdentificador":                              "a_codigo_predio",
@@ -137,19 +138,30 @@ MAPEO_COLUMNAS = {
     "(C)comparacion precios concepto":                                          "c_comparacion_precios_concepto",
     "(C)precio resolucion 017 calculado":                                       "c_precio_resolucion_017_calc",
     "(C)diferencias precios resolucion 017":                                    "c_diferencias_precios_res_017",
+    "(C) precio regulado calculado":                                            "c_precio_regulado_calculado",
+    "(C) precio regulado crudo":                                                "c_precio_regulado_crudo",
+    "(C) diferencia precio regulado":                                           "c_diferencia_precio_regulado",
 }
 
 
 def limpiar_valor(valor):
-    """Limpia valores NaN y convierte tipos problemáticos."""
+    """Limpia valores NaN y normaliza coma decimal a punto para columnas NUMERIC."""
     if valor is None:
         return None
     if isinstance(valor, float) and pd.isna(valor):
         return None
     if isinstance(valor, str):
         valor = valor.strip()
-        if valor.upper() in ("NAN", ""):
+        if valor.upper() in ("NAN", "", "(EN BLANCO)", "(en blanco)"):
             return None
+        # "1.653,07" → "1653.07"  |  "1653,07" → "1653.07"
+        if "," in valor:
+            candidato = valor.replace(".", "").replace(",", ".")
+            try:
+                float(candidato)
+                return candidato
+            except ValueError:
+                pass
     return valor
 
 
@@ -232,6 +244,7 @@ def cargar_datos():
         conn = psycopg2.connect(**DB_CONFIG)
         conn.autocommit = False
         cur = conn.cursor()
+        cur.execute("SET datestyle = 'ISO, DMY';")  # DD/MM/YYYY → interpretación correcta
         print(f"  ✓ Conectado a {DB_CONFIG['host']}:{DB_CONFIG['port']}/{DB_CONFIG['dbname']}\n")
     except Exception as e:
         print(f"  ERROR de conexión: {e}")

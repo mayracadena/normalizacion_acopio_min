@@ -1198,18 +1198,23 @@ class ProcesadorArchivos:
         try:
             xls = pd.ExcelFile(filepath)
             hojas = xls.sheet_names
-            
+
+            def normalizar_nombre_hoja(nombre: str) -> str:
+                nombre = NormalizadorTexto.eliminar_acentos(str(nombre))
+                nombre = re.sub(r'[.\s]+', ' ', nombre)
+                return nombre.strip().upper()
+
             variaciones = [
                 self.config.HOJA_REQUERIDA,
                 "REG.LIQUIDACIÓN LECHE",
-                "REG LIQUIDACION LECHE"
+                "REG LIQUIDACION LECHE",
+                "REG. LIQUIDACION LECHE"
             ]
+            variaciones_norm = {normalizar_nombre_hoja(v) for v in variaciones}
             
             for hoja in hojas:
-                hoja_norm = " ".join(hoja.split()).upper()
-                for variacion in variaciones:
-                    if hoja_norm == variacion.upper():
-                        return True, hoja
+                if normalizar_nombre_hoja(hoja) in variaciones_norm:
+                    return True, hoja
             
             return False, ""
         except:

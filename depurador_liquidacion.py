@@ -134,6 +134,147 @@ class GestorLogs:
 
 
 # ============================================================================
+# VENTANA DE CONFIGURACIÓN PREVIA
+# ============================================================================
+class VentanaConfiguracion:
+    """
+    Ventana inicial de configuración.
+    Permite elegir si se excluyen o conservan los registros EXTEMPORANEOS.
+    """
+
+    def __init__(self, root: tk.Tk):
+        self.root = root
+        self.resultado = None  # None = cancelado, dict con opciones si aceptó
+
+        self.dialog = tk.Toplevel(root)
+        self.dialog.title("⚙️ Opciones de Depuración")
+        self.dialog.geometry("520x340")
+        self.dialog.resizable(False, False)
+        self.dialog.grab_set()
+        self.dialog.protocol("WM_DELETE_WINDOW", self._cancelar)
+
+        self.dialog.update_idletasks()
+        x = (self.dialog.winfo_screenwidth() // 2) - 260
+        y = (self.dialog.winfo_screenheight() // 2) - 170
+        self.dialog.geometry(f"520x340+{x}+{y}")
+
+        self._build_ui()
+
+    def _build_ui(self):
+        bg = "#f0f4f8"
+        self.dialog.configure(bg=bg)
+
+        # Título
+        tk.Label(
+            self.dialog,
+            text="Configuración de Depuración",
+            font=("Arial", 13, "bold"),
+            bg=bg, fg="#1a1a2e"
+        ).pack(pady=(18, 4))
+
+        tk.Label(
+            self.dialog,
+            text="Seleccione las opciones antes de iniciar el proceso:",
+            font=("Arial", 9), bg=bg, fg="#555"
+        ).pack(pady=(0, 14))
+
+        # ── Marco PASO 0 ──────────────────────────────────────────────────
+        frame_paso0 = tk.LabelFrame(
+            self.dialog,
+            text="  PASO 0 — Filtro CIERRE DE REPORTES  ",
+            font=("Arial", 9, "bold"),
+            bg=bg, fg="#1a1a2e",
+            padx=14, pady=10
+        )
+        frame_paso0.pack(fill=tk.X, padx=20, pady=(0, 10))
+
+        self.var_excluir_extemporaneos = tk.BooleanVar(value=True)
+
+        cb = tk.Checkbutton(
+            frame_paso0,
+            text="Excluir registros EXTEMPORANEOS (y valor '0')",
+            variable=self.var_excluir_extemporaneos,
+            font=("Arial", 10, "bold"),
+            bg=bg, fg="#c0392b",
+            activebackground=bg,
+            selectcolor="white",
+            command=self._actualizar_descripcion
+        )
+        cb.pack(anchor="w")
+
+        self.lbl_descripcion = tk.Label(
+            frame_paso0,
+            text="",
+            font=("Arial", 8),
+            bg=bg, fg="#444",
+            justify=tk.LEFT,
+            wraplength=460
+        )
+        self.lbl_descripcion.pack(anchor="w", pady=(4, 0))
+        self._actualizar_descripcion()
+
+        # ── Info adicional ────────────────────────────────────────────────
+        tk.Label(
+            self.dialog,
+            text="💡 Tip: Conserve los extemporáneos para cruce con FEDEGAN.",
+            font=("Arial", 8, "italic"),
+            bg=bg, fg="#2980b9"
+        ).pack(pady=(0, 14))
+
+        # ── Botones ───────────────────────────────────────────────────────
+        btn_frame = tk.Frame(self.dialog, bg=bg)
+        btn_frame.pack(pady=(0, 16))
+
+        tk.Button(
+            btn_frame,
+            text="✅  Continuar",
+            command=self._aceptar,
+            bg="#27ae60", fg="white",
+            font=("Arial", 10, "bold"),
+            padx=18, pady=7, relief=tk.FLAT, cursor="hand2"
+        ).pack(side=tk.LEFT, padx=8)
+
+        tk.Button(
+            btn_frame,
+            text="❌  Cancelar",
+            command=self._cancelar,
+            bg="#e74c3c", fg="white",
+            font=("Arial", 10, "bold"),
+            padx=18, pady=7, relief=tk.FLAT, cursor="hand2"
+        ).pack(side=tk.LEFT, padx=8)
+
+    def _actualizar_descripcion(self):
+        if self.var_excluir_extemporaneos.get():
+            txt = (
+                "✔ Se eliminarán los registros cuyo 'CIERRE DE REPORTES' sea '0' o "
+                "'EXTEMPORANEOS'. Use este modo para reportes a la Unidad (USPL)."
+            )
+            color = "#c0392b"
+        else:
+            txt = (
+                "✔ Se CONSERVARÁN los registros extemporáneos. Use este modo cuando necesite "
+                "cruzar con FEDEGAN o realizar análisis adicionales."
+            )
+            color = "#27ae60"
+        self.lbl_descripcion.config(text=txt, fg=color)
+
+    def _aceptar(self):
+        self.resultado = {
+            'excluir_extemporaneos': self.var_excluir_extemporaneos.get()
+        }
+        self.dialog.destroy()
+
+    def _cancelar(self):
+        self.resultado = None
+        self.dialog.destroy()
+
+    def esperar(self):
+        """Espera hasta que el usuario cierre el diálogo y devuelve el resultado."""
+        self.dialog.wait_window()
+        return self.resultado
+
+
+# ============================================================================
 # VENTANA DE PROGRESO
 # ============================================================================
 class VentanaDepuracion:
@@ -765,7 +906,8 @@ class OrquestadorDepuracion:
             return match.group(1).strip()
         return ""
 
-    def _ejecutar_proceso(self, archivo_entrada: str, directorio_salida: str, ventana: VentanaDepuracion):
+    def _ejecutar_proceso(self, archivo_entrada: str, directorio_salida: str,
+                          ventana: VentanaDepuracion, excluir_extemporaneos: bool = True):
         """Ejecuta el proceso completo de depuración en un hilo separado"""
         try:
             nombre_base = os.path.basename(archivo_entrada)
@@ -786,14 +928,25 @@ class OrquestadorDepuracion:
                                     stats={'iniciales': n_inicial})
 
             # ── PASO 0: CIERRE DE REPORTES ─────────────────────────────────
-            ventana.actualizar_paso(2, "PASO 0: Filtro CIERRE DE REPORTES",
-                                    "PASO 0: Eliminando registros con '0' y 'EXTEMPORANEOS'...")
-            df_paso0 = self.depurador.paso0_filtrar_cierre_reportes(df)
-            elim_0 = n_inicial - len(df_paso0)
-            ventana.log(f"  ✓ Eliminados: {elim_0:,}  |  Restantes: {len(df_paso0):,}")
-            ventana.actualizar_paso(2, f"PASO 0 completado — {elim_0:,} registros eliminados",
-                                    f"PASO 0 completado — {elim_0:,} registros eliminados",
-                                    stats={'eliminados': elim_0})
+            if excluir_extemporaneos:
+                ventana.actualizar_paso(2, "PASO 0: Filtro CIERRE DE REPORTES",
+                                        "PASO 0: Eliminando registros con '0' y 'EXTEMPORANEOS'...")
+                df_paso0 = self.depurador.paso0_filtrar_cierre_reportes(df)
+                elim_0 = n_inicial - len(df_paso0)
+                ventana.log(f"  ✓ Eliminados: {elim_0:,}  |  Restantes: {len(df_paso0):,}")
+                ventana.actualizar_paso(2, f"PASO 0 completado — {elim_0:,} registros eliminados",
+                                        f"PASO 0 completado — {elim_0:,} registros eliminados",
+                                        stats={'eliminados': elim_0})
+            else:
+                ventana.actualizar_paso(2, "PASO 0: OMITIDO (extemporáneos conservados)",
+                                        "PASO 0: Omitido — se conservan todos los registros extemporáneos.")
+                df_paso0 = df
+                elim_0 = 0
+                # Sincronizar estadísticas para que el resumen sea coherente
+                self.gestor_logs.estadisticas['registros_eliminados_paso0'] = 0
+                self.gestor_logs.estadisticas['registros_filtrados_paso0'] = len(df)
+                self.gestor_logs.estadisticas['litros_eliminados_paso0'] = 0.0
+                ventana.log("  ℹ️  Paso 0 omitido: extemporáneos conservados para cruce con FEDEGAN.")
 
             # ── PASO 1: FILTRO DUPLICADO ───────────────────────────────────
             ventana.actualizar_paso(3, "PASO 1: Filtro por columna 'duplicado'",
@@ -863,11 +1016,20 @@ class OrquestadorDepuracion:
             root.destroy()
             return
 
+        # ── Ventana de configuración previa ───────────────────────────────
+        config_win = VentanaConfiguracion(root)
+        config = config_win.esperar()
+        if config is None:  # El usuario canceló
+            root.destroy()
+            return
+
+        excluir_extemporaneos = config['excluir_extemporaneos']
+
         ventana = VentanaDepuracion(root)
 
         hilo = threading.Thread(
             target=self._ejecutar_proceso,
-            args=(archivo_entrada, directorio_salida, ventana),
+            args=(archivo_entrada, directorio_salida, ventana, excluir_extemporaneos),
             daemon=True
         )
         hilo.start()
