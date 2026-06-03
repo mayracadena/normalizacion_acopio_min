@@ -1,1078 +1,707 @@
 """
-SISTEMA DE DEPURACIÓN DE DATOS DE LIQUIDACIÓN LÁCTEA
-======================================================
+Depurador de liquidacion.
 
-Este script depura el archivo consolidado de liquidación generado por consolidado_liquidacion.py
+Reglas aplicadas, en este orden:
+1. Eliminar filas totalmente duplicadas comparando todas las columnas.
+2. Conservar la ultima version cargada de cada archivo segun el historico.
 
-PASOS DE DEPURACIÓN:
-
-PASO 0 - Filtro por CIERRE DE REPORTES:
-  Elimina registros donde la columna "CIERRE DE REPORTES" tiene los valores "0" o "EXTEMPORANEOS"
-  Mantiene: vacío, "CIERRE DE MES", "RESOLUCION 017 DE 2012"
-
-PASO 1 - Filtro por columna 'duplicado':
-  Mantiene: vacío, "Versión más reciente"
-  Elimina: "Versión antigua", "sin información"
-
-PASO 2 - Eliminación de duplicados:
-  Recalcula duplicados según la columna "clave_duplicacion"
-  Elimina duplicados manteniendo solo 1 registro por cada clave_duplicacion
-
-ARCHIVOS GENERADOS:
-  - Archivo Excel depurado con timestamp
-  - Archivo Excel de estadísticas con razones de eliminación
-  - Archivo de log con detalle del proceso
-
-INTERFAZ:
-  - Ventana visual con barra de progreso y log de actividad en tiempo real
-  - Selección de archivo de entrada mediante interfaz gráfica
-  - Selección de carpeta de salida mediante interfaz gráfica
-
-Autor: Sistema de Consolidación
-Versión: 3.0
-Fecha: 2024-2026
+Los archivos sin informacion suficiente en el historico se conservan y quedan
+registrados como advertencia. La prioridad es no eliminar filas por suposicion.
 """
 
-import polars as pl
-import pandas as pd
-import os
+from __future__ import annotations
+
+import logging
+import queue
 import re
 import sys
-import queue
-import time
 import threading
 from datetime import datetime
 from pathlib import Path
-from typing import Dict, List
+from typing import Dict, List, Optional, Set, Tuple
+
+import pandas as pd
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk, scrolledtext
-import logging
+from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
 
 
-# ============================================================================
-# CONFIGURACIÓN DE LOGGING
-# ============================================================================
+APP_DIR = Path(__file__).resolve().parent
+RUTA_HISTORICO = APP_DIR / "config" / "REGISTRO HISTORICO DE REPORTES.xlsm"
+HOJA_HISTORICO = "REGISTRO HISTORICO DE REPORTES"
+
+COLUMNA_SOURCE = "Source.Name"
+COLUMNA_HISTORICO_ARCHIVO = "Archivo de liqidaci\u00f3n de leche cruda"
+COLUMNA_END_FECHA = "END - Fecha"
+COLUMNA_END_HORA = "END - Hora"
+COLUMNA_LITROS = "N\u00daMERO TOTAL DE LITROS COMPRADOS"
+
+PATRON_NOMBRE_RAIZ = re.compile(
+    r"^(?P<raiz>\d+-\d+-[^-]+-LIQUID-\d{4}-\d{2}-\d{2}-\d{4}-\d{2}-\d{2})",
+    re.IGNORECASE,
+)
+
+
 class GestorLogs:
-    """Gestiona la creación y escritura de logs"""
+    """Configura un log por ejecucion y permite mostrarlo en la interfaz."""
 
-    def __init__(self, directorio_salida: str):
+    def __init__(self, directorio_salida: str) -> None:
+        self.directorio_salida = Path(directorio_salida)
+        self.directorio_logs = self.directorio_salida / "logs"
+        self.directorio_logs.mkdir(parents=True, exist_ok=True)
+
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.archivo_log = os.path.join(directorio_salida, f"depuracion_log_{timestamp}.txt")
-
-        self.logger = logging.getLogger(f"depuracion_{timestamp}")
+        self.ruta_log = self.directorio_logs / f"depuracion_liquidacion_{timestamp}.log"
+        self.logger = logging.getLogger(f"depurador_liquidacion_{timestamp}")
         self.logger.setLevel(logging.INFO)
         self.logger.propagate = False
 
-        fmt = logging.Formatter('%(asctime)s - %(levelname)s - %(message)s')
+        formatter = logging.Formatter("%(asctime)s - %(levelname)s - %(message)s")
+        handler = logging.FileHandler(self.ruta_log, encoding="utf-8")
+        handler.setFormatter(formatter)
+        self.logger.handlers.clear()
+        self.logger.addHandler(handler)
 
-        fh = logging.FileHandler(self.archivo_log, encoding='utf-8')
-        fh.setLevel(logging.INFO)
-        fh.setFormatter(fmt)
+    def info(self, mensaje: str) -> None:
+        self.logger.info(mensaje)
 
-        ch = logging.StreamHandler(sys.stdout)
-        ch.setLevel(logging.INFO)
-        ch.setFormatter(fmt)
+    def warning(self, mensaje: str) -> None:
+        self.logger.warning(mensaje)
 
-        self.logger.addHandler(fh)
-        self.logger.addHandler(ch)
+    def error(self, mensaje: str) -> None:
+        self.logger.error(mensaje)
 
-        self.estadisticas = {
-            'registros_iniciales': 0,
-            'registros_eliminados_paso0': 0,
-            'registros_filtrados_paso0': 0,
-            'registros_eliminados_paso1': 0,
-            'registros_filtrados_paso1': 0,
-            'duplicados_encontrados': 0,
-            'duplicados_eliminados': 0,
-            'registros_finales': 0,
-            'total_filas_eliminadas': 0,
-            'litros_totales_iniciales': 0.0,
-            'litros_totales_finales': 0.0,
-            'litros_eliminados': 0.0,
-            'litros_eliminados_paso0': 0.0,
-            'litros_eliminados_paso1': 0.0,
-            'litros_eliminados_paso2': 0.0,
-        }
+    def leer_log(self) -> str:
+        for handler in self.logger.handlers:
+            handler.flush()
+        return self.ruta_log.read_text(encoding="utf-8")
 
-        self.registros_eliminados: List[Dict] = []
 
-    def agregar_registro_eliminado(self, registro: Dict):
-        self.registros_eliminados.append(registro)
-
-    def iniciar_procesamiento(self, archivo_entrada: str):
-        self.logger.info("=" * 80)
-        self.logger.info("SISTEMA DE DEPURACIÓN DE DATOS DE LIQUIDACIÓN")
-        self.logger.info("=" * 80)
-        self.logger.info(f"Archivo de entrada: {archivo_entrada}")
-        self.logger.info(f"Fecha/Hora inicio: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-        self.logger.info("=" * 80)
-
-    def finalizar_procesamiento(self):
-        e = self.estadisticas
-        self.logger.info("=" * 80)
-        self.logger.info("RESUMEN DE ESTADÍSTICAS")
-        self.logger.info("=" * 80)
-        self.logger.info(f"Registros iniciales:                     {e['registros_iniciales']:,}")
-        self.logger.info(f"Eliminados Paso 0 (CIERRE REPORTES):     {e['registros_eliminados_paso0']:,}")
-        self.logger.info(f"Registros después de Paso 0:             {e['registros_filtrados_paso0']:,}")
-        self.logger.info(f"Eliminados Paso 1 (Versión antigua):     {e['registros_eliminados_paso1']:,}")
-        self.logger.info(f"Registros después de Paso 1:             {e['registros_filtrados_paso1']:,}")
-        self.logger.info(f"Duplicados encontrados (Paso 2):         {e['duplicados_encontrados']:,}")
-        self.logger.info(f"Duplicados eliminados (Paso 2):          {e['duplicados_eliminados']:,}")
-        self.logger.info(f"Registros finales:                       {e['registros_finales']:,}")
-        self.logger.info(f"TOTAL filas eliminadas (todos los pasos):{e['total_filas_eliminadas']:,}")
-        self.logger.info("-" * 80)
-        self.logger.info(f"Litros iniciales:                        {e['litros_totales_iniciales']:,.2f}")
-        self.logger.info(f"Litros finales:                          {e['litros_totales_finales']:,.2f}")
-        self.logger.info(f"Litros eliminados (total):               {e['litros_eliminados']:,.2f}")
-        self.logger.info(f"  • Litros eliminados Paso 0:            {e['litros_eliminados_paso0']:,.2f}")
-        self.logger.info(f"  • Litros eliminados Paso 1:            {e['litros_eliminados_paso1']:,.2f}")
-        self.logger.info(f"  • Litros eliminados Paso 2:            {e['litros_eliminados_paso2']:,.2f}")
-        self.logger.info("=" * 80)
-        self.logger.info(f"Fecha/Hora fin: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}")
-        self.logger.info("=" * 80)
-
-
-# ============================================================================
-# VENTANA DE CONFIGURACIÓN PREVIA
-# ============================================================================
-class VentanaConfiguracion:
-    """
-    Ventana inicial de configuración.
-    Permite elegir si se excluyen o conservan los registros EXTEMPORANEOS.
-    """
-
-    def __init__(self, root: tk.Tk):
-        self.root = root
-        self.resultado = None  # None = cancelado, dict con opciones si aceptó
-
-        self.dialog = tk.Toplevel(root)
-        self.dialog.title("⚙️ Opciones de Depuración")
-        self.dialog.geometry("520x340")
-        self.dialog.resizable(False, False)
-        self.dialog.grab_set()
-        self.dialog.protocol("WM_DELETE_WINDOW", self._cancelar)
-
-        self.dialog.update_idletasks()
-        x = (self.dialog.winfo_screenwidth() // 2) - 260
-        y = (self.dialog.winfo_screenheight() // 2) - 170
-        self.dialog.geometry(f"520x340+{x}+{y}")
-
-        self._build_ui()
-
-    def _build_ui(self):
-        bg = "#f0f4f8"
-        self.dialog.configure(bg=bg)
-
-        # Título
-        tk.Label(
-            self.dialog,
-            text="Configuración de Depuración",
-            font=("Arial", 13, "bold"),
-            bg=bg, fg="#1a1a2e"
-        ).pack(pady=(18, 4))
-
-        tk.Label(
-            self.dialog,
-            text="Seleccione las opciones antes de iniciar el proceso:",
-            font=("Arial", 9), bg=bg, fg="#555"
-        ).pack(pady=(0, 14))
-
-        # ── Marco PASO 0 ──────────────────────────────────────────────────
-        frame_paso0 = tk.LabelFrame(
-            self.dialog,
-            text="  PASO 0 — Filtro CIERRE DE REPORTES  ",
-            font=("Arial", 9, "bold"),
-            bg=bg, fg="#1a1a2e",
-            padx=14, pady=10
-        )
-        frame_paso0.pack(fill=tk.X, padx=20, pady=(0, 10))
-
-        self.var_excluir_extemporaneos = tk.BooleanVar(value=True)
-
-        cb = tk.Checkbutton(
-            frame_paso0,
-            text="Excluir registros EXTEMPORANEOS (y valor '0')",
-            variable=self.var_excluir_extemporaneos,
-            font=("Arial", 10, "bold"),
-            bg=bg, fg="#c0392b",
-            activebackground=bg,
-            selectcolor="white",
-            command=self._actualizar_descripcion
-        )
-        cb.pack(anchor="w")
-
-        self.lbl_descripcion = tk.Label(
-            frame_paso0,
-            text="",
-            font=("Arial", 8),
-            bg=bg, fg="#444",
-            justify=tk.LEFT,
-            wraplength=460
-        )
-        self.lbl_descripcion.pack(anchor="w", pady=(4, 0))
-        self._actualizar_descripcion()
-
-        # ── Info adicional ────────────────────────────────────────────────
-        tk.Label(
-            self.dialog,
-            text="💡 Tip: Conserve los extemporáneos para cruce con FEDEGAN.",
-            font=("Arial", 8, "italic"),
-            bg=bg, fg="#2980b9"
-        ).pack(pady=(0, 14))
-
-        # ── Botones ───────────────────────────────────────────────────────
-        btn_frame = tk.Frame(self.dialog, bg=bg)
-        btn_frame.pack(pady=(0, 16))
-
-        tk.Button(
-            btn_frame,
-            text="✅  Continuar",
-            command=self._aceptar,
-            bg="#27ae60", fg="white",
-            font=("Arial", 10, "bold"),
-            padx=18, pady=7, relief=tk.FLAT, cursor="hand2"
-        ).pack(side=tk.LEFT, padx=8)
-
-        tk.Button(
-            btn_frame,
-            text="❌  Cancelar",
-            command=self._cancelar,
-            bg="#e74c3c", fg="white",
-            font=("Arial", 10, "bold"),
-            padx=18, pady=7, relief=tk.FLAT, cursor="hand2"
-        ).pack(side=tk.LEFT, padx=8)
-
-    def _actualizar_descripcion(self):
-        if self.var_excluir_extemporaneos.get():
-            txt = (
-                "✔ Se eliminarán los registros cuyo 'CIERRE DE REPORTES' sea '0' o "
-                "'EXTEMPORANEOS'. Use este modo para reportes a la Unidad (USPL)."
-            )
-            color = "#c0392b"
-        else:
-            txt = (
-                "✔ Se CONSERVARÁN los registros extemporáneos. Use este modo cuando necesite "
-                "cruzar con FEDEGAN o realizar análisis adicionales."
-            )
-            color = "#27ae60"
-        self.lbl_descripcion.config(text=txt, fg=color)
-
-    def _aceptar(self):
-        self.resultado = {
-            'excluir_extemporaneos': self.var_excluir_extemporaneos.get()
-        }
-        self.dialog.destroy()
-
-    def _cancelar(self):
-        self.resultado = None
-        self.dialog.destroy()
-
-    def esperar(self):
-        """Espera hasta que el usuario cierre el diálogo y devuelve el resultado."""
-        self.dialog.wait_window()
-        return self.resultado
-
-
-# ============================================================================
-# VENTANA DE PROGRESO
-# ============================================================================
-class VentanaDepuracion:
-    """Ventana de progreso con log de actividad en tiempo real"""
-
-    TOTAL_PASOS = 4  # Carga, Paso 0, Paso 1, Paso 2
-
-    def __init__(self, root: tk.Tk):
-        self.window = root
-        self.window.title("🔄 Depuración de Liquidación V3.0")
-        self.window.geometry("700x520")
-        self.window.resizable(False, False)
-
-        self.window.update_idletasks()
-        x = (self.window.winfo_screenwidth() // 2) - 350
-        y = (self.window.winfo_screenheight() // 2) - 260
-        self.window.geometry(f"700x520+{x}+{y}")
-
-        self.window.protocol("WM_DELETE_WINDOW", lambda: None)
-
-        self.update_queue = queue.Queue()
-        self.complete = False
-        self.error_ocurrido = False
-        self.start_time = time.time()
-
-        self._build_ui()
-        self.window.deiconify()
-        self.window.after(50, self._check_queue)
-
-    def _build_ui(self):
-        main_frame = tk.Frame(self.window, padx=20, pady=15, bg="#f5f5f5")
-        main_frame.pack(fill=tk.BOTH, expand=True)
-
-        tk.Label(
-            main_frame,
-            text="Depurando Datos de Liquidación",
-            font=("Arial", 14, "bold"),
-            bg="#f5f5f5"
-        ).pack(pady=(0, 12))
-
-        self.progress = ttk.Progressbar(
-            main_frame,
-            length=660,
-            mode='determinate',
-            maximum=self.TOTAL_PASOS
-        )
-        self.progress.pack()
-
-        self.paso_label = tk.Label(
-            main_frame,
-            text="Iniciando...",
-            font=("Arial", 10, "bold"),
-            bg="#f5f5f5"
-        )
-        self.paso_label.pack(pady=(5, 8))
-
-        stats_frame = tk.Frame(main_frame, bg="#f5f5f5")
-        stats_frame.pack(pady=(0, 8), fill=tk.X)
-        stats_frame.columnconfigure(0, weight=1)
-        stats_frame.columnconfigure(1, weight=1)
-        stats_frame.columnconfigure(2, weight=1)
-
-        self.stat_iniciales = self._crear_stat(stats_frame, "📊 Iniciales", "—", 0, 0)
-        self.stat_eliminados = self._crear_stat(stats_frame, "🗑️ Eliminados", "—", 0, 1)
-        self.stat_finales = self._crear_stat(stats_frame, "✅ Finales", "—", 0, 2)
-
-        paso_frame = tk.LabelFrame(
-            main_frame, text="Paso Actual",
-            font=("Arial", 9, "bold"), padx=10, pady=4, bg="#f5f5f5"
-        )
-        paso_frame.pack(fill=tk.X, pady=(0, 5))
-
-        self.paso_actual_label = tk.Label(
-            paso_frame, text="Preparando...",
-            font=("Arial", 8), anchor="w", wraplength=640, bg="#f5f5f5"
-        )
-        self.paso_actual_label.pack(fill=tk.X)
-
-        log_frame = tk.LabelFrame(
-            main_frame, text="Log de Actividad",
-            font=("Arial", 9, "bold"), padx=5, pady=5, bg="#f5f5f5"
-        )
-        log_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 5))
-
-        self.log_text = scrolledtext.ScrolledText(
-            log_frame, height=10, width=82,
-            font=("Courier New", 8),
-            bg="#2d2d2d", fg="#00ff00",
-            wrap=tk.WORD, state=tk.DISABLED
-        )
-        self.log_text.pack(fill=tk.BOTH, expand=True)
-
-        self.boton_cerrar = tk.Button(
-            main_frame,
-            text="⏳ Procesando...",
-            command=self._cerrar,
-            bg="#999999", fg="white",
-            font=("Arial", 10, "bold"),
-            padx=20, pady=8,
-            state=tk.DISABLED
-        )
-        self.boton_cerrar.pack(fill=tk.X)
-
-    def _crear_stat(self, parent, label, value, row, col):
-        frame = tk.Frame(parent, relief=tk.RIDGE, borderwidth=1, padx=8, pady=8, bg="white")
-        frame.grid(row=row, column=col, padx=5, pady=5, sticky="nsew")
-        tk.Label(frame, text=label, font=("Arial", 8), fg="#666", bg="white").pack()
-        val_widget = tk.Label(frame, text=value, font=("Arial", 11, "bold"), bg="white")
-        val_widget.pack()
-        return val_widget
-
-    def _check_queue(self):
-        try:
-            while True:
-                msg = self.update_queue.get_nowait()
-                tipo = msg['type']
-
-                if tipo == 'log':
-                    self._agregar_log(msg['mensaje'])
-                elif tipo == 'paso':
-                    self._actualizar_paso(msg['paso_num'], msg['paso_nombre'], msg['mensaje'])
-                    if msg.get('stats'):
-                        self._actualizar_stats(msg['stats'])
-                elif tipo == 'complete':
-                    self.complete = True
-                    self._on_completado(msg)
-                    return
-                elif tipo == 'error':
-                    self.error_ocurrido = True
-                    self._on_error(msg['mensaje'])
-                    return
-        except queue.Empty:
-            pass
-
-        if not self.complete and not self.error_ocurrido:
-            self.window.after(50, self._check_queue)
-
-    def _actualizar_paso(self, paso_num, paso_nombre, mensaje):
-        self.progress['value'] = paso_num
-        pct = int((paso_num / self.TOTAL_PASOS) * 100)
-        self.paso_label.config(text=f"Paso {paso_num}/{self.TOTAL_PASOS} — {pct}% completado")
-        self.paso_actual_label.config(text=paso_nombre)
-        ts = time.strftime("%H:%M:%S")
-        self._agregar_log(f"[{ts}] ▶ {mensaje}")
-        self.window.update_idletasks()
-
-    def _actualizar_stats(self, stats: dict):
-        if 'iniciales' in stats:
-            self.stat_iniciales.config(text=f"{stats['iniciales']:,}")
-        if 'eliminados' in stats:
-            self.stat_eliminados.config(text=f"{stats['eliminados']:,}")
-        if 'finales' in stats:
-            self.stat_finales.config(text=f"{stats['finales']:,}")
-
-    def _agregar_log(self, texto: str):
-        self.log_text.config(state=tk.NORMAL)
-        self.log_text.insert(tk.END, texto + "\n")
-        self.log_text.see(tk.END)
-        self.log_text.config(state=tk.DISABLED)
-
-    def _on_completado(self, msg: dict):
-        elapsed = int(time.time() - self.start_time)
-        mins, secs = divmod(elapsed, 60)
-        ts = time.strftime("%H:%M:%S")
-        self._agregar_log(f"\n[{ts}] ✅ PROCESO COMPLETADO en {mins}m {secs}s")
-        self.progress['value'] = self.TOTAL_PASOS
-        self.paso_label.config(text="✅ Depuración completada exitosamente")
-        self.boton_cerrar.config(text="✅ Cerrar", bg="#4CAF50", state=tk.NORMAL)
-        self._mostrar_resumen(msg)
-
-    def _on_error(self, mensaje: str):
-        ts = time.strftime("%H:%M:%S")
-        self._agregar_log(f"\n[{ts}] ❌ ERROR: {mensaje}")
-        self.paso_label.config(text="❌ Error durante la depuración")
-        self.boton_cerrar.config(text="❌ Cerrar", bg="#f44336", state=tk.NORMAL)
-        messagebox.showerror("Error", f"❌ Error durante la depuración:\n\n{mensaje}", parent=self.window)
-
-    def _mostrar_resumen(self, msg: dict):
-        s = msg['stats']
-        mensaje = (
-            f"✅ DEPURACIÓN COMPLETADA\n\n"
-            f"📊 ESTADÍSTICAS:\n"
-            f"  • Registros iniciales: {s['registros_iniciales']:,}\n"
-            f"  • Eliminados Paso 0 (CIERRE REPORTES): {s['registros_eliminados_paso0']:,}\n"
-            f"  • Eliminados Paso 1 (Versión antigua): {s['registros_eliminados_paso1']:,}\n"
-            f"  • Duplicados eliminados Paso 2: {s['duplicados_eliminados']:,}\n"
-            f"  • TOTAL filas eliminadas: {s['total_filas_eliminadas']:,}\n"
-            f"  • Registros finales: {s['registros_finales']:,}\n\n"
-            f"🥛 LITROS:\n"
-            f"  • Litros iniciales: {s['litros_totales_iniciales']:,.2f}\n"
-            f"  • Litros finales: {s['litros_totales_finales']:,.2f}\n"
-            f"  • Litros eliminados (total): {s['litros_eliminados']:,.2f}\n"
-            f"    - Paso 0: {s['litros_eliminados_paso0']:,.2f}\n"
-            f"    - Paso 1: {s['litros_eliminados_paso1']:,.2f}\n"
-            f"    - Paso 2: {s['litros_eliminados_paso2']:,.2f}\n\n"
-            f"📁 ARCHIVOS GENERADOS:\n"
-            f"  • Datos depurados: {os.path.basename(msg['ruta_depurado'])}\n"
-            f"  • Estadísticas: {os.path.basename(msg['ruta_estadisticas'])}\n"
-            f"  • Log: {os.path.basename(msg['ruta_log'])}\n"
-        )
-        messagebox.showinfo("Depuración Completada", mensaje, parent=self.window)
-
-    def _cerrar(self):
-        try:
-            self.window.quit()
-            self.window.destroy()
-        except Exception:
-            pass
-
-    # ── Métodos para llamar desde el hilo worker ──────────────────────────
-
-    def log(self, mensaje: str):
-        self.update_queue.put({'type': 'log', 'mensaje': mensaje})
-
-    def actualizar_paso(self, paso_num: int, paso_nombre: str, mensaje: str, stats: dict = None):
-        self.update_queue.put({
-            'type': 'paso',
-            'paso_num': paso_num,
-            'paso_nombre': paso_nombre,
-            'mensaje': mensaje,
-            'stats': stats,
-        })
-
-    def marcar_completado(self, stats: dict, ruta_depurado: str, ruta_estadisticas: str, ruta_log: str):
-        self.update_queue.put({
-            'type': 'complete',
-            'stats': stats,
-            'ruta_depurado': ruta_depurado,
-            'ruta_estadisticas': ruta_estadisticas,
-            'ruta_log': ruta_log,
-        })
-
-    def marcar_error(self, mensaje: str):
-        self.update_queue.put({'type': 'error', 'mensaje': mensaje})
-
-
-# ============================================================================
-# CLASE PRINCIPAL: DEPURADOR DE LIQUIDACIÓN
-# ============================================================================
 class DepuradorLiquidacion:
-    """Clase principal para depurar datos de liquidación"""
+    """Aplica las reglas de depuracion y genera trazabilidad de cada descarte."""
 
-    def __init__(self, gestor_logs: GestorLogs):
-        self.gestor_logs = gestor_logs
-        self.columna_litros = "NÚMERO TOTAL DE LITROS COMPRADOS"
-        self.columna_duplicado = "duplicado"
-        self.columna_clave = "clave_duplicacion"
-        self.columna_cierre = "CIERRE DE REPORTES"
-
-    def cargar_archivo(self, ruta_archivo: str) -> pl.DataFrame:
-        """Carga el archivo Excel y valida columnas requeridas"""
-        self.gestor_logs.logger.info(f"Cargando archivo: {os.path.basename(ruta_archivo)}")
-
-        try:
-            df = pl.read_excel(ruta_archivo)
-
-            self.gestor_logs.estadisticas['registros_iniciales'] = len(df)
-            self.gestor_logs.estadisticas['litros_totales_iniciales'] = float(
-                df[self.columna_litros].sum() if self.columna_litros in df.columns else 0.0
-            )
-            self.gestor_logs.logger.info(f"✓ Archivo cargado: {len(df):,} registros")
-
-            columnas_requeridas = [self.columna_duplicado, self.columna_clave, self.columna_litros]
-            columnas_faltantes = [c for c in columnas_requeridas if c not in df.columns]
-            if columnas_faltantes:
-                raise ValueError(f"Faltan columnas requeridas: {', '.join(columnas_faltantes)}")
-
-            return df
-        except Exception as e:
-            self.gestor_logs.logger.error(f"✗ Error al cargar archivo: {str(e)}")
-            raise
-
-    def paso0_filtrar_cierre_reportes(self, df: pl.DataFrame) -> pl.DataFrame:
-        """
-        PASO 0: Filtra registros según columna 'CIERRE DE REPORTES'
-        Elimina: "0" y "EXTEMPORANEOS" (columna tratada como texto)
-        Mantiene: vacío, "CIERRE DE MES", "RESOLUCION 017 DE 2012"
-        """
-        self.gestor_logs.logger.info("\n" + "=" * 80)
-        self.gestor_logs.logger.info("PASO 0: FILTRADO POR COLUMNA 'CIERRE DE REPORTES'")
-        self.gestor_logs.logger.info("=" * 80)
-
-        if self.columna_cierre not in df.columns:
-            self.gestor_logs.logger.warning(
-                f"Columna '{self.columna_cierre}' no encontrada — se omite Paso 0"
-            )
-            self.gestor_logs.estadisticas['registros_eliminados_paso0'] = 0
-            self.gestor_logs.estadisticas['registros_filtrados_paso0'] = len(df)
-            return df
-
-        # Convertir toda la columna a texto para comparación uniforme
-        df = df.with_columns([
-            pl.col(self.columna_cierre).cast(pl.Utf8).alias(self.columna_cierre)
-        ])
-
-        valores_eliminar = ["0", "EXTEMPORANEOS"]
-        mask_eliminar = pl.col(self.columna_cierre).is_in(valores_eliminar)
-        df_eliminar = df.filter(mask_eliminar)
-
-        if len(df_eliminar) > 0:
-            self.gestor_logs.logger.info(f"Registros a eliminar: {len(df_eliminar):,}")
-
-            for row in df_eliminar.to_dicts():
-                litros = float(row.get(self.columna_litros) or 0)
-                self.gestor_logs.agregar_registro_eliminado({
-                    'paso': 0,
-                    'razon_eliminacion': f"CIERRE DE REPORTES = \"{row.get(self.columna_cierre, 'N/A')}\"",
-                    'archivo_eliminado': str(row.get('Source.Name', '')),
-                    'archivo_que_quedo': '',
-                    'clave_duplicacion': row.get(self.columna_clave, ''),
-                    'litros_eliminados': litros,
-                    'litros_archivo_que_quedo': 0.0,
-                    'valor_columna_duplicado': str(row.get(self.columna_duplicado, '')),
-                })
-
-            litros_elim = float(df_eliminar[self.columna_litros].sum() or 0)
-            self.gestor_logs.estadisticas['litros_eliminados_paso0'] = litros_elim
-            self.gestor_logs.logger.info(f"Litros eliminados en paso 0: {litros_elim:,.2f}")
-        else:
-            self.gestor_logs.logger.info("No se encontraron registros con valores a eliminar en Paso 0")
-
-        df_filtrado = df.filter(~mask_eliminar)
-        self.gestor_logs.estadisticas['registros_eliminados_paso0'] = len(df_eliminar)
-        self.gestor_logs.estadisticas['registros_filtrados_paso0'] = len(df_filtrado)
-        self.gestor_logs.logger.info(f"✓ Registros después del filtro paso 0: {len(df_filtrado):,}")
-
-        return df_filtrado
-
-    def paso1_filtrar_por_duplicado(self, df: pl.DataFrame) -> pl.DataFrame:
-        """
-        PASO 1: Filtra registros según columna 'duplicado'
-        Mantiene: vacío, "Versión más reciente"
-        Elimina: "Versión antigua", "sin información"
-        """
-        self.gestor_logs.logger.info("\n" + "=" * 80)
-        self.gestor_logs.logger.info("PASO 1: FILTRADO POR COLUMNA 'duplicado'")
-        self.gestor_logs.logger.info("=" * 80)
-
-        valores_mantener = [None, "", "Versión más reciente"]
-        mask_eliminar = (
-            ~df[self.columna_duplicado].is_in(valores_mantener) &
-            df[self.columna_duplicado].is_not_null()
-        )
-        df_eliminar = df.filter(mask_eliminar)
-
-        if len(df_eliminar) > 0:
-            self.gestor_logs.logger.info(f"Registros a eliminar: {len(df_eliminar):,}")
-
-            # Convertir a pandas para identificar el archivo de reemplazo por grupo
-            df_pd = df.to_pandas()
-            df_pd['_base_key'] = df_pd['Source.Name'].astype(str).apply(
-                lambda x: self._extraer_base_key(x)
-            )
-
-            # Litros y filas totales por archivo (Source.Name) en el df completo
-            litros_por_fuente = (
-                df_pd.groupby('Source.Name')[self.columna_litros]
-                .sum()
-                .to_dict()
-            )
-            filas_por_fuente = df_pd.groupby('Source.Name').size().to_dict()
-
-            # Mapa: clave_base → Source.Name del archivo "Versión más reciente"
-            recientes = df_pd[df_pd[self.columna_duplicado] == "Versión más reciente"]
-            mapa_reciente = (
-                recientes.groupby('_base_key')['Source.Name'].first().to_dict()
-                if not recientes.empty else {}
-            )
-
-            # Registrar cada fila eliminada con su archivo de reemplazo
-            df_elim_pd = df_pd[
-                df_pd[self.columna_duplicado].notna() &
-                ~df_pd[self.columna_duplicado].isin(["", "Versión más reciente"])
-            ]
-
-            litros_total_elim = 0.0
-            for _, row in df_elim_pd.iterrows():
-                litros = float(row.get(self.columna_litros) or 0)
-                base_key = row['_base_key']
-                archivo_quedo = str(mapa_reciente.get(base_key, ''))
-                litros_quedo = float(litros_por_fuente.get(archivo_quedo, 0) or 0)
-                filas_quedo = int(filas_por_fuente.get(archivo_quedo, 0))
-                self.gestor_logs.agregar_registro_eliminado({
-                    'paso': 1,
-                    'razon_eliminacion': str(row.get(self.columna_duplicado, 'N/A')),
-                    'archivo_eliminado': str(row.get('Source.Name', '')),
-                    'archivo_que_quedo': archivo_quedo,
-                    'clave_duplicacion': row.get(self.columna_clave, ''),
-                    'litros_eliminados': litros,
-                    'litros_archivo_que_quedo': litros_quedo,
-                    'filas_archivo_que_quedo': filas_quedo,
-                    'valor_columna_duplicado': str(row.get(self.columna_duplicado, '')),
-                })
-                litros_total_elim += litros
-
-            self.gestor_logs.estadisticas['litros_eliminados_paso1'] = litros_total_elim
-            self.gestor_logs.logger.info(f"Litros eliminados en paso 1: {litros_total_elim:,.2f}")
-
-        df_filtrado = df.filter(~mask_eliminar)
-        self.gestor_logs.estadisticas['registros_eliminados_paso1'] = len(df_eliminar)
-        self.gestor_logs.estadisticas['registros_filtrados_paso1'] = len(df_filtrado)
-        self.gestor_logs.logger.info(f"✓ Registros después del filtro paso 1: {len(df_filtrado):,}")
-
-        return df_filtrado
-
-    def paso2_eliminar_duplicados(self, df: pl.DataFrame) -> pl.DataFrame:
-        """
-        PASO 2: Recalcula y elimina duplicados según 'clave_duplicacion'
-        Mantiene solo el primer registro de cada clave_duplicacion
-        """
-        self.gestor_logs.logger.info("\n" + "=" * 80)
-        self.gestor_logs.logger.info("PASO 2: ELIMINACIÓN DE DUPLICADOS POR CLAVE")
-        self.gestor_logs.logger.info("=" * 80)
-
-        duplicados_antes = len(df) - df[self.columna_clave].n_unique()
-        self.gestor_logs.estadisticas['duplicados_encontrados'] = duplicados_antes
-
-        if duplicados_antes > 0:
-            self.gestor_logs.logger.info(f"Duplicados encontrados: {duplicados_antes:,}")
-
-            df = df.with_columns([
-                pl.col(self.columna_clave)
-                  .rank(method="ordinal")
-                  .over(self.columna_clave)
-                  .alias("_rank_duplicado")
-            ])
-
-            df_duplicados = df.filter(pl.col("_rank_duplicado") > 1)
-            df_keepers = df.filter(pl.col("_rank_duplicado") == 1)
-
-            # Construir lookup: clave → (Source.Name, litros) del registro que se conserva
-            keepers_pd = df_keepers.select([
-                self.columna_clave, 'Source.Name', self.columna_litros
-            ]).to_pandas().drop_duplicates(subset=self.columna_clave)
-            mapa_keeper_source = keepers_pd.set_index(self.columna_clave)['Source.Name'].to_dict()
-            mapa_keeper_litros = keepers_pd.set_index(self.columna_clave)[self.columna_litros].to_dict()
-
-            litros_total_elim = 0.0
-            for row in df_duplicados.to_dicts():
-                litros = float(row.get(self.columna_litros) or 0)
-                clave = row.get(self.columna_clave, '')
-                archivo_quedo = str(mapa_keeper_source.get(clave, ''))
-                litros_quedo = float(mapa_keeper_litros.get(clave, 0) or 0)
-                self.gestor_logs.agregar_registro_eliminado({
-                    'paso': 2,
-                    'razon_eliminacion': 'Duplicado según clave_duplicacion',
-                    'archivo_eliminado': str(row.get('Source.Name', '')),
-                    'archivo_que_quedo': archivo_quedo,
-                    'clave_duplicacion': clave,
-                    'litros_eliminados': litros,
-                    'litros_archivo_que_quedo': litros_quedo,
-                    'valor_columna_duplicado': str(row.get(self.columna_duplicado, '')),
-                })
-                litros_total_elim += litros
-
-            self.gestor_logs.estadisticas['duplicados_eliminados'] = len(df_duplicados)
-            self.gestor_logs.estadisticas['litros_eliminados_paso2'] = litros_total_elim
-            self.gestor_logs.logger.info(f"Litros eliminados por duplicados: {litros_total_elim:,.2f}")
-
-            df_sin_duplicados = df.filter(pl.col("_rank_duplicado") == 1).drop("_rank_duplicado")
-            self.gestor_logs.logger.info(f"✓ Registros después de eliminar duplicados: {len(df_sin_duplicados):,}")
-            return df_sin_duplicados
-        else:
-            self.gestor_logs.logger.info("✓ No se encontraron duplicados")
-            return df
-
-    def _extraer_base_key(self, source_name: str) -> str:
-        """
-        Extrae la clave base del nombre del archivo:
-        NIT-DIVIPOLA-CODUSP-LIQUID-YYYY-MM-DD-YYYY-MM-DD
-
-        Si la tercera parte tiene caracteres especiales (ej: 00011¿) la regex
-        principal falla. En ese caso se usa el fallback que elimina el timestamp
-        HH_MM_SS al final, que es la misma lógica del consolidador.
-        """
-        nombre = os.path.basename(source_name.strip())
-        # La tercera parte usa [^-]* para tolerar caracteres especiales (ej: 00011¿)
-        patron = r'^(\d+)-(\d+)-(\d+[^-]*)-([A-Z]+)-(\d{4}-\d{2}-\d{2})-(\d{4}-\d{2}-\d{2})'
-        match = re.match(patron, nombre)
-        if match:
-            return match.group(0)
-        # Fallback: quitar el timestamp HH_MM_SS.xlsx y el separador anterior
-        # Ej: 890903711-05001-00011¿-LIQUID-2026-02-01-2026-02-28-21_47_51.xlsx
-        #  → 890903711-05001-00011¿-LIQUID-2026-02-01-2026-02-28
-        return re.sub(r'[-_]\d{1,2}_\d{1,2}_\d{1,2}\.xlsx$', '', nombre)
-
-    def generar_archivo_depurado(self, df: pl.DataFrame, directorio_salida: str, periodo: str = "") -> str:
-        """Genera el archivo Excel depurado"""
-        self.gestor_logs.logger.info("\n" + "=" * 80)
-        self.gestor_logs.logger.info("GENERANDO ARCHIVO DEPURADO")
-        self.gestor_logs.logger.info("=" * 80)
-
-        e = self.gestor_logs.estadisticas
-        e['registros_finales'] = len(df)
-        e['litros_totales_finales'] = float(df[self.columna_litros].sum())
-        e['litros_eliminados'] = e['litros_totales_iniciales'] - e['litros_totales_finales']
-        e['total_filas_eliminadas'] = (
-            e['registros_eliminados_paso0'] +
-            e['registros_eliminados_paso1'] +
-            e['duplicados_eliminados']
-        )
-
-        timestamp = datetime.now().strftime("%d_%m_%Y")
-        sufijo = f"_{periodo}" if periodo else ""
-        nombre_archivo = f"datos_depurados_LIQUIDACION{sufijo}_{timestamp}.xlsx"
-        ruta_salida = os.path.join(directorio_salida, nombre_archivo)
-
-        df.to_pandas().to_excel(ruta_salida, sheet_name="Datos Depurados", index=False)
-        self.gestor_logs.logger.info(f"✓ Archivo depurado generado: {ruta_salida}")
-        return ruta_salida
-
-    def generar_archivo_estadisticas(self, directorio_salida: str, periodo: str = "") -> str:
-        """Genera el archivo Excel de estadísticas con registros eliminados"""
-        self.gestor_logs.logger.info("\n" + "=" * 80)
-        self.gestor_logs.logger.info("GENERANDO ARCHIVO DE ESTADÍSTICAS")
-        self.gestor_logs.logger.info("=" * 80)
-
-        timestamp = datetime.now().strftime("%d_%m_%Y")
-        sufijo = f"_{periodo}" if periodo else ""
-        nombre_archivo = f"estadisticas_depuracion{sufijo}_{timestamp}.xlsx"
-        ruta_salida = os.path.join(directorio_salida, nombre_archivo)
-
-        e = self.gestor_logs.estadisticas
-        df_resumen = pd.DataFrame([
-            {'Métrica': 'Registros iniciales',                                               'Valor': e['registros_iniciales']},
-            {'Métrica': '---',                                                               'Valor': '---'},
-            {'Métrica': 'Registros eliminados (Paso 0: CIERRE DE REPORTES)',                 'Valor': e['registros_eliminados_paso0']},
-            {'Métrica': 'Registros después de Paso 0',                                       'Valor': e['registros_filtrados_paso0']},
-            {'Métrica': 'Registros eliminados (Paso 1: Versión antigua / sin información)',  'Valor': e['registros_eliminados_paso1']},
-            {'Métrica': 'Registros después de Paso 1',                                       'Valor': e['registros_filtrados_paso1']},
-            {'Métrica': 'Duplicados encontrados (Paso 2)',                                   'Valor': e['duplicados_encontrados']},
-            {'Métrica': 'Duplicados eliminados (Paso 2)',                                    'Valor': e['duplicados_eliminados']},
-            {'Métrica': 'Registros finales',                                                 'Valor': e['registros_finales']},
-            {'Métrica': 'TOTAL filas eliminadas (todos los pasos)',                          'Valor': e['total_filas_eliminadas']},
-            {'Métrica': '---',                                                               'Valor': '---'},
-            {'Métrica': 'Litros iniciales',                                                  'Valor': round(e['litros_totales_iniciales'], 2)},
-            {'Métrica': 'Litros finales',                                                    'Valor': round(e['litros_totales_finales'], 2)},
-            {'Métrica': 'Litros eliminados (total)',                                         'Valor': round(e['litros_eliminados'], 2)},
-            {'Métrica': '  • Litros eliminados Paso 0',                                     'Valor': round(e['litros_eliminados_paso0'], 2)},
-            {'Métrica': '  • Litros eliminados Paso 1 (Versión antigua)',                   'Valor': round(e['litros_eliminados_paso1'], 2)},
-            {'Métrica': '  • Litros eliminados Paso 2 (duplicados)',                        'Valor': round(e['litros_eliminados_paso2'], 2)},
-        ])
-
-        # Construir DataFrame de registros eliminados con columnas estandarizadas
-        df_eliminados = (
-            pd.DataFrame(self.gestor_logs.registros_eliminados)
-            if self.gestor_logs.registros_eliminados
-            else pd.DataFrame()
-        )
-
-        # Hoja "Detalle Paso 1": resumen a nivel de archivo eliminado vs archivo que quedó
-        df_detalle_paso1 = pd.DataFrame()
-        if not df_eliminados.empty and 'paso' in df_eliminados.columns:
-            paso1 = df_eliminados[df_eliminados['paso'] == 1].copy()
-            if not paso1.empty:
-                agg_dict = {
-                    'filas_eliminadas': ('litros_eliminados', 'count'),
-                    'litros_filas_eliminadas': ('litros_eliminados', 'sum'),
-                    'litros_archivo_que_quedo': ('litros_archivo_que_quedo', 'first'),
-                }
-                if 'filas_archivo_que_quedo' in paso1.columns:
-                    agg_dict['filas_archivo_que_quedo'] = ('filas_archivo_que_quedo', 'first')
-
-                df_detalle_paso1 = (
-                    paso1.groupby(['archivo_eliminado', 'archivo_que_quedo'], sort=False)
-                    .agg(**agg_dict)
-                    .reset_index()
-                    .rename(columns={
-                        'archivo_eliminado': 'Archivo eliminado (Versión antigua)',
-                        'archivo_que_quedo': 'Archivo que quedó (Versión más reciente)',
-                        'filas_eliminadas': 'Filas eliminadas',
-                        'litros_filas_eliminadas': 'Litros de filas eliminadas',
-                        'litros_archivo_que_quedo': 'Litros del archivo que quedó',
-                        'filas_archivo_que_quedo': 'Filas del archivo que quedó',
-                    })
-                )
-                # Reordenar columnas para que queden juntas las del archivo que quedó
-                cols_base = ['Archivo eliminado (Versión antigua)', 'Archivo que quedó (Versión más reciente)',
-                             'Filas eliminadas', 'Litros de filas eliminadas']
-                cols_quedo = [c for c in ['Filas del archivo que quedó', 'Litros del archivo que quedó']
-                              if c in df_detalle_paso1.columns]
-                df_detalle_paso1 = df_detalle_paso1[cols_base + cols_quedo]
-
-        with pd.ExcelWriter(ruta_salida, engine='xlsxwriter') as writer:
-            df_resumen.to_excel(writer, sheet_name="Resumen", index=False)
-            self.gestor_logs.logger.info("   ✓ Hoja Resumen generada")
-
-            if not df_detalle_paso1.empty:
-                df_detalle_paso1.to_excel(writer, sheet_name="Detalle Paso 1", index=False)
-                self.gestor_logs.logger.info(
-                    f"   ✓ Hoja Detalle Paso 1: {len(df_detalle_paso1)} grupo(s) de archivos"
-                )
-
-            if not df_eliminados.empty:
-                # Ordenar columnas para mejor lectura
-                cols_orden = [
-                    'paso', 'razon_eliminacion', 'archivo_eliminado', 'archivo_que_quedo',
-                    'clave_duplicacion', 'litros_eliminados', 'filas_archivo_que_quedo',
-                    'litros_archivo_que_quedo', 'valor_columna_duplicado',
-                ]
-                cols_presentes = [c for c in cols_orden if c in df_eliminados.columns]
-                cols_extra = [c for c in df_eliminados.columns if c not in cols_presentes]
-                df_eliminados[cols_presentes + cols_extra].to_excel(
-                    writer, sheet_name="Registros Eliminados", index=False
-                )
-                self.gestor_logs.logger.info(f"   ✓ Hoja Registros Eliminados: {len(df_eliminados):,} filas")
-
-        self.gestor_logs.logger.info(f"✓ Archivo de estadísticas generado: {ruta_salida}")
-        return ruta_salida
-
-
-# ============================================================================
-# ORQUESTADOR PRINCIPAL
-# ============================================================================
-class OrquestadorDepuracion:
-    """Orquesta el proceso completo de depuración"""
-
-    def __init__(self):
-        self.gestor_logs = None
-        self.depurador = None
+    def __init__(
+        self,
+        gestor_logs: GestorLogs,
+        ruta_historico: Path = RUTA_HISTORICO,
+    ) -> None:
+        self.logs = gestor_logs
+        self.ruta_historico = Path(ruta_historico)
+        self.estadisticas: Dict[str, object] = {}
+        self.duplicados_exactos = pd.DataFrame()
+        self.filas_archivos_viejos = pd.DataFrame()
+        self.revision_archivos = pd.DataFrame()
+        self.advertencias: List[str] = []
 
     @staticmethod
-    def extraer_periodo_nombre(nombre_archivo: str) -> str:
-        """Extrae el periodo del nombre del archivo consolidado."""
-        nombre_sin_ext = Path(nombre_archivo).stem
-        patron = re.compile(r'CONSOLIDADO_LIQUIDACION_(.+?)_DATOS_', re.IGNORECASE)
-        match = patron.search(nombre_sin_ext)
-        if match:
-            return match.group(1).strip()
-        return ""
+    def _texto(valor: object) -> str:
+        if valor is None or pd.isna(valor):
+            return ""
+        return str(valor).strip()
 
-    def _ejecutar_proceso(self, archivo_entrada: str, directorio_salida: str,
-                          ventana: VentanaDepuracion, excluir_extemporaneos: bool = True):
-        """Ejecuta el proceso completo de depuración en un hilo separado"""
-        try:
-            nombre_base = os.path.basename(archivo_entrada)
-            periodo = self.extraer_periodo_nombre(nombre_base)
+    @classmethod
+    def limpiar_nombre_archivo(cls, valor: object) -> str:
+        nombre = cls._texto(valor).replace("\\", "/")
+        return nombre.rsplit("/", 1)[-1].strip()
 
-            self.gestor_logs = GestorLogs(directorio_salida)
-            self.gestor_logs.iniciar_procesamiento(archivo_entrada)
-            self.depurador = DepuradorLiquidacion(self.gestor_logs)
+    @classmethod
+    def clave_archivo(cls, valor: object) -> str:
+        return cls.limpiar_nombre_archivo(valor).casefold()
 
-            # ── Carga ──────────────────────────────────────────────────────
-            ventana.actualizar_paso(1, f"Cargando: {nombre_base}",
-                                    "Cargando archivo de entrada...")
-            df = self.depurador.cargar_archivo(archivo_entrada)
-            n_inicial = len(df)
-            ventana.log(f"  ✓ Registros cargados: {n_inicial:,}")
-            ventana.actualizar_paso(1, f"Archivo cargado — {n_inicial:,} registros",
-                                    f"Archivo cargado: {n_inicial:,} registros",
-                                    stats={'iniciales': n_inicial})
+    @classmethod
+    def extraer_nombre_raiz(cls, valor: object) -> str:
+        nombre = cls.limpiar_nombre_archivo(valor)
+        coincidencia = PATRON_NOMBRE_RAIZ.match(nombre)
+        if not coincidencia:
+            return ""
+        return coincidencia.group("raiz")
 
-            # ── PASO 0: CIERRE DE REPORTES ─────────────────────────────────
-            if excluir_extemporaneos:
-                ventana.actualizar_paso(2, "PASO 0: Filtro CIERRE DE REPORTES",
-                                        "PASO 0: Eliminando registros con '0' y 'EXTEMPORANEOS'...")
-                df_paso0 = self.depurador.paso0_filtrar_cierre_reportes(df)
-                elim_0 = n_inicial - len(df_paso0)
-                ventana.log(f"  ✓ Eliminados: {elim_0:,}  |  Restantes: {len(df_paso0):,}")
-                ventana.actualizar_paso(2, f"PASO 0 completado — {elim_0:,} registros eliminados",
-                                        f"PASO 0 completado — {elim_0:,} registros eliminados",
-                                        stats={'eliminados': elim_0})
-            else:
-                ventana.actualizar_paso(2, "PASO 0: OMITIDO (extemporáneos conservados)",
-                                        "PASO 0: Omitido — se conservan todos los registros extemporáneos.")
-                df_paso0 = df
-                elim_0 = 0
-                # Sincronizar estadísticas para que el resumen sea coherente
-                self.gestor_logs.estadisticas['registros_eliminados_paso0'] = 0
-                self.gestor_logs.estadisticas['registros_filtrados_paso0'] = len(df)
-                self.gestor_logs.estadisticas['litros_eliminados_paso0'] = 0.0
-                ventana.log("  ℹ️  Paso 0 omitido: extemporáneos conservados para cruce con FEDEGAN.")
+    @staticmethod
+    def _parsear_fecha_hora(fecha: object, hora: object) -> pd.Timestamp:
+        texto_fecha = DepuradorLiquidacion._texto(fecha)
+        texto_hora = DepuradorLiquidacion._texto(hora)
+        if not texto_fecha or not texto_hora:
+            return pd.NaT
 
-            # ── PASO 1: FILTRO DUPLICADO ───────────────────────────────────
-            ventana.actualizar_paso(3, "PASO 1: Filtro por columna 'duplicado'",
-                                    "PASO 1: Filtrando por columna 'duplicado'...")
-            df_paso1 = self.depurador.paso1_filtrar_por_duplicado(df_paso0)
-            elim_1 = len(df_paso0) - len(df_paso1)
-            ventana.log(f"  ✓ Eliminados: {elim_1:,}  |  Restantes: {len(df_paso1):,}")
-            ventana.actualizar_paso(3, f"PASO 1 completado — {elim_1:,} registros eliminados",
-                                    f"PASO 1 completado — {elim_1:,} registros eliminados")
+        fecha_parseada = pd.to_datetime(texto_fecha, errors="coerce")
+        if pd.isna(fecha_parseada):
+            return pd.NaT
+        fecha_base = fecha_parseada.normalize()
 
-            # ── PASO 2: DUPLICADOS ─────────────────────────────────────────
-            ventana.actualizar_paso(4, "PASO 2: Eliminando duplicados por clave_duplicacion",
-                                    "PASO 2: Eliminando duplicados por clave_duplicacion...")
-            df_final = self.depurador.paso2_eliminar_duplicados(df_paso1)
-            elim_2 = len(df_paso1) - len(df_final)
-            n_final = len(df_final)
-            ventana.log(f"  ✓ Eliminados: {elim_2:,}  |  Registros finales: {n_final:,}")
-            ventana.actualizar_paso(4, f"PASO 2 completado — Registros finales: {n_final:,}",
-                                    f"PASO 2 completado — Registros finales: {n_final:,}",
-                                    stats={
-                                        'eliminados': elim_0 + elim_1 + elim_2,
-                                        'finales': n_final,
-                                    })
+        numero_hora = pd.to_numeric(texto_hora.replace(",", "."), errors="coerce")
+        if pd.notna(numero_hora) and 0 <= float(numero_hora) < 1:
+            return fecha_base + pd.to_timedelta(float(numero_hora), unit="D")
 
-            # ── Generación de archivos ─────────────────────────────────────
-            ventana.log("\nGenerando archivos de salida...")
-            ruta_depurado = self.depurador.generar_archivo_depurado(df_final, directorio_salida, periodo)
-            ventana.log(f"  ✓ {os.path.basename(ruta_depurado)}")
+        delta_hora = pd.to_timedelta(texto_hora, errors="coerce")
+        if pd.notna(delta_hora):
+            return fecha_base + delta_hora
 
-            ruta_estadisticas = self.depurador.generar_archivo_estadisticas(directorio_salida, periodo)
-            ventana.log(f"  ✓ {os.path.basename(ruta_estadisticas)}")
+        combinada = pd.to_datetime(
+            f"{fecha_base.date().isoformat()} {texto_hora}",
+            errors="coerce",
+        )
+        if pd.isna(combinada):
+            return pd.NaT
+        return combinada
 
-            self.gestor_logs.finalizar_procesamiento()
+    @staticmethod
+    def _sumar_litros(df: pd.DataFrame) -> float:
+        if COLUMNA_LITROS not in df.columns or df.empty:
+            return 0.0
+        valores = pd.to_numeric(df[COLUMNA_LITROS], errors="coerce").fillna(0)
+        return float(valores.sum())
 
-            ventana.marcar_completado(
-                stats=self.gestor_logs.estadisticas,
-                ruta_depurado=ruta_depurado,
-                ruta_estadisticas=ruta_estadisticas,
-                ruta_log=self.gestor_logs.archivo_log,
+    @staticmethod
+    def _agregar_auditoria(
+        filas: pd.DataFrame,
+        razon: str,
+    ) -> pd.DataFrame:
+        detalle = filas.copy()
+        detalle.insert(0, "fila_excel_origen", detalle.index.to_series() + 2)
+        detalle.insert(1, "razon_eliminacion", razon)
+        return detalle.reset_index(drop=True)
+
+    def cargar_archivo(self, ruta_archivo: str) -> pd.DataFrame:
+        self.logs.info(f"Leyendo archivo de liquidacion: {ruta_archivo}")
+        df = pd.read_excel(ruta_archivo, engine="openpyxl")
+        if COLUMNA_SOURCE not in df.columns:
+            raise ValueError(
+                f"El archivo no contiene la columna obligatoria '{COLUMNA_SOURCE}'."
             )
 
-        except Exception as e:
-            import traceback as tb
-            if self.gestor_logs:
-                self.gestor_logs.logger.error(f"ERROR: {str(e)}\n{tb.format_exc()}")
-            ventana.marcar_error(str(e))
+        self.estadisticas["registros_iniciales"] = len(df)
+        self.estadisticas["litros_iniciales"] = self._sumar_litros(df)
+        self.logs.info(f"Filas iniciales: {len(df):,}")
+        return df
 
-    def ejecutar(self):
-        """Ejecuta el proceso completo de depuración"""
+    def eliminar_duplicados_exactos(self, df: pd.DataFrame) -> pd.DataFrame:
+        mascara_duplicados = df.duplicated(keep="first")
+        eliminados = df.loc[mascara_duplicados].copy()
+        depurado = df.loc[~mascara_duplicados].copy()
+
+        self.duplicados_exactos = self._agregar_auditoria(
+            eliminados,
+            "Duplicado exacto: todas las columnas coinciden",
+        )
+        self.estadisticas["duplicados_exactos_eliminados"] = len(eliminados)
+        self.estadisticas["litros_duplicados_exactos_eliminados"] = (
+            self._sumar_litros(eliminados)
+        )
+        self.estadisticas["registros_despues_duplicados_exactos"] = len(depurado)
+        self.logs.info(f"Duplicados exactos eliminados: {len(eliminados):,}")
+        return depurado
+
+    def _cargar_historico(self) -> pd.DataFrame:
+        if not self.ruta_historico.exists():
+            raise FileNotFoundError(
+                f"No se encontro el historico requerido: {self.ruta_historico}"
+            )
+
+        self.logs.info(f"Leyendo historico de reportes: {self.ruta_historico}")
+        try:
+            historico = pd.read_excel(
+                self.ruta_historico,
+                sheet_name=HOJA_HISTORICO,
+                dtype=str,
+                engine="openpyxl",
+            )
+        except PermissionError as exc:
+            raise PermissionError(
+                "No fue posible leer el historico. Cierre el archivo de Excel e "
+                "intente nuevamente."
+            ) from exc
+
+        requeridas = {
+            COLUMNA_HISTORICO_ARCHIVO,
+            COLUMNA_END_FECHA,
+            COLUMNA_END_HORA,
+        }
+        faltantes = sorted(requeridas.difference(historico.columns))
+        if faltantes:
+            raise ValueError(
+                "Faltan columnas obligatorias en el historico: "
+                + ", ".join(faltantes)
+            )
+
+        columnas = [
+            COLUMNA_HISTORICO_ARCHIVO,
+            COLUMNA_END_FECHA,
+            COLUMNA_END_HORA,
+        ]
+        historico = historico[columnas].copy()
+        historico["_clave_archivo"] = historico[COLUMNA_HISTORICO_ARCHIVO].map(
+            self.clave_archivo
+        )
+        historico["_fecha_hora_carga"] = historico.apply(
+            lambda fila: self._parsear_fecha_hora(
+                fila[COLUMNA_END_FECHA],
+                fila[COLUMNA_END_HORA],
+            ),
+            axis=1,
+        )
+        historico = historico.loc[historico["_clave_archivo"] != ""].copy()
+
+        # Si el mismo archivo aparece mas de una vez en el historico, prevalece
+        # su registro mas reciente.
+        historico = historico.sort_values(
+            ["_clave_archivo", "_fecha_hora_carga"],
+            na_position="first",
+            kind="stable",
+        )
+        historico = historico.drop_duplicates("_clave_archivo", keep="last")
+        return historico
+
+    def _advertir(self, mensaje: str) -> None:
+        self.advertencias.append(mensaje)
+        self.logs.warning(mensaje)
+
+    def _construir_revision_archivos(
+        self,
+        df: pd.DataFrame,
+        historico: pd.DataFrame,
+    ) -> Tuple[pd.DataFrame, Set[str]]:
+        historico_por_archivo = {
+            fila["_clave_archivo"]: fila
+            for _, fila in historico.iterrows()
+        }
+
+        nombres_source = (
+            df[COLUMNA_SOURCE]
+            .map(self.limpiar_nombre_archivo)
+            .loc[lambda serie: serie != ""]
+            .drop_duplicates()
+            .tolist()
+        )
+
+        registros_revision: List[Dict[str, object]] = []
+        for nombre_source in nombres_source:
+            clave = self.clave_archivo(nombre_source)
+            fila_historico = historico_por_archivo.get(clave)
+            raiz = self.extraer_nombre_raiz(nombre_source)
+            registros_revision.append(
+                {
+                    "archivo_source": nombre_source,
+                    "clave_archivo": clave,
+                    "nombre_raiz": raiz,
+                    "clave_raiz": raiz.casefold(),
+                    "end_fecha": (
+                        fila_historico[COLUMNA_END_FECHA]
+                        if fila_historico is not None
+                        else ""
+                    ),
+                    "end_hora": (
+                        fila_historico[COLUMNA_END_HORA]
+                        if fila_historico is not None
+                        else ""
+                    ),
+                    "fecha_hora_carga": (
+                        fila_historico["_fecha_hora_carga"]
+                        if fila_historico is not None
+                        else pd.NaT
+                    ),
+                    "decision": "",
+                }
+            )
+
+        revision = pd.DataFrame(registros_revision)
+        if revision.empty:
+            return revision, set()
+
+        for indice, fila in revision.loc[revision["nombre_raiz"] == ""].iterrows():
+            revision.at[indice, "decision"] = "CONSERVAR - NOMBRE NO RECONOCIDO"
+            self._advertir(
+                "No se reconocio el nombre raiz y se conservo el archivo: "
+                f"{fila['archivo_source']}"
+            )
+
+        archivos_viejos: Set[str] = set()
+        revision_con_raiz = revision.loc[revision["nombre_raiz"] != ""]
+        for _, grupo in revision_con_raiz.groupby("clave_raiz", sort=True):
+            raiz = grupo.iloc[0]["nombre_raiz"]
+            indices = grupo.index.tolist()
+            if len(indices) == 1:
+                revision.at[indices[0], "decision"] = "CONSERVAR - VERSION UNICA"
+                continue
+
+            grupo_con_fecha = grupo.loc[grupo["fecha_hora_carga"].notna()]
+            if grupo_con_fecha.empty:
+                revision.loc[indices, "decision"] = (
+                    "CONSERVAR - SIN FECHA CONFIABLE EN HISTORICO"
+                )
+                self._advertir(
+                    "Ninguna version tiene fecha y hora confiables; se conservaron "
+                    f"todas las versiones de la raiz: {raiz}"
+                )
+                continue
+
+            ultima_fecha = grupo_con_fecha["fecha_hora_carga"].max()
+            indices_ultima = grupo_con_fecha.loc[
+                grupo_con_fecha["fecha_hora_carga"] == ultima_fecha
+            ].index.tolist()
+            if len(indices_ultima) > 1:
+                self._advertir(
+                    "Varias versiones comparten la fecha y hora mas reciente; se "
+                    f"conservaron empatadas para la raiz: {raiz}"
+                )
+
+            for indice in indices:
+                fecha_hora = revision.at[indice, "fecha_hora_carga"]
+                clave = revision.at[indice, "clave_archivo"]
+                archivo = revision.at[indice, "archivo_source"]
+
+                if pd.isna(fecha_hora):
+                    revision.at[indice, "decision"] = (
+                        "CONSERVAR - ARCHIVO SIN FECHA CONFIABLE EN HISTORICO"
+                    )
+                    self._advertir(
+                        "No se encontro una fecha y hora confiables; se conservo "
+                        f"el archivo: {archivo}"
+                    )
+                elif fecha_hora < ultima_fecha:
+                    revision.at[indice, "decision"] = "ELIMINAR - VERSION ANTIGUA"
+                    archivos_viejos.add(clave)
+                else:
+                    revision.at[indice, "decision"] = "CONSERVAR - ULTIMA CARGA"
+
+        return revision, archivos_viejos
+
+    def eliminar_archivos_viejos(self, df: pd.DataFrame) -> pd.DataFrame:
+        historico = self._cargar_historico()
+        revision, archivos_viejos = self._construir_revision_archivos(df, historico)
+        self.revision_archivos = revision
+
+        claves_source = df[COLUMNA_SOURCE].map(self.clave_archivo)
+        mascara_viejos = claves_source.isin(archivos_viejos)
+        eliminados = df.loc[mascara_viejos].copy()
+        depurado = df.loc[~mascara_viejos].copy()
+
+        self.filas_archivos_viejos = self._agregar_auditoria(
+            eliminados,
+            "Version antigua: existe una carga posterior para el mismo nombre raiz",
+        )
+        self.estadisticas["archivos_source_revisados"] = len(revision)
+        self.estadisticas["archivos_viejos_identificados"] = len(archivos_viejos)
+        self.estadisticas["filas_archivos_viejos_eliminadas"] = len(eliminados)
+        self.estadisticas["litros_archivos_viejos_eliminados"] = (
+            self._sumar_litros(eliminados)
+        )
+        self.estadisticas["registros_despues_archivos_viejos"] = len(depurado)
+        self.estadisticas["advertencias"] = len(self.advertencias)
+
+        self.logs.info(f"Archivos viejos identificados: {len(archivos_viejos):,}")
+        self.logs.info(f"Filas de archivos viejos eliminadas: {len(eliminados):,}")
+        return depurado
+
+    def generar_archivos(
+        self,
+        df: pd.DataFrame,
+        directorio_salida: str,
+        periodo: str,
+    ) -> Tuple[Path, Path]:
+        salida = Path(directorio_salida)
+        salida.mkdir(parents=True, exist_ok=True)
+        timestamp = datetime.now().strftime("%d_%m_%Y_%H%M%S")
+        periodo_limpio = re.sub(r"[^A-Za-z0-9_-]+", "_", periodo.strip().upper())
+        if not periodo_limpio:
+            periodo_limpio = "SIN_PERIODO"
+
+        ruta_depurado = (
+            salida
+            / f"datos_depurados_LIQUIDACION_{periodo_limpio}_{timestamp}.xlsx"
+        )
+        ruta_reporte = salida / f"estadisticas_depuracion_{periodo_limpio}_{timestamp}.xlsx"
+
+        self.estadisticas["registros_finales"] = len(df)
+        self.estadisticas["litros_finales"] = self._sumar_litros(df)
+        self.estadisticas["total_filas_eliminadas"] = (
+            int(self.estadisticas.get("duplicados_exactos_eliminados", 0))
+            + int(self.estadisticas.get("filas_archivos_viejos_eliminadas", 0))
+        )
+
+        self.logs.info(f"Generando archivo depurado: {ruta_depurado}")
+        df.to_excel(ruta_depurado, index=False, engine="openpyxl")
+
+        resumen = pd.DataFrame(
+            [
+                {"metrica": metrica, "valor": valor}
+                for metrica, valor in self.estadisticas.items()
+            ]
+        )
+        advertencias = pd.DataFrame({"advertencia": self.advertencias})
+
+        self.logs.info(f"Generando reporte de auditoria: {ruta_reporte}")
+        with pd.ExcelWriter(ruta_reporte, engine="openpyxl") as writer:
+            resumen.to_excel(writer, sheet_name="Resumen", index=False)
+            self.revision_archivos.to_excel(
+                writer,
+                sheet_name="Revision Archivos",
+                index=False,
+            )
+            self.filas_archivos_viejos.to_excel(
+                writer,
+                sheet_name="Eliminados Versiones Viejas",
+                index=False,
+            )
+            self.duplicados_exactos.to_excel(
+                writer,
+                sheet_name="Duplicados Exactos",
+                index=False,
+            )
+            advertencias.to_excel(writer, sheet_name="Advertencias", index=False)
+
+        self.logs.info(f"Filas finales: {len(df):,}")
+        self.logs.info(
+            "Proceso terminado. Total de filas eliminadas: "
+            f"{self.estadisticas['total_filas_eliminadas']:,}"
+        )
+        return ruta_depurado, ruta_reporte
+
+
+class VentanaDepuracion:
+    TOTAL_PASOS = 4
+
+    def __init__(self, root: tk.Tk) -> None:
+        self.root = root
+        self.root.title("Depuracion de liquidacion")
+        self.root.geometry("850x560")
+        self.root.resizable(True, True)
+        self.root.protocol("WM_DELETE_WINDOW", lambda: None)
+        self.cola: queue.Queue[Tuple[str, object]] = queue.Queue()
+
+        marco = ttk.Frame(root, padding=16)
+        marco.pack(fill=tk.BOTH, expand=True)
+
+        ttk.Label(
+            marco,
+            text="Depuracion de liquidacion",
+            font=("Segoe UI", 14, "bold"),
+        ).pack(anchor=tk.W)
+        ttk.Label(
+            marco,
+            text=(
+                "Duplicados exactos y versiones antiguas segun el historico "
+                "de reportes"
+            ),
+        ).pack(anchor=tk.W, pady=(0, 12))
+
+        self.etiqueta_paso = ttk.Label(marco, text="Preparando proceso...")
+        self.etiqueta_paso.pack(anchor=tk.W)
+        self.etiqueta_porcentaje = ttk.Label(
+            marco,
+            text="0% completado",
+            font=("Segoe UI", 10, "bold"),
+        )
+        self.etiqueta_porcentaje.pack(anchor=tk.E)
+        self.progreso = ttk.Progressbar(
+            marco,
+            maximum=self.TOTAL_PASOS,
+            mode="determinate",
+        )
+        self.progreso.pack(fill=tk.X, pady=(4, 12))
+
+        self.texto_log = scrolledtext.ScrolledText(
+            marco,
+            height=22,
+            state=tk.DISABLED,
+            font=("Consolas", 9),
+        )
+        self.texto_log.pack(fill=tk.BOTH, expand=True)
+
+        self.boton_cerrar = ttk.Button(
+            marco,
+            text="Cerrar",
+            command=self.root.destroy,
+            state=tk.DISABLED,
+        )
+        self.boton_cerrar.pack(anchor=tk.E, pady=(12, 0))
+        self._hacer_visible()
+        self.root.after(100, self._procesar_cola)
+
+    def _hacer_visible(self) -> None:
+        self.root.deiconify()
+        self.root.update_idletasks()
+        ancho = self.root.winfo_width()
+        alto = self.root.winfo_height()
+        x = max((self.root.winfo_screenwidth() - ancho) // 2, 0)
+        y = max((self.root.winfo_screenheight() - alto) // 2, 0)
+        self.root.geometry(f"+{x}+{y}")
+        self.root.lift()
+        try:
+            self.root.attributes("-topmost", True)
+            self.root.after(800, lambda: self.root.attributes("-topmost", False))
+        except tk.TclError:
+            pass
+        self.root.focus_force()
+        self.root.update()
+
+    def _actualizar_avance(self, pasos_completados: int) -> None:
+        pasos = min(max(int(pasos_completados), 0), self.TOTAL_PASOS)
+        porcentaje = int((pasos / self.TOTAL_PASOS) * 100)
+        self.progreso["value"] = pasos
+        self.etiqueta_porcentaje.config(text=f"{porcentaje}% completado")
+        self.root.update_idletasks()
+
+    def publicar(self, tipo: str, contenido: object) -> None:
+        self.cola.put((tipo, contenido))
+
+    def _procesar_cola(self) -> None:
+        try:
+            while True:
+                tipo, contenido = self.cola.get_nowait()
+                if tipo == "paso":
+                    numero, mensaje = contenido
+                    self.etiqueta_paso.config(
+                        text=f"Paso {numero}/{self.TOTAL_PASOS}: {mensaje}"
+                    )
+                    self._agregar_texto(f"[{numero}/{self.TOTAL_PASOS}] {mensaje}\n")
+                elif tipo == "avance":
+                    self._actualizar_avance(int(contenido))
+                elif tipo == "log":
+                    self._agregar_texto(str(contenido) + "\n")
+                elif tipo == "fin":
+                    self._actualizar_avance(self.TOTAL_PASOS)
+                    self.etiqueta_paso.config(text="Proceso terminado")
+                    self.boton_cerrar.config(state=tk.NORMAL)
+                    self.root.protocol("WM_DELETE_WINDOW", self.root.destroy)
+                    messagebox.showinfo(
+                        "Proceso terminado",
+                        str(contenido),
+                        parent=self.root,
+                    )
+                elif tipo == "error":
+                    self.etiqueta_paso.config(text="El proceso termino con error")
+                    self.boton_cerrar.config(state=tk.NORMAL)
+                    self.root.protocol("WM_DELETE_WINDOW", self.root.destroy)
+                    messagebox.showerror("Error", str(contenido), parent=self.root)
+        except queue.Empty:
+            pass
+        self.root.after(100, self._procesar_cola)
+
+    def _agregar_texto(self, mensaje: str) -> None:
+        self.texto_log.config(state=tk.NORMAL)
+        self.texto_log.insert(tk.END, mensaje)
+        self.texto_log.see(tk.END)
+        self.texto_log.config(state=tk.DISABLED)
+
+
+class OrquestadorDepuracion:
+    def seleccionar_y_ejecutar(self) -> None:
         root = tk.Tk()
         root.withdraw()
 
-        archivo_entrada = filedialog.askopenfilename(
+        archivo = filedialog.askopenfilename(
             parent=root,
-            title="Seleccionar archivo Excel de liquidación a depurar",
-            filetypes=[("Archivos Excel", "*.xlsx"), ("Todos los archivos", "*.*")]
+            title="Seleccione el archivo consolidado de liquidacion",
+            filetypes=[("Archivos Excel", "*.xlsx"), ("Todos los archivos", "*.*")],
         )
-        if not archivo_entrada:
+        if not archivo:
             root.destroy()
             return
 
         directorio_salida = filedialog.askdirectory(
             parent=root,
-            title="Seleccionar carpeta donde guardar archivos depurados"
+            title="Seleccione la carpeta de salida",
         )
         if not directorio_salida:
             root.destroy()
             return
 
-        # ── Ventana de configuración previa ───────────────────────────────
-        config_win = VentanaConfiguracion(root)
-        config = config_win.esperar()
-        if config is None:  # El usuario canceló
+        root.deiconify()
+        root.title("Periodo del reporte")
+        root.geometry("420x120")
+        root.update_idletasks()
+        root.lift()
+        try:
+            root.attributes("-topmost", True)
+            root.after(600, lambda: root.attributes("-topmost", False))
+        except tk.TclError:
+            pass
+
+        periodo = simpledialog.askstring(
+            "Periodo del reporte",
+            "Ingrese el periodo, por ejemplo: ABRIL",
+            parent=root,
+        )
+        if periodo is None:
             root.destroy()
             return
-
-        excluir_extemporaneos = config['excluir_extemporaneos']
+        periodo = periodo.strip()
+        if not periodo:
+            periodo = "SIN_PERIODO"
 
         ventana = VentanaDepuracion(root)
-
-        hilo = threading.Thread(
-            target=self._ejecutar_proceso,
-            args=(archivo_entrada, directorio_salida, ventana, excluir_extemporaneos),
-            daemon=True
+        root.after(
+            250,
+            lambda: threading.Thread(
+                target=self._ejecutar,
+                args=(archivo, directorio_salida, periodo, ventana),
+                daemon=True,
+            ).start(),
         )
-        hilo.start()
-
         root.mainloop()
 
+    @staticmethod
+    def _ejecutar(
+        archivo: str,
+        directorio_salida: str,
+        periodo: str,
+        ventana: VentanaDepuracion,
+    ) -> None:
+        try:
+            logs = GestorLogs(directorio_salida)
+            depurador = DepuradorLiquidacion(logs)
 
-# ============================================================================
-# PUNTO DE ENTRADA
-# ============================================================================
-def main():
-    """Función principal"""
-    print("=" * 80)
-    print("SISTEMA DE DEPURACIÓN DE DATOS DE LIQUIDACIÓN LÁCTEA")
-    print("=" * 80)
-    print("\nVersión 3.0 — Pasos de depuración:")
-    print()
-    print("  PASO 0 — Filtro CIERRE DE REPORTES:")
-    print("    • Elimina registros con valores '0' y 'EXTEMPORANEOS'")
-    print("    • Mantiene: vacío, 'CIERRE DE MES', 'RESOLUCION 017 DE 2012'")
-    print()
-    print("  PASO 1 — Filtro columna 'duplicado':")
-    print("    • Mantiene: vacío, 'Versión más reciente'")
-    print("    • Elimina: 'Versión antigua', 'sin información'")
-    print()
-    print("  PASO 2 — Eliminación de duplicados:")
-    print("    • Elimina duplicados según 'clave_duplicacion' (mantiene el primero)")
-    print()
-    print("Características:")
-    print("  ✅ Ventana visual con log de actividad en tiempo real")
-    print("  ✅ Generación de archivo depurado con timestamp")
-    print("  ✅ Reporte de estadísticas detallado por paso")
-    print("  ✅ Control de litros comprados")
-    print("\n" + "=" * 80)
-    print("\nIniciando aplicación...\n")
+            ventana.publicar("paso", (1, "Leyendo archivo de liquidacion"))
+            df = depurador.cargar_archivo(archivo)
+            ventana.publicar("avance", 1)
+            ventana.publicar("log", f"Filas iniciales: {len(df):,}")
 
+            ventana.publicar("paso", (2, "Eliminando duplicados exactos"))
+            df = depurador.eliminar_duplicados_exactos(df)
+            ventana.publicar("avance", 2)
+            ventana.publicar(
+                "log",
+                "Duplicados exactos eliminados: "
+                f"{depurador.estadisticas['duplicados_exactos_eliminados']:,}",
+            )
+
+            ventana.publicar(
+                "paso",
+                (3, "Descartando versiones antiguas segun el historico"),
+            )
+            df = depurador.eliminar_archivos_viejos(df)
+            ventana.publicar("avance", 3)
+            ventana.publicar(
+                "log",
+                "Filas de versiones antiguas eliminadas: "
+                f"{depurador.estadisticas['filas_archivos_viejos_eliminadas']:,}",
+            )
+
+            ventana.publicar("paso", (4, "Generando archivos de salida"))
+            ruta_depurado, ruta_reporte = depurador.generar_archivos(
+                df,
+                directorio_salida,
+                periodo,
+            )
+            ventana.publicar("avance", 4)
+            ventana.publicar(
+                "fin",
+                "Archivos generados:\n"
+                f"- Depurado: {ruta_depurado}\n"
+                f"- Auditoria: {ruta_reporte}\n"
+                f"- Log: {logs.ruta_log}",
+            )
+        except Exception as exc:  # noqa: BLE001 - se muestra el error al usuario
+            ventana.publicar("error", str(exc))
+
+
+def main() -> int:
     try:
-        orquestador = OrquestadorDepuracion()
-        orquestador.ejecutar()
-    except Exception as e:
-        print(f"\n❌ Error fatal en la aplicación: {str(e)}")
-        sys.exit(1)
+        OrquestadorDepuracion().seleccionar_y_ejecutar()
+        return 0
+    except Exception as exc:  # noqa: BLE001 - ultimo nivel de la aplicacion
+        messagebox.showerror("Error", str(exc))
+        return 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

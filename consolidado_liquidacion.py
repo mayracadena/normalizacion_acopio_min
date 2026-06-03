@@ -1779,6 +1779,32 @@ class ProcesadorArchivos:
                     'MUNICIPIO DEL PREDIO': row.get('MUNICIPIO DEL PREDIO', '')
                 })
         
+        # Si no hubo cruce en la base de normalizacion, conservar el valor original
+        # para evitar que el consolidado quede vacio. El error ya quedo registrado.
+        dept_original = pl.col("DEPARTAMENTO DEL PREDIO").fill_null("").cast(pl.Utf8).str.strip_chars()
+        muni_original = pl.col("MUNICIPIO DEL PREDIO").fill_null("").cast(pl.Utf8).str.strip_chars()
+        
+        df = df.with_columns([
+            pl.when(pl.col("DEPARTAMENTO").is_null() & (dept_original != ""))
+            .then(
+                dept_original.map_elements(
+                    lambda x: NormalizadorTexto.normalizar_texto_completo(x) if x else "",
+                    return_dtype=pl.Utf8
+                )
+            )
+            .otherwise(pl.col("DEPARTAMENTO"))
+            .alias("DEPARTAMENTO"),
+            pl.when(pl.col("MUNICIPIO").is_null() & (muni_original != ""))
+            .then(
+                muni_original.map_elements(
+                    lambda x: NormalizadorTexto.normalizar_texto_completo(x) if x else "",
+                    return_dtype=pl.Utf8
+                )
+            )
+            .otherwise(pl.col("MUNICIPIO"))
+            .alias("MUNICIPIO")
+        ])
+        
         self.gestor_logs.incrementar_contador('normalizaciones_departamento', len(df) - num_errores)
         self.gestor_logs.incrementar_contador('normalizaciones_municipio', len(df) - num_errores)
         

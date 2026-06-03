@@ -30,6 +30,29 @@ def _normalizar_texto_basico(texto) -> str:
     """Strip, uppercase and collapse internal whitespace."""
     return re.sub(r'\s+', ' ', str(texto).strip().upper())
 
+
+VALORES_TEXTO_VACIOS = {'', '(EN BLANCO)', 'NAN', 'NONE', 'NA', 'N/A', '<NA>'}
+
+
+def _es_valor_texto_vacio(valor) -> bool:
+    """Identifica nulos y marcadores comunes de texto vacio."""
+    if valor is None or pd.isna(valor):
+        return True
+    return _normalizar_texto_basico(valor) in VALORES_TEXTO_VACIOS
+
+
+def _coalescer_texto_pandas(df, columna_principal: str, columna_respaldo: str) -> pd.Series:
+    """Usa la columna principal y, si esta vacia, cae a la columna de respaldo."""
+    principal = df[columna_principal] if columna_principal in df.columns else pd.Series('', index=df.index)
+    respaldo = df[columna_respaldo] if columna_respaldo in df.columns else pd.Series('', index=df.index)
+    return principal.where(~principal.apply(_es_valor_texto_vacio), respaldo)
+
+
+def _valor_texto_valido_polars(nombre_columna: str) -> pl.Expr:
+    """Expresion booleana para valores geograficos informados en Polars."""
+    texto = pl.col(nombre_columna).cast(pl.Utf8).str.strip_chars().str.to_uppercase().fill_null("")
+    return pl.col(nombre_columna).is_not_null() & ~texto.is_in(list(VALORES_TEXTO_VACIOS))
+
 # Variantes conocidas de conceptos de pago escritos de forma distinta.
 # Clave: subcadena a buscar (sin tildes, mayúsculas).
 # Valor: texto canónico que reemplaza la clave dentro del concepto.
@@ -835,7 +858,14 @@ def normalizar_texto_pandas(df, columnas):
     """Normaliza texto: strip, uppercase y espacios internos compactados."""
     for col in columnas:
         if col in df.columns:
-            df[col] = df[col].astype(str).str.strip().str.upper().str.replace(r'\s+', ' ', regex=True)
+            df[col] = (
+                df[col]
+                .where(df[col].notna(), '')
+                .astype(str)
+                .str.strip()
+                .str.upper()
+                .str.replace(r'\s+', ' ', regex=True)
+            )
     return df
 
 
@@ -907,8 +937,10 @@ class ProcesadorCruce:
                 f"ya que estos últimos tienen los nombres de las columnas modificados (ej. con prefijos (L) o (C))."
             )
 
-        df['DEPTO_FINAL'] = df['DEPARTAMENTO']
-        df['MUNI_FINAL'] = df['MUNICIPIO']
+        # Preferir las columnas normalizadas; si vienen vacias, conservar el dato
+        # original del predio para no perder informacion en el cruce.
+        df['DEPTO_FINAL'] = _coalescer_texto_pandas(df, 'DEPARTAMENTO', 'DEPARTAMENTO DEL PREDIO')
+        df['MUNI_FINAL'] = _coalescer_texto_pandas(df, 'MUNICIPIO', 'MUNICIPIO DEL PREDIO')
 
         # Normalizar
         df = normalizar_texto_pandas(df, ['DEPTO_FINAL', 'MUNI_FINAL', 'CÓDIGO DE PREDIO'])
@@ -1554,28 +1586,29 @@ class ProcesadorCruce:
 
         columnas_disponibles = df.columns
 
-        # Departamento y Municipio usado (fallback) - deben tener el mismo origen
+        # Departamento y Municipio usado (fallback independiente)
         # NO modificar columnas originales, solo crear DEPARTAMENTO_USADO y MUNICIPIO_USADO
         if COLUMNAS['DEPT_ACOPIO'] in columnas_disponibles and COLUMNAS['DEPT_LIQUIDACION'] in columnas_disponibles:
-            # Definir la condición una sola vez para usarla en ambos
-            condicion_usar_acopio = (
-                pl.col(COLUMNAS['DEPT_ACOPIO']).is_not_null() &
-                (pl.col(COLUMNAS['DEPT_ACOPIO']) != "") &
-                (pl.col(COLUMNAS['DEPT_ACOPIO']) != "(EN BLANCO)")
+            # Validar cada campo de acopio por separado antes de preferirlo
+            condicion_depto_acopio = _valor_texto_valido_polars(COLUMNAS['DEPT_ACOPIO'])
+            condicion_muni_acopio = (
+                _valor_texto_valido_polars(COLUMNAS['MUNI_ACOPIO'])
+                if COLUMNAS['MUNI_ACOPIO'] in columnas_disponibles
+                else pl.lit(False)
             )
 
             # Crear DEPARTAMENTO_USADO con fallback (sin modificar columnas originales)
             df = df.with_columns([
-                pl.when(condicion_usar_acopio)
+                pl.when(condicion_depto_acopio)
                 .then(pl.col(COLUMNAS['DEPT_ACOPIO']))
                 .otherwise(pl.col(COLUMNAS['DEPT_LIQUIDACION']))
                 .alias('DEPARTAMENTO_USADO')
             ])
 
-            # Crear MUNICIPIO_USADO con LA MISMA CONDICIÓN (sin modificar columnas originales)
+            # Crear MUNICIPIO_USADO con fallback propio (sin modificar columnas originales)
             if COLUMNAS['MUNI_ACOPIO'] in columnas_disponibles and COLUMNAS['MUNI_LIQUIDACION'] in columnas_disponibles:
                 df = df.with_columns([
-                    pl.when(condicion_usar_acopio)
+                    pl.when(condicion_muni_acopio)
                     .then(pl.col(COLUMNAS['MUNI_ACOPIO']))
                     .otherwise(pl.col(COLUMNAS['MUNI_LIQUIDACION']))
                     .alias('MUNICIPIO_USADO')
