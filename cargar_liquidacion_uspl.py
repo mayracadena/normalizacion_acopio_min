@@ -74,6 +74,7 @@ MAPEO_COLUMNAS = {
     "(A)VEHICULO UTILIZADO HASTA LA PLANTA PROCESADORA":                        "a_vehiculo_planta_procesadora",
     "(A)RANGO EN (KM) HASTA LA PLANTA PROCESADORA":                             "a_rango_km_planta_procesadora",
     "(A)Suma de Vol. Recibido DE LECHE CRUDA (Lts)":                            "a_volumen_recibido_leche_lts",
+    "(A)Source.Name":                                                           "a_source_name",
     "(L)COMPROBANTE DE PAGO":                                                   "l_comprobante_pago",
     "(L)NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA":                     "l_nit_agente_comprador",
     "(L)NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA":                            "l_nit_proveedor",
