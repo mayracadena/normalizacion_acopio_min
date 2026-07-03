@@ -49,7 +49,7 @@ class ConfiguracionConsolidacion:
     # ARCHIVOS DE NORMALIZACIÓN (NUEVOS - INTEGRADOS)
     NORMALIZADOR_DEPT_MUN_FILE: str = "normalización de departamentos y municipios (NormalizarDeptMun).xlsx"
     NORMALIZADOR_TIPO_PROVEEDOR_FILE: str = "normalización de proveedores (NormalizarTipoProveedor).xlsx"
-    NORMALIZADOR_TIPO_PLANTA_FILE: str = "normalización de proveedores (NormalizarTipoPlanta) julio 2025.xlsx"
+    NORMALIZADOR_TIPO_PLANTA_FILE: str = "normalización de proveedores (NormalizarTipoPlanta) julio 2026.xlsx"
     
     HOJA_COLUMNAS_OBLIGATORIAS: str = "columnas_obligatorias_liq"
     HOJA_VALIDACIONES: str = "liquidacion"
@@ -209,6 +209,7 @@ class GestorLogs:
             'normalizaciones_departamento': 0,
             'normalizaciones_municipio': 0,
             'normalizaciones_tipo_proveedor': 0,
+            'nit_proveedor_completados': 0,
             'errores_normalizacion_dept_mun': 0,
             'errores_normalizacion_tipo_proveedor': 0,
             'errores_normalizacion_tipo_planta': 0,
@@ -910,6 +911,7 @@ class CargadorConfiguraciones:
         self.norm_dept_mun_df = pd.DataFrame()
         self.norm_tipo_proveedor_df = pd.DataFrame()
         self.norm_tipo_planta_df = pd.DataFrame()
+        self.mapa_nit_proveedor_completo = {}
     
     def verificar_archivos_config(self) -> Tuple[bool, List[str]]:
         """Verifica existencia de archivos de configuración"""
@@ -1056,9 +1058,31 @@ class CargadorConfiguraciones:
                 .str.replace(r'[^\d]', '', regex=True)
             )
 
+            self.mapa_nit_proveedor_completo = {}
+            nit_completo_inconsistente = 0
+            for _, fila in self.norm_tipo_planta_df.iterrows():
+                nit = str(fila.get('NIT', '') or '').strip()
+                nit_completo = str(fila.get('NIT COMPLETO', '') or '').strip()
+                if (
+                    nit and nit_completo and
+                    nit != nit_completo and
+                    len(nit_completo) > len(nit) and
+                    nit_completo.startswith(nit)
+                ):
+                    self.mapa_nit_proveedor_completo[nit] = nit_completo
+                elif nit and nit_completo and nit != nit_completo:
+                    nit_completo_inconsistente += 1
+
             self.gestor_logs.logger.info(
                 f"✅ Cargadas {len(self.norm_tipo_planta_df)} normalizaciones de tipo planta (NIT / NIT COMPLETO)"
             )
+            self.gestor_logs.logger.info(
+                f"   • Mapa NIT proveedor incompleto -> completo: {len(self.mapa_nit_proveedor_completo)} equivalencias"
+            )
+            if nit_completo_inconsistente:
+                self.gestor_logs.logger.warning(
+                    f"   ⚠️ {nit_completo_inconsistente} filas omitidas del mapa porque NIT COMPLETO no inicia con NIT"
+                )
             return True
 
         except Exception as e:
@@ -1219,6 +1243,61 @@ class ProcesadorArchivos:
             return False, ""
         except:
             return False, ""
+
+    def _completar_nit_proveedor_desde_tipo_planta(self, df: pl.DataFrame, filename: str) -> Tuple[pl.DataFrame, int]:
+        """
+        Completa el NIT del proveedor con dígito de verificación usando NormalizarTipoPlanta.
+
+        Se ejecuta temprano para que las normalizaciones posteriores y las llaves
+        Identificacion Acopio / Liquidacion usen el mismo NIT completo.
+        """
+        col_nit_proveedor = "NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA"
+        mapa = getattr(self.configuraciones, "mapa_nit_proveedor_completo", {})
+
+        if not mapa or col_nit_proveedor not in df.columns:
+            return df, 0
+
+        col_limpio = "_NIT_PROVEEDOR_LIMPIO_CONFIG"
+        col_completo = "_NIT_PROVEEDOR_COMPLETO_CONFIG"
+
+        df = df.with_columns([
+            pl.col(col_nit_proveedor)
+            .fill_null("")
+            .cast(pl.Utf8)
+            .str.replace_all(r'[^\d]', '')
+            .alias(col_limpio)
+        ])
+
+        df = df.with_columns([
+            pl.col(col_limpio).map_elements(
+                lambda nit: mapa.get(nit, nit) if nit and nit != self.config.NIT_SIN_PROVEEDOR else nit,
+                return_dtype=pl.Utf8
+            ).alias(col_completo)
+        ])
+
+        completados = df.filter(
+            (pl.col(col_limpio) != "") &
+            (pl.col(col_limpio) != self.config.NIT_SIN_PROVEEDOR) &
+            (pl.col(col_completo) != pl.col(col_limpio))
+        ).height
+
+        df = df.with_columns([
+            pl.when(
+                pl.col(col_completo).is_not_null() &
+                (pl.col(col_completo).str.strip_chars() != "")
+            )
+            .then(pl.col(col_completo))
+            .otherwise(pl.col(col_nit_proveedor))
+            .alias(col_nit_proveedor)
+        ]).drop([col_limpio, col_completo])
+
+        if completados:
+            self.gestor_logs.incrementar_contador('nit_proveedor_completados', completados)
+            self.gestor_logs.logger.info(
+                f"   ✅ NIT proveedor completado con dígito de verificación: {completados} filas en {filename}"
+            )
+
+        return df, completados
     
     def procesar_archivo(self, filepath: str, tipo_relacion: str = "") -> Dict:
         """Procesa un archivo Excel completo"""
@@ -1239,6 +1318,7 @@ class ProcesadorArchivos:
             'errores_tipo_proveedor': 0,
             'errores_tipo_planta': 0,
             'errores_nit_comprador': 0,
+            'nit_proveedor_completados': 0,
             'dataframe': None,
             'tipo_relacion': tipo_relacion  # Nueva información
         }
@@ -1365,6 +1445,10 @@ class ProcesadorArchivos:
             
             if df.is_empty():
                 return resultado
+
+            # 5.5 Completar NIT proveedor con dígito de verificación desde NormalizarTipoPlanta
+            df, nit_completados = self._completar_nit_proveedor_desde_tipo_planta(df, filename)
+            resultado['nit_proveedor_completados'] = nit_completados
             
             # 6. Normalizar fechas
             df, errores_fechas = self._normalizar_fechas(df, filename)
@@ -2096,33 +2180,75 @@ class Consolidador:
         self.gestor_logs.logger.info("🔧 Agregando columnas derivadas...")
         
         # 1. COLUMNA: agente_provedor_comprador
-        # Si el NIT del proveedor también aparece en alguna fila como comprador en TODO el archivo,
-        # usa 'tipo de planta usp'; sino, vacío
-
-        # Primero, obtener todos los NITs únicos de compradores en el archivo
-        nits_compradores = df_consolidado.select(
+        # Un proveedor solo es agente comprador si su NIT aparece como comprador
+        # y ese comprador reporto compras reales (litros > 0) en el consolidado.
+        nit_comprador_limpio = (
             pl.col("NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA")
             .cast(pl.Utf8)
             .str.replace_all(r'[^\d]', '')
-        ).unique().to_series().to_list()
+        )
+        nit_proveedor_limpio = (
+            pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA")
+            .cast(pl.Utf8)
+            .str.replace_all(r'[^\d]', '')
+        )
+        litros_comprados = pl.col("NÚMERO TOTAL DE LITROS COMPRADOS").cast(pl.Float64, strict=False).fill_null(0)
 
-        # Filtrar valores nulos o vacíos
-        nits_compradores = [nit for nit in nits_compradores if nit and str(nit).strip()]
-
-        # Ahora verificar si el NIT del proveedor está en la lista de compradores
-        # Excluir filas sin proveedor real (NIT == "0")
-        nit_placeholder = ConfiguracionConsolidacion.NIT_SIN_PROVEEDOR
-        df_consolidado = df_consolidado.with_columns([
-            pl.when(
-                (pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA")
-                    .cast(pl.Utf8)
-                    .str.replace_all(r'[^\d]', '') != nit_placeholder) &
-                pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA")
-                    .cast(pl.Utf8)
-                    .str.replace_all(r'[^\d]', '')
-                    .is_in(nits_compradores)
+        compradores_con_litros = (
+            df_consolidado
+            .with_columns([
+                nit_comprador_limpio.alias("_NIT_COMPRADOR_LIMPIO"),
+                litros_comprados.alias("_LITROS_COMPRADOS_VALIDACION")
+            ])
+            .group_by("_NIT_COMPRADOR_LIMPIO")
+            .agg(pl.col("_LITROS_COMPRADOS_VALIDACION").sum().alias("_TOTAL_LITROS_REPORTADOS"))
+            .filter(
+                (pl.col("_NIT_COMPRADOR_LIMPIO").is_not_null()) &
+                (pl.col("_NIT_COMPRADOR_LIMPIO").str.strip_chars() != "") &
+                (pl.col("_TOTAL_LITROS_REPORTADOS") > 0)
             )
-            .then(pl.col("tipo de planta usp"))
+            .select("_NIT_COMPRADOR_LIMPIO")
+            .to_series()
+            .to_list()
+        )
+        compradores_con_litros_equivalentes = set(compradores_con_litros)
+
+        # La base de plantas permite emparejar NIT con y sin digito de verificacion.
+        # Solo se usa como tabla de equivalencias; no convierte por si sola a agente comprador.
+        norm_tipo_planta_df = getattr(
+            getattr(getattr(self, "procesador", None), "configuraciones", None),
+            "norm_tipo_planta_df",
+            pd.DataFrame()
+        )
+        if (
+            not norm_tipo_planta_df.empty and
+            "NIT" in norm_tipo_planta_df.columns and
+            "NIT COMPLETO" in norm_tipo_planta_df.columns
+        ):
+            for _, row in norm_tipo_planta_df.iterrows():
+                nit_sin_dv = str(row.get("NIT", "")).strip()
+                nit_con_dv = str(row.get("NIT COMPLETO", "")).strip()
+                valores_equivalentes = {nit for nit in [nit_sin_dv, nit_con_dv] if nit}
+                if compradores_con_litros_equivalentes.intersection(valores_equivalentes):
+                    compradores_con_litros_equivalentes.update(valores_equivalentes)
+
+        compradores_con_litros = list(compradores_con_litros_equivalentes)
+
+        # Verificar si el NIT del proveedor esta entre los compradores con litros > 0.
+        # Excluir filas sin proveedor real (NIT == "0").
+        nit_placeholder = ConfiguracionConsolidacion.NIT_SIN_PROVEEDOR
+        proveedor_es_comprador_con_litros = (
+            (nit_proveedor_limpio != nit_placeholder) &
+            nit_proveedor_limpio.is_in(compradores_con_litros)
+        )
+        proveedor_en_base_plantas = (
+            pl.col("tipo de planta usp").is_not_null() &
+            (pl.col("tipo de planta usp").cast(pl.Utf8).str.strip_chars() != "") &
+            (pl.col("tipo de planta usp") != "SIN PROVEEDOR")
+        )
+        df_consolidado = df_consolidado.with_columns([
+            pl.when(proveedor_es_comprador_con_litros)
+            .then(pl.lit("AGENTE COMPRADOR"))
             .otherwise(None)
             .alias("agente_provedor_comprador")
         ])
@@ -2134,10 +2260,11 @@ class Consolidador:
         
         # 2. COLUMNA: TIPO DE PROVEEDOR FINAL
         # Lógica (prioridad):
-        # 1. 'tipo de planta usp' tiene valor real (no SIN PROVEEDOR) → 'AGENTE COMPRADOR'
-        # 2. 'TIPO DE PLANTA' tiene valor válido → DIRECTO / INDIRECTO
-        # 3. 'tipo de planta usp' == "SIN PROVEEDOR" y TIPO DE PLANTA sin valor → 'SIN PROVEEDOR'
-        # 4. Sin datos en ninguna fuente → vacío
+        # 1. El proveedor tambien reporto como comprador y con litros > 0 -> 'AGENTE COMPRADOR'
+        # 2. Esta en base de plantas, pero no reporto con litros > 0 -> INDIRECTO
+        # 3. 'TIPO DE PLANTA' tiene valor valido -> DIRECTO / INDIRECTO
+        # 4. 'tipo de planta usp' == "SIN PROVEEDOR" y TIPO DE PLANTA sin valor -> 'SIN PROVEEDOR'
+        # 5. Sin datos en ninguna fuente -> vacio
         tipo_planta_expr = (
             pl.when(pl.col("TIPO DE PLANTA") == "DIRECTO")
             .then(pl.lit("DIRECTO"))
@@ -2150,12 +2277,10 @@ class Consolidador:
             .otherwise(None)
         )
         df_consolidado = df_consolidado.with_columns([
-            pl.when(
-                pl.col("tipo de planta usp").is_not_null() &
-                (pl.col("tipo de planta usp").cast(pl.Utf8).str.strip_chars() != "") &
-                (pl.col("tipo de planta usp") != "SIN PROVEEDOR")
-            )
+            pl.when(proveedor_es_comprador_con_litros)
             .then(pl.lit("AGENTE COMPRADOR"))
+            .when(proveedor_en_base_plantas)
+            .then(pl.lit("INDIRECTO"))
             .when(pl.col("TIPO DE PLANTA").is_not_null() & (pl.col("TIPO DE PLANTA").cast(pl.Utf8).str.strip_chars() != ""))
             .then(tipo_planta_expr)
             .when(pl.col("tipo de planta usp") == "SIN PROVEEDOR")
@@ -2168,10 +2293,10 @@ class Consolidador:
         
         # 3. COLUMNA: CREACION_TIPO_PROVEEDOR_FINAL
         # Indica el origen del valor en TIPO DE PROVEEDOR FINAL
-        # - "TIPO_PLANTA_USP" si vino de 'tipo de planta usp'
+        # - "TIPO_PLANTA_USP" si vino de comprador con litros > 0 o de base plantas
         # - "TIPO_PLANTA" si vino de 'TIPO DE PLANTA'
         df_consolidado = df_consolidado.with_columns([
-            pl.when(pl.col("tipo de planta usp").is_not_null() & (pl.col("tipo de planta usp").cast(pl.Utf8).str.strip_chars() != ""))
+            pl.when(proveedor_es_comprador_con_litros | proveedor_en_base_plantas)
             .then(pl.lit("TIPO_PLANTA_USP"))
             .otherwise(pl.lit("TIPO_PLANTA"))
             .alias("CREACION_TIPO_PROVEEDOR_FINAL")
@@ -3675,6 +3800,7 @@ class OrquestadorPrincipal:
 ✅ NORMALIZACIONES:
   • Departamento/Municipio: {stats['normalizaciones_departamento']}
   • Tipo de Proveedor: {stats['normalizaciones_tipo_proveedor']}
+  • NIT proveedor completado: {stats['nit_proveedor_completados']}
   • Coincidencias agente/proveedor: {stats['coincidencias_agente_proveedor']}
 
 ⚠️ ERRORES DE NORMALIZACIÓN:

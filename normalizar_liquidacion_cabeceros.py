@@ -1631,8 +1631,16 @@ class ProcesadorArchivos:
                     data[columna] = data[columna].astype(str)
 
             # Asegurar COMPROBANTE DE PAGO como texto (preservar ceros iniciales al escribir)
+            # y quitar espacios al inicio/final conservando los espacios internos.
+            # Ej: " 545    456  " -> "545    456"
+            # Los valores reales se conservan tal cual (incluido el texto literal
+            # "nan" o "N/A"); solo las celdas realmente vacías quedan como "".
             if 'COMPROBANTE DE PAGO' in data.columns:
-                data['COMPROBANTE DE PAGO'] = data['COMPROBANTE DE PAGO'].astype(str).replace('nan', '')
+                mask_con_valor = data['COMPROBANTE DE PAGO'].notna()
+                data.loc[mask_con_valor, 'COMPROBANTE DE PAGO'] = (
+                    data.loc[mask_con_valor, 'COMPROBANTE DE PAGO'].astype(str).str.strip()
+                )
+                data['COMPROBANTE DE PAGO'] = data['COMPROBANTE DE PAGO'].fillna('')
 
             # Guardar archivo procesado
             with pd.ExcelWriter(file_path, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:

@@ -339,19 +339,19 @@ class ConfiguracionCruce:
         Carga el archivo de configuración con las 4 hojas requeridas
 
         Args:
-            ruta_config: Ruta al archivo regiones.xlsx. Si es None, busca en config/regiones.xlsx
+            ruta_config: Ruta al archivo regiones2026.xlsx. Si es None, busca en config/regiones2026.xlsx
         """
         if ruta_config is None:
             # Buscar en la carpeta config/ relativa al script
             script_dir = Path(__file__).parent
-            ruta_config = script_dir / 'config' / 'regiones.xlsx'
+            ruta_config = script_dir / 'config' / 'regiones2026.xlsx'
 
         self.ruta_config = Path(ruta_config)
 
         if not self.ruta_config.exists():
             raise FileNotFoundError(
                 f"❌ No se encuentra el archivo de configuración:\n{self.ruta_config}\n\n"
-                f"Asegúrese de que existe la carpeta 'config/' con el archivo 'regiones.xlsx'"
+                f"Asegúrese de que existe la carpeta 'config/' con el archivo 'regiones2026.xlsx'"
             )
 
         print(f"📂 Cargando configuración desde: {self.ruta_config}")
