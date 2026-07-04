@@ -1,0 +1,25 @@
+# Centro de Procesos USPL - dependencias
+# Probado con Python 3.11
+
+# Interfaz de la aplicación
+PySide6>=6.6
+
+# Procesamiento de datos (scripts legados)
+pandas>=2.0
+polars>=1.0
+numpy>=1.26
+scipy>=1.11
+openpyxl>=3.1
+xlsxwriter>=3.1
+fuzzywuzzy>=0.18
+psutil>=5.9
+
+# Base de datos
+psycopg2-binary>=2.9
+python-dotenv>=1.0
+
+# Interfaz legada (algunos scripts la usan de forma opcional)
+customtkinter>=5.2
+
+# Empaquetado (solo para generar el ejecutable)
+pyinstaller>=6.0
