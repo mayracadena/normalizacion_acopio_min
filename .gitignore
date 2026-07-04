@@ -3,3 +3,10 @@ __pycache__/
 *.pyc
 .env
 
+# Centro de Procesos USPL
+logs/
+backups/
+build/
+dist/
+ajustes_usuario.json
+backup_db.ps1
