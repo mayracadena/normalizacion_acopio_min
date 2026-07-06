@@ -504,8 +504,8 @@ def clasificar_causa(sin_cruce_liq, indice_acopio, detalle_liq=None):
     entrega (mismo volumen en litros) y se comparan sus dos campos de llave de forma independiente:
       - si el comprobante de liquidación no coincide con el de acopio -> se lista en comprobantes.
       - si el NIT de liquidación no coincide (tolerando el dígito de verificación) -> se lista en NIT.
-    El comprobante se toma del detalle de liquidación (valor REAL digitado, p.ej. 'N/A'), ya que el
-    archivo de cruce a veces lo vacía. Emparejar por volumen evita falsos "sí existe" en plantas
+    El comprobante se toma del archivo de cruce; solo si viene vacío se recupera del detalle de
+    liquidación (valor REAL digitado, p.ej. 'N/A'). Emparejar por volumen evita falsos "sí existe" en plantas
     grandes. Si comprobante y NIT coinciden pero el registro no cruzó y el NIT solo difería por el
     dígito de verificación, se marca esa causa. Los valores sin dato se muestran como '(vacío)'.
     Devuelve los valores distintos separados por '; ' en COMPROBANTES_DIFERENTES / NIT_PROV_DIFERENTES.
@@ -527,10 +527,13 @@ def clasificar_causa(sin_cruce_liq, indice_acopio, detalle_liq=None):
                 litros_key = int(round(float(litros)))
             except (TypeError, ValueError):
                 litros_key = None
-            # Comprobante real de la liquidación (el cruce lo vacía en algunos casos).
-            comp_raw = det.get((nit, litros_key))
-            if comp_raw is None:
-                comp_raw = comp_raw_cruce
+            # El cruce a veces vacía el comprobante (p.ej. 'N/A'); SOLO en ese caso se recupera
+            # del detalle de liquidación. Buscarlo siempre por (nit, litros) puede devolver el
+            # comprobante de OTRA fila del mismo proveedor con el mismo volumen (que sí cruzó)
+            # y marcarla erróneamente como '(revisar formato)'.
+            comp_raw = comp_raw_cruce
+            if not _texto_valor(comp_raw):
+                comp_raw = det.get((nit, litros_key), comp_raw)
             comp = _norm_clave(comp_raw)
 
             # Registro(s) de acopio de la misma entrega (mismo volumen); si no hay, todo el acopio.
