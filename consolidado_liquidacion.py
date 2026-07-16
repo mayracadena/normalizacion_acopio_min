@@ -33,6 +33,46 @@ import traceback
 import queue
 import time
 
+# Códigos DIVIPOLA (DANE) de departamento: 2 primeros dígitos del código
+# municipal de 5 dígitos presente en el nombre del archivo reportado
+# (NIT-DIVIPOLA-CODUSP-...). Permiten ubicar la planta que reporta a nivel de
+# departamento aunque no exista la hoja DIVIPOLA en regiones2026.xlsx.
+DIVIPOLA_DEPARTAMENTOS = {
+    '05': 'ANTIOQUIA',
+    '08': 'ATLANTICO',
+    '11': 'BOGOTA D.C.',
+    '13': 'BOLIVAR',
+    '15': 'BOYACA',
+    '17': 'CALDAS',
+    '18': 'CAQUETA',
+    '19': 'CAUCA',
+    '20': 'CESAR',
+    '23': 'CORDOBA',
+    '25': 'CUNDINAMARCA',
+    '27': 'CHOCO',
+    '41': 'HUILA',
+    '44': 'LA GUAJIRA',
+    '47': 'MAGDALENA',
+    '50': 'META',
+    '52': 'NARIÑO',
+    '54': 'NORTE DE SANTANDER',
+    '63': 'QUINDIO',
+    '66': 'RISARALDA',
+    '68': 'SANTANDER',
+    '70': 'SUCRE',
+    '73': 'TOLIMA',
+    '76': 'VALLE DEL CAUCA',
+    '81': 'ARAUCA',
+    '85': 'CASANARE',
+    '86': 'PUTUMAYO',
+    '88': 'SAN ANDRES Y PROVIDENCIA',
+    '91': 'AMAZONAS',
+    '94': 'GUAINIA',
+    '95': 'GUAVIARE',
+    '97': 'VAUPES',
+    '99': 'VICHADA',
+}
+
 # ============================================================================
 # CONFIGURACIÓN DEL SISTEMA
 # ============================================================================
@@ -50,7 +90,11 @@ class ConfiguracionConsolidacion:
     NORMALIZADOR_DEPT_MUN_FILE: str = "normalización de departamentos y municipios (NormalizarDeptMun).xlsx"
     NORMALIZADOR_TIPO_PROVEEDOR_FILE: str = "normalización de proveedores (NormalizarTipoProveedor).xlsx"
     NORMALIZADOR_TIPO_PLANTA_FILE: str = "normalización de proveedores (NormalizarTipoPlanta) julio 2026.xlsx"
-    
+
+    # Archivo de regiones con la hoja opcional DIVIPOLA (código → depto/municipio)
+    REGIONES_FILE: str = "regiones2026.xlsx"
+    HOJA_DIVIPOLA: str = "DIVIPOLA"
+
     HOJA_COLUMNAS_OBLIGATORIAS: str = "columnas_obligatorias_liq"
     HOJA_VALIDACIONES: str = "liquidacion"
     
@@ -912,6 +956,9 @@ class CargadorConfiguraciones:
         self.norm_tipo_proveedor_df = pd.DataFrame()
         self.norm_tipo_planta_df = pd.DataFrame()
         self.mapa_nit_proveedor_completo = {}
+
+        # Diccionario DIVIPOLA: código 5 dígitos → (DEPARTAMENTO, MUNICIPIO)
+        self.divipola_dict = {}
     
     def verificar_archivos_config(self) -> Tuple[bool, List[str]]:
         """Verifica existencia de archivos de configuración"""
@@ -982,7 +1029,98 @@ class CargadorConfiguraciones:
                 "ERROR"
             )
             return False
-    
+
+    def cargar_divipola(self) -> bool:
+        """Carga la hoja opcional DIVIPOLA de regiones2026.xlsx (código → depto/municipio).
+        Es opcional: si falta el archivo o la hoja, el fallback DIVIPOLA resuelve
+        solo el departamento con los códigos DANE internos."""
+        self.divipola_dict = {}
+        archivo_path = os.path.join(self.config_dir, ConfiguracionConsolidacion.REGIONES_FILE)
+
+        try:
+            if not os.path.exists(archivo_path):
+                self.gestor_logs.logger.warning(
+                    f"⚠️ No existe {ConfiguracionConsolidacion.REGIONES_FILE}: el fallback "
+                    f"DIVIPOLA resolverá solo el departamento"
+                )
+                return True
+
+            excel_file = pd.ExcelFile(archivo_path)
+            if ConfiguracionConsolidacion.HOJA_DIVIPOLA not in excel_file.sheet_names:
+                self.gestor_logs.logger.warning(
+                    f"⚠️ {ConfiguracionConsolidacion.REGIONES_FILE} no tiene hoja "
+                    f"'{ConfiguracionConsolidacion.HOJA_DIVIPOLA}': el fallback DIVIPOLA "
+                    f"resolverá solo el departamento"
+                )
+                return True
+
+            df_div = pd.read_excel(
+                archivo_path,
+                sheet_name=ConfiguracionConsolidacion.HOJA_DIVIPOLA,
+                dtype=str
+            )
+
+            col_codigo = col_dept = col_muni = None
+            for col_nombre in df_div.columns:
+                col_upper = str(col_nombre).strip().upper()
+                if col_codigo is None and ('DIVIPOLA' in col_upper or 'CODIGO' in col_upper or 'CÓDIGO' in col_upper):
+                    col_codigo = col_nombre
+                elif col_dept is None and 'DEPARTAMENTO' in col_upper:
+                    col_dept = col_nombre
+                elif col_muni is None and 'MUNICIPIO' in col_upper:
+                    col_muni = col_nombre
+
+            if not col_codigo or not col_dept:
+                self.gestor_logs.logger.warning(
+                    "⚠️ Hoja DIVIPOLA sin columnas reconocibles (DIVIPOLA, DEPARTAMENTO, MUNICIPIO); se ignora"
+                )
+                return True
+
+            for _, row in df_div.iterrows():
+                codigo = self._normalizar_codigo_divipola(row[col_codigo])
+                if not codigo:
+                    continue
+                dept = NormalizadorTexto.normalizar_texto_completo(row[col_dept])
+                muni = NormalizadorTexto.normalizar_texto_completo(row[col_muni]) if col_muni is not None else ""
+                self.divipola_dict[codigo] = (dept or None, muni or None)
+
+            self.gestor_logs.logger.info(f"✅ Cargados {len(self.divipola_dict)} códigos DIVIPOLA")
+            return True
+
+        except Exception as e:
+            self.gestor_logs.logger.warning(f"⚠️ Advertencia al cargar hoja DIVIPOLA: {str(e)}")
+            return True
+
+    @staticmethod
+    def _normalizar_codigo_divipola(valor):
+        """Convierte el código DIVIPOLA a texto de 5 dígitos (ej. 5001 → '05001')."""
+        if valor is None or pd.isna(valor):
+            return None
+        texto = str(valor).strip()
+        if texto.endswith('.0'):
+            texto = texto[:-2]
+        if not texto.isdigit() or len(texto) > 5 or int(texto) == 0:
+            return None
+        return texto.zfill(5)
+
+    def ubicacion_divipola(self, filename: str):
+        """
+        Devuelve (departamento, municipio) de la planta que reporta, según el
+        código DIVIPOLA del nombre del archivo (patrón NIT-DIVIPOLA-CODUSP-...).
+        Sin hoja DIVIPOLA solo se resuelve el departamento (códigos DANE internos).
+        Los valores se devuelven normalizados (sin tildes, mayúsculas).
+        """
+        match = re.match(r'^\s*(\d+)-(\d+)-', str(filename))
+        codigo = self._normalizar_codigo_divipola(match.group(2)) if match else None
+        if not codigo:
+            return (None, None)
+
+        if codigo in self.divipola_dict:
+            return self.divipola_dict[codigo]
+
+        dept = DIVIPOLA_DEPARTAMENTOS.get(codigo[:2])
+        return (NormalizadorTexto.normalizar_texto_completo(dept) if dept else None, None)
+
     def cargar_normalizacion_tipo_proveedor(self) -> bool:
         """Carga normalización de tipo de proveedor"""
         archivo_path = os.path.join(
@@ -1844,23 +1982,54 @@ class ProcesadorArchivos:
         if "CLAVE_GEO" in df.columns:
             df = df.drop("CLAVE_GEO")
         
-        # Registrar errores (valores sin normalizar)
+        # Registrar filas sin cruce en la base de normalización
         errores_dept_mun = df.filter(pl.col("DEPARTAMENTO").is_null())
-        num_errores = len(errores_dept_mun)
-        
-        if num_errores > 0:
-            self.gestor_logs.logger.warning(
-                f"⚠️ {num_errores} registros sin normalización Dept/Mun en {filename}"
+        num_sin_match = len(errores_dept_mun)
+
+        # Fallback DIVIPOLA: si la base no resolvió, usar la ubicación de la
+        # planta que reporta (código DIVIPOLA del nombre del archivo)
+        dept_planta, muni_planta = self.configuraciones.ubicacion_divipola(filename)
+        resueltos_divipola = 0
+        if num_sin_match > 0 and dept_planta:
+            resueltos_divipola = num_sin_match
+            df = df.with_columns([
+                pl.when(pl.col("DEPARTAMENTO").is_null())
+                .then(pl.lit(dept_planta))
+                .otherwise(pl.col("DEPARTAMENTO"))
+                .alias("DEPARTAMENTO")
+            ])
+            if muni_planta:
+                df = df.with_columns([
+                    pl.when(pl.col("MUNICIPIO").is_null())
+                    .then(pl.lit(muni_planta))
+                    .otherwise(pl.col("MUNICIPIO"))
+                    .alias("MUNICIPIO")
+                ])
+            self.gestor_logs.logger.info(
+                f"✓ {resueltos_divipola} registros sin cruce Dept/Mun resueltos con la DIVIPOLA "
+                f"de la planta ({dept_planta}/{muni_planta or 'sin municipio'}) en {filename}"
             )
-            self.gestor_logs.incrementar_contador('errores_normalizacion_dept_mun', num_errores)
-            
-            # Guardar errores para reporte
-            for idx in range(min(num_errores, 1000)):
+
+        num_errores = num_sin_match - resueltos_divipola
+
+        if num_sin_match > 0:
+            if num_errores > 0:
+                self.gestor_logs.logger.warning(
+                    f"⚠️ {num_errores} registros sin normalización Dept/Mun en {filename}"
+                )
+                self.gestor_logs.incrementar_contador('errores_normalizacion_dept_mun', num_errores)
+
+            # Guardar en el reporte todas las filas sin cruce en la base,
+            # indicando si la DIVIPOLA de la planta las resolvió
+            for idx in range(min(num_sin_match, 1000)):
                 row = errores_dept_mun.row(idx, named=True)
                 self.gestor_logs.errores_dept_mun.append({
                     'Archivo': filename,
                     'DEPARTAMENTO DEL PREDIO': row.get('DEPARTAMENTO DEL PREDIO', ''),
-                    'MUNICIPIO DEL PREDIO': row.get('MUNICIPIO DEL PREDIO', '')
+                    'MUNICIPIO DEL PREDIO': row.get('MUNICIPIO DEL PREDIO', ''),
+                    'Resuelto con DIVIPOLA': 'SÍ' if resueltos_divipola else 'NO',
+                    'DEPARTAMENTO DIVIPOLA': dept_planta or '',
+                    'MUNICIPIO DIVIPOLA': muni_planta or ''
                 })
         
         # Si no hubo cruce en la base de normalizacion, conservar el valor original
@@ -3379,7 +3548,10 @@ class OrquestadorPrincipal:
             if not self.configuraciones.cargar_normalizacion_dept_mun():
                 messagebox.showerror("Error", "No se pudo cargar normalización Dept/Mun")
                 return
-            
+
+            # Hoja DIVIPOLA (opcional): fallback de ubicación por planta
+            self.configuraciones.cargar_divipola()
+
             if not self.configuraciones.cargar_normalizacion_tipo_proveedor():
                 messagebox.showerror("Error", "No se pudo cargar normalización Tipo Proveedor")
                 return

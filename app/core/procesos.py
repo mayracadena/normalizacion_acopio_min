@@ -259,6 +259,31 @@ REGISTRO: list[Proceso] = [
     ),
     # ------------------------------------------------------ Utilidades
     Proceso(
+        id="organizar_liquidacion",
+        titulo="Organizar liquidación por periodo",
+        descripcion=(
+            "Clasifica los Excel de liquidación en carpetas según la columna "
+            "PERIODO REPORTE del registro histórico (ej. mayo 2026, junio 2026). "
+            "Permite elegir la carpeta a procesar y genera un Excel de "
+            "trazabilidad (origen → destino)."
+        ),
+        categoria=CAT_UTILIDADES,
+        script="organizar_liquidacion_por_periodo.py",
+        tipo="ventana",
+        entrada=(
+            "Carpeta de liquidación (raíz o un lote Liquidacion YYYY-MM-DD) "
+            "y REGISTRO HISTORICO DE REPORTES."
+        ),
+        salida=(
+            "Archivos movidos a carpetas por periodo + reporte Excel en logs "
+            "(carpeta_origen → carpeta_destino)."
+        ),
+        notas=(
+            "Por defecto solo procesa carpetas pendientes (omite las ya "
+            "organizadas tipo 'mayo 2026'). Use simulación antes de mover."
+        ),
+    ),
+    Proceso(
         id="backup_db",
         titulo="Respaldo de base de datos",
         descripcion=(
@@ -271,6 +296,32 @@ REGISTRO: list[Proceso] = [
         entrada="Ninguna. Usa las credenciales del archivo .env.",
         salida="Archivo .backup en la carpeta de respaldos configurada.",
         notas="Requiere pg_dump instalado y accesible en el equipo.",
+    ),
+    Proceso(
+        id="afectaciones_inundacion",
+        titulo="Afectaciones por inundación (censo bovino y catastro)",
+        descripcion=(
+            "Cruza polígonos de inundación, predios catastrales y puntos del "
+            "censo bovino. Calcula predios afectados, área inundada por predio, "
+            "puntos y animales posiblemente impactados (incluye puntos en "
+            "predios afectados aunque no caigan sobre el agua, y puntos en "
+            "inundación sin cobertura catastral)."
+        ),
+        categoria=CAT_UTILIDADES,
+        script="analisis_afectaciones_inundacion.py",
+        tipo="ventana",
+        entrada=(
+            "Shapefile/GeoPackage de inundación, de censo bovino (puntos) y "
+            "de predios catastrales; carpeta de salida."
+        ),
+        salida=(
+            "GeoPackage de predios afectados, puntos bovinos afectados, "
+            "intersección inundación–predio y Excel multi-hoja para jefatura."
+        ),
+        notas=(
+            "Requiere geopandas, shapely y pyogrio. Capas grandes pueden "
+            "tardar varios minutos; la ventana muestra barra de progreso."
+        ),
     ),
 ]
 

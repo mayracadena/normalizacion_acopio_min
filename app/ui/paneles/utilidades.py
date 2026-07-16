@@ -1,4 +1,4 @@
-"""Pestaña Utilidades: respaldo de BD, analizador de nombres Kobo y carpetas."""
+"""Pestaña Utilidades: organización de liquidación, respaldo, Kobo y carpetas."""
 
 from __future__ import annotations
 
@@ -23,6 +23,7 @@ from PySide6.QtWidgets import (
 from app.core import ajustes, entorno
 from app.core import procesos as reg
 from app.core.ejecucion import GestorEjecuciones
+from app.ui import lanzador
 from app.ui.widgets import TarjetaProceso, titulo_seccion
 
 
@@ -38,8 +39,9 @@ class PanelUtilidades(QWidget):
         capa_raiz.addWidget(
             titulo_seccion(
                 "Utilidades",
-                "Herramientas de apoyo: respaldos, verificación de nombres de "
-                "archivo Kobo y acceso rápido a las carpetas de trabajo.",
+                "Herramientas de apoyo: organizar liquidación por periodo, "
+                "afectaciones por inundación (censo bovino y catastro), "
+                "respaldos, verificación de nombres Kobo y acceso a carpetas.",
             )
         )
 
@@ -50,6 +52,18 @@ class PanelUtilidades(QWidget):
         capa = QVBoxLayout(contenido)
         capa.setContentsMargins(0, 0, 8, 0)
         capa.setSpacing(12)
+
+        # --- Organizar liquidación por periodo -----------------------
+        proceso_org = reg.obtener("organizar_liquidacion")
+        tarjeta_org = TarjetaProceso(proceso_org, texto_boton="Abrir…")
+        tarjeta_org.solicitada.connect(self._abrir_organizar_liquidacion)
+        capa.addWidget(tarjeta_org)
+
+        # --- Afectaciones por inundación -----------------------------
+        proceso_inund = reg.obtener("afectaciones_inundacion")
+        tarjeta_inund = TarjetaProceso(proceso_inund, texto_boton="Abrir…")
+        tarjeta_inund.solicitada.connect(self._abrir_afectaciones_inundacion)
+        capa.addWidget(tarjeta_inund)
 
         # --- Respaldo de base de datos -------------------------------
         proceso_backup = reg.obtener("backup_db")
@@ -68,6 +82,14 @@ class PanelUtilidades(QWidget):
         capa_raiz.addWidget(area, 1)
 
     # ------------------------------------------------------------------
+    def _abrir_organizar_liquidacion(self, proceso) -> None:
+        """Lanza la ventana de organización (proceso tipo ventana)."""
+        lanzador.lanzar_proceso(self, self.gestor, proceso)
+
+    def _abrir_afectaciones_inundacion(self, proceso) -> None:
+        """Lanza la ventana de análisis de afectaciones por inundación."""
+        lanzador.lanzar_proceso(self, self.gestor, proceso)
+
     def _respaldar_bd(self, proceso) -> None:
         respuesta = QMessageBox.question(
             self,

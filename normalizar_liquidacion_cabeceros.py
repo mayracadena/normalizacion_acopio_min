@@ -30,9 +30,9 @@ class ConfiguracionPreprocesamiento:
     # Umbrales de calidad de datos
     UMBRAL_DATOS_VALIDOS: float = 0.1  # Al menos 10% de filas con datos válidos
 
-    # Nombres de subcarpetas
+    # Nombres de subcarpetas (las inconsistencias van a Procesamiento;
+    # se identifican en la columna Categoría del reporte de PREPROCESAMIENTO)
     CARPETA_NO_COMPATIBLES: str = "Archivos NO compatibles"
-    CARPETA_INCONSISTENCIAS: str = "Inconsistencias"
     CARPETA_PROCESAMIENTO: str = "Procesamiento"
 
     # Archivos de configuración
@@ -140,6 +140,7 @@ class GestorLogs:
         'archivos_con_errores': 0,
         'archivos_no_compatibles': 0,
         'archivos_inconsistencias': 0,
+        'archivos_hoja_no_estandar': 0,
         'archivos_sin_datos_validos': 0,
         'archivos_descartados_correccion': 0,
         'errores_encabezados': 0,
@@ -1462,6 +1463,27 @@ class ProcesadorArchivos:
         
         return len(filas_con_errores) / total_filas
 
+    def _hoja_tiene_columnas_criticas(self, xls: pd.ExcelFile, nombre_hoja: str) -> bool:
+        """
+        Verifica si una hoja contiene todas las columnas críticas
+        (tras normalizar sus cabeceros), sin importar el nombre de la hoja.
+        """
+        try:
+            df_head = pd.read_excel(xls, sheet_name=nombre_hoja, nrows=0)
+        except Exception:
+            return False
+
+        if len(df_head.columns) == 0:
+            return False
+
+        columnas_normalizadas = set()
+        for cabecero in df_head.columns:
+            normalizado, _, _ = self.normalizador_cabeceros.buscar_mejor_coincidencia(str(cabecero))
+            columnas_normalizadas.add(normalizado if normalizado else str(cabecero))
+
+        columnas_criticas = self.configuraciones.columnas_criticas or self.config.COLUMNAS_CRITICAS
+        return all(col in columnas_normalizadas for col in columnas_criticas)
+
     def procesar_archivo(self, file_path: str) -> Dict:
         """Procesa un archivo Excel completo"""
         file_name = os.path.basename(file_path)
@@ -1482,6 +1504,7 @@ class ProcesadorArchivos:
             'total_filas': 0,
             'total_litros_comprados': 0.0,
             'porcentaje_inconsistencias': 0.0,
+            'observacion_hoja': None,
             'error_general': None
         }
         
@@ -1494,6 +1517,7 @@ class ProcesadorArchivos:
 
             # Validar que el archivo no esté corrupto
             hoja_encontrada = None
+            hoja_no_estandar = False
             try:
                 with pd.ExcelFile(file_path) as xls:
                     for nombre_hoja in self.config.NOMBRES_HOJA_OBJETIVO:
@@ -1501,8 +1525,25 @@ class ProcesadorArchivos:
                             hoja_encontrada = nombre_hoja
                             break
                     if hoja_encontrada is None:
+                        # Plan B: buscar una hoja que, aunque no tenga el nombre estándar,
+                        # contenga las columnas críticas de liquidación.
+                        # Se prueban primero las hojas cuyo nombre contiene "LIQUID"
+                        # para no elegir otra hoja del libro por accidente.
+                        hojas_candidatas = sorted(
+                            xls.sheet_names,
+                            key=lambda h: 0 if 'LIQUID' in self.normalizador_texto.normalizar_texto_completo(h) else 1
+                        )
+                        for nombre_hoja in hojas_candidatas:
+                            if self._hoja_tiene_columnas_criticas(xls, nombre_hoja):
+                                hoja_encontrada = nombre_hoja
+                                hoja_no_estandar = True
+                                break
+                    if hoja_encontrada is None:
                         resultado['categoria'] = 'no_compatibles'
-                        resultado['error_general'] = f"Hoja de liquidación no encontrada (buscadas: {', '.join(self.config.NOMBRES_HOJA_OBJETIVO)})"
+                        resultado['error_general'] = (
+                            f"Hoja de liquidación no encontrada (buscadas: {', '.join(self.config.NOMBRES_HOJA_OBJETIVO)}) "
+                            f"y ninguna hoja del archivo tiene las columnas requeridas"
+                        )
                         return resultado
             except Exception as e:
                 resultado['categoria'] = 'no_compatibles'
@@ -1514,6 +1555,19 @@ class ProcesadorArchivos:
                     "ERROR"
                 )
                 return resultado
+
+            if hoja_no_estandar:
+                resultado['observacion_hoja'] = (
+                    f"Hoja '{hoja_encontrada}' no tiene el nombre estándar "
+                    f"({', '.join(self.config.NOMBRES_HOJA_OBJETIVO)}); se procesó por tener las columnas requeridas"
+                )
+                self.gestor_logs.registrar_evento(
+                    "HOJA_NO_ESTANDAR",
+                    file_name,
+                    resultado['observacion_hoja'],
+                    "WARNING"
+                )
+                self.gestor_logs.incrementar_contador('archivos_hoja_no_estandar')
 
             # Leer datos del Excel con dtype=str para preservar ceros iniciales (ej: COMPROBANTE DE PAGO)
             try:
@@ -1642,9 +1696,23 @@ class ProcesadorArchivos:
                 )
                 data['COMPROBANTE DE PAGO'] = data['COMPROBANTE DE PAGO'].fillna('')
 
-            # Guardar archivo procesado
+            # Guardar archivo procesado. Si la hoja no tenía el nombre estándar,
+            # se guarda con el nombre estándar y se elimina la hoja original para
+            # que los pasos posteriores (ej. consolidado) la encuentren por nombre.
+            hoja_destino = self.config.NOMBRES_HOJA_OBJETIVO[0] if hoja_no_estandar else hoja_encontrada
             with pd.ExcelWriter(file_path, engine="openpyxl", mode="a", if_sheet_exists="replace") as writer:
-                data.to_excel(writer, sheet_name=hoja_encontrada, index=False)
+                if hoja_no_estandar and hoja_encontrada in writer.book.sheetnames:
+                    del writer.book[hoja_encontrada]
+                data.to_excel(writer, sheet_name=hoja_destino, index=False)
+
+            if hoja_no_estandar:
+                resultado['observacion_hoja'] += f"; guardada con el nombre estándar '{hoja_destino}'"
+                self.gestor_logs.registrar_evento(
+                    "HOJA_RENOMBRADA",
+                    file_name,
+                    f"Hoja '{hoja_encontrada}' renombrada a '{hoja_destino}' al guardar",
+                    "INFO"
+                )
             
             resultado['procesado'] = True
             self.gestor_logs.registrar_evento(
@@ -1693,7 +1761,6 @@ class GestorSubcarpetas:
     def _crear_subcarpetas(self):
         carpetas = [
             self.config.CARPETA_NO_COMPATIBLES,
-            self.config.CARPETA_INCONSISTENCIAS,
             self.config.CARPETA_PROCESAMIENTO
         ]
         
@@ -1719,9 +1786,7 @@ class GestorSubcarpetas:
             # Determinar carpeta de destino
             if categoria == 'no_compatibles':
                 destino = os.path.join(self.directorio_base, self.config.CARPETA_NO_COMPATIBLES, file_name)
-            elif categoria == 'inconsistencias':
-                destino = os.path.join(self.directorio_base, self.config.CARPETA_INCONSISTENCIAS, file_name)
-            elif categoria == 'procesamiento':
+            elif categoria in ('inconsistencias', 'procesamiento'):
                 destino = os.path.join(self.directorio_base, self.config.CARPETA_PROCESAMIENTO, file_name)
             else:
                 # Si la categoría no es válida, usar 'no_compatibles' por defecto
@@ -1801,6 +1866,7 @@ class GeneradorReportes:
                     'Errores Periodo Liquidado': len(resultado['error_periodo_liquidado']),
                     'Errores Validación': len(resultado['error_validaciones']),
                     'Procesado': 'Sí' if resultado['procesado'] else 'No',
+                    'Observación Hoja': resultado.get('observacion_hoja') or 'Ninguna',
                     'Error General': resultado['error_general'] or 'Ninguno'
                 })
                 

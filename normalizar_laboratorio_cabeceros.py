@@ -61,9 +61,9 @@ class ConfiguracionPreprocesamiento:
     # Umbrales de calidad de datos (NUEVO)
     UMBRAL_DATOS_VALIDOS: float = 0.1  # Al menos 10% de filas con datos válidos
     
-    # Nombres de subcarpetas
+    # Nombres de subcarpetas (las inconsistencias van a Procesamiento;
+    # se identifican en la columna Categoría del reporte de PREPROCESAMIENTO)
     CARPETA_NO_COMPATIBLES: str = "Archivos NO compatibles"
-    CARPETA_INCONSISTENCIAS: str = "Inconsistencias"
     CARPETA_PROCESAMIENTO: str = "Procesamiento"
     
     # Archivos de configuración
@@ -1765,7 +1765,6 @@ class GestorArchivos:
     def _crear_subcarpetas(self):
         carpetas = [
             self.config.CARPETA_NO_COMPATIBLES,
-            self.config.CARPETA_INCONSISTENCIAS,
             self.config.CARPETA_PROCESAMIENTO
         ]
         
@@ -1780,9 +1779,7 @@ class GestorArchivos:
             
             if categoria == 'no_compatibles':
                 destino = os.path.join(self.directorio_base, self.config.CARPETA_NO_COMPATIBLES, file_name)
-            elif categoria == 'inconsistencias':
-                destino = os.path.join(self.directorio_base, self.config.CARPETA_INCONSISTENCIAS, file_name)
-            elif categoria == 'procesamiento':
+            elif categoria in ('inconsistencias', 'procesamiento'):
                 destino = os.path.join(self.directorio_base, self.config.CARPETA_PROCESAMIENTO, file_name)
             else:
                 return False

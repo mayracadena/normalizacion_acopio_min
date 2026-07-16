@@ -24,6 +24,17 @@ import unicodedata
 # CONSTANTES
 # ============================================================================
 FACTOR_CONVERSION = 10.32  # Factor fijo para cálculos de calidad
+TOLERANCIA_DIF_PRECIO = 1.0  # $/lt: diferencias menores o iguales se consideran redondeo, no error de liquidación
+
+
+def _a_float(valor):
+    """Convierte a float; devuelve None si es nulo, vacío o no numérico."""
+    try:
+        if valor is None or pd.isna(valor):
+            return None
+        return float(valor)
+    except (ValueError, TypeError):
+        return None
 
 
 def _normalizar_texto_basico(texto) -> str:
@@ -31,7 +42,14 @@ def _normalizar_texto_basico(texto) -> str:
     return re.sub(r'\s+', ' ', str(texto).strip().upper())
 
 
-VALORES_TEXTO_VACIOS = {'', '(EN BLANCO)', 'NAN', 'NONE', 'NA', 'N/A', '<NA>'}
+def _quitar_tildes(texto) -> str:
+    """Elimina tildes/diacríticos (CÓRDOBA → CORDOBA)."""
+    return unicodedata.normalize('NFD', str(texto)).encode('ascii', 'ignore').decode('ascii')
+
+
+# '0' y '0.0' se tratan como vacíos: aparecen como marcador de "sin dato" en
+# los campos geográficos (municipio "0") y nunca son un nombre válido.
+VALORES_TEXTO_VACIOS = {'', '(EN BLANCO)', 'NAN', 'NONE', 'NA', 'N/A', '<NA>', '0', '0.0'}
 
 
 def _es_valor_texto_vacio(valor) -> bool:
@@ -52,6 +70,48 @@ def _valor_texto_valido_polars(nombre_columna: str) -> pl.Expr:
     """Expresion booleana para valores geograficos informados en Polars."""
     texto = pl.col(nombre_columna).cast(pl.Utf8).str.strip_chars().str.to_uppercase().fill_null("")
     return pl.col(nombre_columna).is_not_null() & ~texto.is_in(list(VALORES_TEXTO_VACIOS))
+
+
+# Códigos DIVIPOLA (DANE) de departamento: los 2 primeros dígitos del código
+# municipal de 5 dígitos que viene en el nombre del archivo reportado
+# (NIT-DIVIPOLA-CODUSP-...). Permiten ubicar la planta que reporta a nivel de
+# departamento (y por tanto clasificar Región 1/2) aunque no exista la hoja
+# opcional DIVIPOLA de municipios en el archivo de configuración.
+DIVIPOLA_DEPARTAMENTOS = {
+    '05': 'ANTIOQUIA',
+    '08': 'ATLANTICO',
+    '11': 'BOGOTA D.C.',
+    '13': 'BOLIVAR',
+    '15': 'BOYACA',
+    '17': 'CALDAS',
+    '18': 'CAQUETA',
+    '19': 'CAUCA',
+    '20': 'CESAR',
+    '23': 'CORDOBA',
+    '25': 'CUNDINAMARCA',
+    '27': 'CHOCO',
+    '41': 'HUILA',
+    '44': 'LA GUAJIRA',
+    '47': 'MAGDALENA',
+    '50': 'META',
+    '52': 'NARIÑO',
+    '54': 'NORTE DE SANTANDER',
+    '63': 'QUINDIO',
+    '66': 'RISARALDA',
+    '68': 'SANTANDER',
+    '70': 'SUCRE',
+    '73': 'TOLIMA',
+    '76': 'VALLE DEL CAUCA',
+    '81': 'ARAUCA',
+    '85': 'CASANARE',
+    '86': 'PUTUMAYO',
+    '88': 'SAN ANDRES Y PROVIDENCIA',
+    '91': 'AMAZONAS',
+    '94': 'GUAINIA',
+    '95': 'GUAVIARE',
+    '97': 'VAUPES',
+    '99': 'VICHADA',
+}
 
 # Variantes conocidas de conceptos de pago escritos de forma distinta.
 # Clave: subcadena a buscar (sin tildes, mayúsculas).
@@ -150,26 +210,29 @@ COLUMNAS_SALIDA = [
     'DEPARTAMENTO_USADO',
     'MUNICIPIO_USADO',
     'REGION_CALCULADA',
+    'UBICACION_ORIGEN',
     'VOLUMEN_FINAL',
     'TIPO VEHICULO normalizado adoptado',
     'DISTANCIA_TOTAL_KM',
     'TARIFA TRANSPORTE CALCULADO',
+    'diferencia descuento transporte',
+    'diagnostico transporte',
     'BONIFICACION_UFC_NORMA',
     'COMPARACION_BONIF_UFC',
+    'diferencia bonif higienica',
     'PRECIO PROMEDIO NACIONAL',
-    'concepto proteina multiplicacion',
-    'precio_gramo_proteína_región',
-    'concepto grasa multiplicacion',
-    'precio_gramo_grasa_región',
-    'solidos totales multiplicacion',
-    'precio_gramo_sólidos_región',
     'PRECIO_CONCEPTO_CALCULADO',
     'comparacion precios concepto',
+    '% solidos implicito liquidacion',
+    'diferencia % solidos implicito',
+    'diagnostico region composicional',
+    'alerta datos calidad',
     'precio resolucion 017 calculado',
     'diferencias precios resolucion 017',
     'precio regulado calculado',
     'precio regulado crudo',
     'diferencia precio regulado',
+    'diagnostico liquidacion',
 ]
 
 # Mapeo de nombres internos → nombres de encabezado en los Excel de salida.
@@ -238,26 +301,29 @@ RENAME_MAP = {
     'DEPARTAMENTO_USADO':                                                   '(C)DEPARTAMENTO_USADO',
     'MUNICIPIO_USADO':                                                      '(C)MUNICIPIO_USADO',
     'REGION_CALCULADA':                                                     '(C)REGION_CALCULADA',
+    'UBICACION_ORIGEN':                                                     '(C)UBICACION_ORIGEN',
     'VOLUMEN_FINAL':                                                        '(C)VOLUMEN_FINAL',
     'TIPO VEHICULO normalizado adoptado':                                   '(C)TIPO VEHICULO normalizado adoptado',
     'DISTANCIA_TOTAL_KM':                                                   '(C)DISTANCIA_TOTAL_KM',
     'TARIFA TRANSPORTE CALCULADO':                                          '(C)TARIFA TRANSPORTE CALCULADO',
+    'diferencia descuento transporte':                                      '(C)diferencia descuento transporte',
+    'diagnostico transporte':                                               '(C)diagnostico transporte',
     'BONIFICACION_UFC_NORMA':                                               '(C)BONIFICACION_UFC_NORMA',
     'COMPARACION_BONIF_UFC':                                                '(C)COMPARACION_BONIF_UFC',
+    'diferencia bonif higienica':                                           '(C)diferencia bonif higienica',
     'PRECIO PROMEDIO NACIONAL':                                             '(C)PRECIO PROMEDIO NACIONAL',
-    'concepto proteina multiplicacion':                                     '(C)concepto proteina multiplicacion',
-    'precio_gramo_proteína_región':                                         '(C)precio_gramo_proteína_región',
-    'concepto grasa multiplicacion':                                        '(C)concepto grasa multiplicacion',
-    'precio_gramo_grasa_región':                                            '(C)precio_gramo_grasa_región',
-    'solidos totales multiplicacion':                                       '(C)solidos totales multiplicacion',
-    'precio_gramo_sólidos_región':                                          '(C)precio_gramo_sólidos_región',
     'PRECIO_CONCEPTO_CALCULADO':                                            '(C)PRECIO_CONCEPTO_CALCULADO',
     'comparacion precios concepto':                                         '(C)comparacion precios concepto',
+    '% solidos implicito liquidacion':                                      '(C)% solidos implicito liquidacion',
+    'diferencia % solidos implicito':                                       '(C)diferencia % solidos implicito',
+    'diagnostico region composicional':                                     '(C)diagnostico region composicional',
+    'alerta datos calidad':                                                 '(C)alerta datos calidad',
     'precio resolucion 017 calculado':                                      '(C)precio resolucion 017 calculado',
     'diferencias precios resolucion 017':                                   '(C)diferencias precios resolucion 017',
     'precio regulado calculado':                                            '(C) precio regulado calculado',
     'precio regulado crudo':                                                '(C) precio regulado crudo',
     'diferencia precio regulado':                                           '(C) diferencia precio regulado',
+    'diagnostico liquidacion':                                              '(C)diagnostico liquidacion',
 }
 
 def _aplicar_columnas_salida(df: 'pd.DataFrame') -> 'pd.DataFrame':
@@ -413,6 +479,9 @@ class ConfiguracionCruce:
             # Cargar archivo de normalización de tipo de camión
             self._cargar_normalizacion_camion()
 
+            # Cargar hoja opcional DIVIPOLA (código → depto/municipio de la planta)
+            self._cargar_divipola()
+
         except Exception as e:
             raise Exception(f"❌ Error al cargar configuración: {str(e)}")
 
@@ -429,8 +498,15 @@ class ConfiguracionCruce:
         if not departamento or pd.isna(departamento):
             return "SIN CLASIFICAR"
 
-        # Normalizar departamento (uppercase, strip, espacios internos compactados)
-        dept_normalizado = _normalizar_texto_basico(departamento)
+        # Normalizar departamento (uppercase, strip, espacios compactados, sin tildes)
+        # para que "CORDOBA" coincida con "CÓRDOBA" sin importar cómo se escribió.
+        dept_normalizado = _normalizar_texto_basico(_quitar_tildes(departamento))
+
+        # Cache: el mismo departamento se consulta miles de veces por corrida
+        if not hasattr(self, '_cache_regiones'):
+            self._cache_regiones = {}
+        if dept_normalizado in self._cache_regiones:
+            return self._cache_regiones[dept_normalizado]
 
         # Detectar el nombre de la columna de departamento
         columnas_disponibles = self.departamentos_regiones.columns
@@ -460,21 +536,21 @@ class ConfiguracionCruce:
                 f"Columnas disponibles: {', '.join(columnas_disponibles)}"
             )
 
-        # Buscar en la tabla
-        resultado = self.departamentos_regiones.filter(
-            pl.col(columna_dept)
-            .cast(pl.Utf8)
-            .str.to_uppercase()
-            .str.strip_chars()
-            .str.replace_all(r'\s+', ' ')
-            == dept_normalizado
-        )
+        # Buscar en la tabla comparando también sin tildes (la tabla es pequeña,
+        # por lo que iterar en Python no afecta el rendimiento)
+        resultado = "SIN CLASIFICAR"
+        for fila in self.departamentos_regiones.iter_rows(named=True):
+            nombre_tabla = fila[columna_dept]
+            if nombre_tabla is None:
+                continue
+            if _normalizar_texto_basico(_quitar_tildes(nombre_tabla)) == dept_normalizado:
+                region = fila[columna_region]
+                if region in [1, 2]:
+                    resultado = f"Region {region}"
+                break
 
-        if resultado.height > 0:
-            region = resultado.row(0, named=True)[columna_region]
-            return f"Region {region}" if region in [1, 2] else "SIN CLASIFICAR"
-
-        return "SIN CLASIFICAR"
+        self._cache_regiones[dept_normalizado] = resultado
+        return resultado
 
     def obtener_precio_gramo(self, concepto: str, region: str) -> float:
         """
@@ -851,6 +927,89 @@ class ConfiguracionCruce:
         nombre_normalizado = self.normalizacion_camion.get(vehiculo_upper, "NO NORMALIZADO")
 
         return nombre_normalizado
+
+    def _cargar_divipola(self):
+        """Carga la hoja opcional DIVIPOLA (código → departamento/municipio)"""
+        self.divipola_plantas = {}
+        try:
+            excel_file = pd.ExcelFile(self.ruta_config)
+            if 'DIVIPOLA' not in excel_file.sheet_names:
+                print("   ℹ Hoja 'DIVIPOLA' no encontrada en la configuración: la ubicación de la")
+                print("     planta se resolverá solo a nivel de departamento (códigos DANE internos).")
+                print("     Para resolver también el municipio, agregue una hoja 'DIVIPOLA' con las")
+                print("     columnas: DIVIPOLA (5 dígitos, texto), DEPARTAMENTO y MUNICIPIO.")
+                return
+
+            print("   ✓ Cargando DIVIPOLA...")
+            df_div = pd.read_excel(self.ruta_config, sheet_name='DIVIPOLA', dtype=str)
+
+            col_codigo = col_dept = col_muni = None
+            for col in df_div.columns:
+                col_upper = str(col).strip().upper()
+                if col_codigo is None and ('DIVIPOLA' in col_upper or 'CODIGO' in col_upper or 'CÓDIGO' in col_upper):
+                    col_codigo = col
+                elif col_dept is None and 'DEPARTAMENTO' in col_upper:
+                    col_dept = col
+                elif col_muni is None and 'MUNICIPIO' in col_upper:
+                    col_muni = col
+
+            if not col_codigo or not col_dept:
+                print("   ⚠ Hoja DIVIPOLA sin columnas reconocibles (se esperan DIVIPOLA,")
+                print("     DEPARTAMENTO y MUNICIPIO); se ignora la hoja.")
+                return
+
+            for _, row in df_div.iterrows():
+                codigo = self._normalizar_divipola(row[col_codigo])
+                if not codigo:
+                    continue
+                dept = str(row[col_dept]).strip() if pd.notna(row[col_dept]) else None
+                muni = str(row[col_muni]).strip() if col_muni and pd.notna(row[col_muni]) else None
+                self.divipola_plantas[codigo] = (dept, muni)
+
+            print(f"   ✓ Cargados {len(self.divipola_plantas):,} códigos DIVIPOLA")
+
+        except Exception as e:
+            print(f"   ⚠ Advertencia al cargar hoja DIVIPOLA: {str(e)}")
+
+    @staticmethod
+    def _normalizar_divipola(valor):
+        """Convierte el código DIVIPOLA a texto de 5 dígitos (ej. 5001 → '05001')."""
+        if valor is None or pd.isna(valor):
+            return None
+        texto = str(valor).strip()
+        if texto.endswith('.0'):
+            texto = texto[:-2]
+        if not texto.isdigit() or len(texto) > 5 or int(texto) == 0:
+            return None
+        return texto.zfill(5)
+
+    @staticmethod
+    def _divipola_desde_clave(clave_merge):
+        """Extrae el DIVIPOLA del segmento NIT-DIVIPOLA-USP de la clave de merge
+        (formato COMPROBANTE|NIT-DIVIPOLA-USP|NIT_PROVEEDOR|PERIODO)."""
+        try:
+            segmentos = str(clave_merge).split('|')[1].split('-')
+            return segmentos[1] if len(segmentos) > 1 else None
+        except IndexError:
+            return None
+
+    def ubicacion_planta(self, divipola, clave_merge=None):
+        """
+        Devuelve (departamento, municipio) de la planta que reporta, a partir del
+        código DIVIPOLA extraído del nombre del archivo (Extracted_divipola).
+        Si el código no viene, intenta extraerlo de la clave de merge.
+        Sin hoja DIVIPOLA solo se resuelve el departamento (2 primeros dígitos DANE).
+        """
+        codigo = self._normalizar_divipola(divipola)
+        if not codigo and clave_merge is not None:
+            codigo = self._normalizar_divipola(self._divipola_desde_clave(clave_merge))
+        if not codigo:
+            return (None, None)
+
+        if codigo in self.divipola_plantas:
+            return self.divipola_plantas[codigo]
+
+        return (DIVIPOLA_DEPARTAMENTOS.get(codigo[:2]), None)
 
 
 # ============================================================================
@@ -1451,8 +1610,8 @@ class ProcesadorCruce:
             ])
             if col_resolucion_017 in df_pl.columns:
                 df_pl = df_pl.with_columns([
-                    (_safe('precio resolucion 017 calculado') -
-                     _safe(col_resolucion_017))
+                    (_safe(col_resolucion_017) -
+                     _safe('precio resolucion 017 calculado'))
                     .round(2)
                     .alias('diferencias precios resolucion 017'),
                 ])
@@ -1518,7 +1677,7 @@ class ProcesadorCruce:
                     precio_regulado_crudo_expr.round(2).alias('precio regulado crudo'),
                 ])
                 df_pl = df_pl.with_columns([
-                    (_safe('precio regulado calculado') - _safe('precio regulado crudo'))
+                    (_safe('precio regulado crudo') - _safe('precio regulado calculado'))
                     .round(2)
                     .alias('diferencia precio regulado'),
                 ])
@@ -1526,6 +1685,75 @@ class ProcesadorCruce:
             else:
                 cols_faltantes = [c for c in cols_crudo_req if c not in df_pl.columns]
                 print(f"   ⚠ Columnas faltantes para precio regulado crudo: {cols_faltantes}")
+
+        # -----------------------------------------------------------------
+        # diagnostico liquidacion: resumen por fila de las validaciones que
+        # fallaron (vacío → 'OK'; sin comparaciones posibles → 'SIN DATOS')
+        # -----------------------------------------------------------------
+        print("\n🔄 Generando diagnóstico de liquidación por fila...")
+
+        def _num_col(col: str) -> pl.Expr:
+            return pl.col(col).cast(pl.Float64, strict=False)
+
+        # (condición_de_falla, etiqueta, hay_dato_para_validar)
+        validaciones = []
+        if 'comparacion precios concepto' in df_pl.columns:
+            validaciones.append((
+                _num_col('comparacion precios concepto').abs() > TOLERANCIA_DIF_PRECIO,
+                'PRECIO COMPOSICIONAL',
+                pl.col('comparacion precios concepto').is_not_null(),
+            ))
+        if 'diagnostico transporte' in df_pl.columns:
+            validaciones.append((
+                pl.col('diagnostico transporte').is_in(['descontó de más', 'descontó de menos', 'no descontó']),
+                'TRANSPORTE',
+                pl.col('diagnostico transporte') != 'SIN DATOS',
+            ))
+        if 'COMPARACION_BONIF_UFC' in df_pl.columns:
+            validaciones.append((
+                pl.col('COMPARACION_BONIF_UFC').is_in(
+                    ['bonificó mas', 'bonificó menos', 'descontó mas', 'descontó menos', 'no descontó']),
+                'BONIF HIGIÉNICA',
+                ~pl.col('COMPARACION_BONIF_UFC').is_in(['SIN DATOS', 'ERROR']),
+            ))
+        if 'diferencias precios resolucion 017' in df_pl.columns:
+            validaciones.append((
+                _num_col('diferencias precios resolucion 017').abs() > TOLERANCIA_DIF_PRECIO,
+                'PRECIO R017',
+                pl.col('diferencias precios resolucion 017').is_not_null(),
+            ))
+        if 'diferencia precio regulado' in df_pl.columns:
+            validaciones.append((
+                _num_col('diferencia precio regulado').abs() > TOLERANCIA_DIF_PRECIO,
+                'PRECIO REGULADO',
+                pl.col('diferencia precio regulado').is_not_null(),
+            ))
+        if 'alerta datos calidad' in df_pl.columns:
+            validaciones.append((
+                pl.col('alerta datos calidad').is_not_null(),
+                'DATOS CALIDAD',
+                pl.lit(False),  # una alerta no cuenta como comparación con datos
+            ))
+
+        if validaciones:
+            diag_expr = pl.lit('')
+            hay_datos = pl.lit(False)
+            for condicion, etiqueta, con_datos in validaciones:
+                condicion = condicion.fill_null(False)
+                diag_expr = (
+                    pl.when(condicion & (diag_expr == pl.lit(''))).then(pl.lit(etiqueta))
+                      .when(condicion).then(diag_expr + pl.lit('; ' + etiqueta))
+                      .otherwise(diag_expr)
+                )
+                hay_datos = hay_datos | con_datos.fill_null(False)
+
+            df_pl = df_pl.with_columns([
+                pl.when(diag_expr != pl.lit('')).then(diag_expr)
+                  .when(hay_datos).then(pl.lit('OK'))
+                  .otherwise(pl.lit('SIN DATOS PARA VALIDAR'))
+                  .alias('diagnostico liquidacion')
+            ])
+            print("   ✓ diagnostico liquidacion creado")
 
         # Corrección TIPO DE PROVEEDOR FINAL según CORECCION TIPO DE PROVEEDOR (acopio)
         # Regla (misma lógica aplica tanto a acopio como al fallback de liquidación):
@@ -1635,14 +1863,66 @@ class ProcesadorCruce:
         else:
             raise ValueError("❌ No se encontraron columnas de departamento")
 
-        # Calcular región
+        # Calcular región con fallback por ubicación de la planta:
+        #   1. Si DEPARTAMENTO_USADO / MUNICIPIO_USADO quedaron vacíos, se completan
+        #      con la ubicación de la planta que reporta (DIVIPOLA del nombre del archivo).
+        #   2. Si el departamento reportado no clasifica en Región 1/2 (ej. mal escrito),
+        #      la región se toma del departamento de la planta.
+        # La columna UBICACION_ORIGEN indica cuándo se usó la planta ('PLANTA (DIVIPOLA)').
+        n_filas = df.height
+        deptos_usados = df['DEPARTAMENTO_USADO'].to_list()
+        tiene_muni = 'MUNICIPIO_USADO' in df.columns
+        munis_usados = df['MUNICIPIO_USADO'].to_list() if tiene_muni else [None] * n_filas
+        divipolas = df['Extracted_divipola'].to_list() if 'Extracted_divipola' in df.columns else [None] * n_filas
+        claves = df['CLAVE_MERGE'].to_list() if 'CLAVE_MERGE' in df.columns else [None] * n_filas
+
         regiones = []
-        for dept in df['DEPARTAMENTO_USADO'].to_list():
-            regiones.append(self.config.obtener_region(dept))
+        origenes = []
+        deptos_planta_sin_region = set()
+
+        for i in range(n_filas):
+            depto = deptos_usados[i]
+            origen = 'REPORTADO'
+
+            depto_planta, muni_planta = self.config.ubicacion_planta(divipolas[i], claves[i])
+
+            # Completar departamento/municipio vacíos con la ubicación de la planta
+            if _es_valor_texto_vacio(depto) and depto_planta:
+                depto = depto_planta
+                deptos_usados[i] = depto_planta
+                origen = 'PLANTA (DIVIPOLA)'
+            if tiene_muni and _es_valor_texto_vacio(munis_usados[i]) and muni_planta:
+                munis_usados[i] = muni_planta
+                origen = 'PLANTA (DIVIPOLA)'
+
+            region = self.config.obtener_region(depto)
+
+            # Si el departamento reportado no clasifica, usar el de la planta
+            if region == 'SIN CLASIFICAR' and depto_planta:
+                region_planta = self.config.obtener_region(depto_planta)
+                if region_planta != 'SIN CLASIFICAR':
+                    region = region_planta
+                    origen = 'PLANTA (DIVIPOLA)'
+                else:
+                    deptos_planta_sin_region.add(str(depto_planta))
+
+            regiones.append(region)
+            origenes.append(origen)
 
         df = df.with_columns([
-            pl.Series('REGION_CALCULADA', regiones)
+            pl.Series('DEPARTAMENTO_USADO', deptos_usados),
+            pl.Series('REGION_CALCULADA', regiones),
+            pl.Series('UBICACION_ORIGEN', origenes),
         ])
+        if tiene_muni:
+            df = df.with_columns([pl.Series('MUNICIPIO_USADO', munis_usados)])
+
+        usos_planta = sum(1 for o in origenes if o != 'REPORTADO')
+        if usos_planta:
+            print(f"   ✓ {usos_planta:,} registro(s) completados/clasificados con la ubicación de la planta (DIVIPOLA)")
+        if deptos_planta_sin_region:
+            print("   ⚠ Departamentos de planta sin región en DEPARTAMENTOS_REGIONES: "
+                  + ", ".join(sorted(deptos_planta_sin_region)))
 
         # Volumen final (fallback)
         if COLUMNAS['VOL_ACOPIO'] in columnas_disponibles and COLUMNAS['VOL_LIQUIDACION'] in columnas_disponibles:
@@ -1756,14 +2036,12 @@ class ProcesadorCruce:
         precios_calculados = []
         errores_precio = []
 
-        # Nuevas columnas de detalle (None cuando el concepto no aplica)
+        # Columnas de diagnóstico (None cuando el concepto no aplica)
         col_precio_promedio_nacional   = []
-        col_prot_multiplicacion        = []
-        col_precio_gramo_proteina      = []
-        col_grasa_multiplicacion       = []
-        col_precio_gramo_grasa         = []
-        col_solidos_multiplicacion     = []
-        col_precio_gramo_solidos       = []
+        col_pct_solidos_implicito      = []
+        col_dif_pct_solidos            = []
+        col_diagnostico_region         = []
+        col_alerta_calidad             = []
 
         conceptos_no_reconocidos = []
 
@@ -1773,11 +2051,14 @@ class ProcesadorCruce:
             region = fila['REGION_CALCULADA']
             precio = None
 
-            # Inicializar detalle de esta fila en None
+            # Inicializar diagnóstico de esta fila en None
             ppn = None
-            prot_mult = None; p_gramo_prot = None
-            grasa_mult = None; p_gramo_grasa = None
-            sol_mult = None;   p_gramo_sol = None
+            pct_solidos_implicito = None
+            dif_pct_solidos = None
+            diagnostico_region = None
+            alertas_calidad = []
+            precio_region_alterna = None
+            es_composicional = False
 
             concepto_reconocido = False
 
@@ -1799,6 +2080,7 @@ class ProcesadorCruce:
                 ])
 
                 if tiene_datos_calidad:
+                    alertas_calidad.append('PPN CON DATOS DE CALIDAD')
                     errores_precio.append({
                         'Fila': idx + 1,
                         'Tipo_Error': 'PRECIO_NACIONAL_CON_CALIDAD',
@@ -1812,29 +2094,65 @@ class ProcesadorCruce:
             # CASO B: Proteína y Grasa
             elif 'PROTEINA' in concepto and 'GRASA' in concepto:
                 concepto_reconocido = True
+                es_composicional = True
                 proteina = fila.get(COLUMNAS['PROTEINA'])
                 grasa    = fila.get(COLUMNAS['GRASA'])
+
+                if not _a_float(proteina):
+                    alertas_calidad.append('% PROTEÍNA VACÍO O CERO')
+                if not _a_float(grasa):
+                    alertas_calidad.append('% GRASA VACÍO O CERO')
+                if region == "SIN CLASIFICAR":
+                    alertas_calidad.append('REGIÓN SIN CLASIFICAR')
 
                 if proteina and grasa and region != "SIN CLASIFICAR":
                     p_gramo_prot  = self.config.obtener_precio_gramo('PROTEÍNA',   region)
                     p_gramo_grasa = self.config.obtener_precio_gramo('GRASA',      region)
 
                     if p_gramo_prot and p_gramo_grasa:
-                        prot_mult  = proteina * FACTOR_CONVERSION
-                        grasa_mult = grasa    * FACTOR_CONVERSION
-                        precio = (prot_mult * p_gramo_prot) + (grasa_mult * p_gramo_grasa)
+                        precio = (proteina * FACTOR_CONVERSION * p_gramo_prot) + \
+                                 (grasa    * FACTOR_CONVERSION * p_gramo_grasa)
+
+                    # Precio que resultaría con las tarifas de la otra región
+                    # (para detectar plantas que liquidaron con la región equivocada)
+                    if region in ("Region 1", "Region 2"):
+                        region_alterna = "Region 2" if region == "Region 1" else "Region 1"
+                        p_prot_alt  = self.config.obtener_precio_gramo('PROTEÍNA', region_alterna)
+                        p_grasa_alt = self.config.obtener_precio_gramo('GRASA',    region_alterna)
+                        if p_prot_alt and p_grasa_alt:
+                            precio_region_alterna = (proteina * FACTOR_CONVERSION * p_prot_alt) + \
+                                                    (grasa    * FACTOR_CONVERSION * p_grasa_alt)
 
             # CASO C: Sólidos Totales
             elif 'SOLIDOS TOTALES' in concepto:
                 concepto_reconocido = True
+                es_composicional = True
                 solidos = fila.get(COLUMNAS['SOLIDOS'])
+
+                if not _a_float(solidos):
+                    alertas_calidad.append('% SÓLIDOS VACÍO O CERO')
+                if region == "SIN CLASIFICAR":
+                    alertas_calidad.append('REGIÓN SIN CLASIFICAR')
 
                 if solidos and region != "SIN CLASIFICAR":
                     p_gramo_sol = self.config.obtener_precio_gramo('SÓLIDOS TOTALES', region)
 
                     if p_gramo_sol:
-                        sol_mult = solidos * FACTOR_CONVERSION
-                        precio   = sol_mult * p_gramo_sol
+                        precio = solidos * FACTOR_CONVERSION * p_gramo_sol
+
+                        # % de sólidos que la planta usó implícitamente, despejado
+                        # del precio que pagó: PRECIO = % × 10.32 × $/gramo
+                        precio_pagado = _a_float(fila.get(COLUMNAS['PRECIO_PAGADO_CALIDAD']))
+                        if precio_pagado:
+                            pct_solidos_implicito = round(precio_pagado / (FACTOR_CONVERSION * p_gramo_sol), 3)
+                            dif_pct_solidos = round(solidos - pct_solidos_implicito, 3)
+
+                    # Precio que resultaría con las tarifas de la otra región
+                    if region in ("Region 1", "Region 2"):
+                        region_alterna = "Region 2" if region == "Region 1" else "Region 1"
+                        p_sol_alt = self.config.obtener_precio_gramo('SÓLIDOS TOTALES', region_alterna)
+                        if p_sol_alt:
+                            precio_region_alterna = solidos * FACTOR_CONVERSION * p_sol_alt
 
             if not concepto_reconocido and concepto_original.strip():
                 conceptos_no_reconocidos.append({
@@ -1843,14 +2161,32 @@ class ProcesadorCruce:
                     'Concepto_Normalizado': concepto,
                 })
 
+            # Coherencia composicional: los sólidos totales incluyen proteína y grasa,
+            # por lo que nunca pueden ser menores que su suma
+            prot_chk  = _a_float(fila.get(COLUMNAS['PROTEINA']))
+            grasa_chk = _a_float(fila.get(COLUMNAS['GRASA']))
+            sol_chk   = _a_float(fila.get(COLUMNAS['SOLIDOS']))
+            if prot_chk and grasa_chk and sol_chk and sol_chk < (prot_chk + grasa_chk):
+                alertas_calidad.append('SÓLIDOS < PROTEÍNA + GRASA')
+
+            # ¿El precio pagado corresponde a las tarifas de la región calculada,
+            # a las de la otra región, o a ninguna?
+            if es_composicional and (precio is not None or precio_region_alterna is not None):
+                precio_pagado_diag = _a_float(fila.get(COLUMNAS['PRECIO_PAGADO_CALIDAD']))
+                if precio_pagado_diag is not None:
+                    if precio is not None and abs(precio_pagado_diag - precio) <= TOLERANCIA_DIF_PRECIO:
+                        diagnostico_region = 'coincide región calculada'
+                    elif precio_region_alterna is not None and abs(precio_pagado_diag - precio_region_alterna) <= TOLERANCIA_DIF_PRECIO:
+                        diagnostico_region = 'coincide la OTRA región (tarifa de región equivocada)'
+                    else:
+                        diagnostico_region = 'no coincide ninguna región (revisar % de calidad usados)'
+
             precios_calculados.append(precio)
             col_precio_promedio_nacional.append(ppn)
-            col_prot_multiplicacion.append(prot_mult)
-            col_precio_gramo_proteina.append(p_gramo_prot)
-            col_grasa_multiplicacion.append(grasa_mult)
-            col_precio_gramo_grasa.append(p_gramo_grasa)
-            col_solidos_multiplicacion.append(sol_mult)
-            col_precio_gramo_solidos.append(p_gramo_sol)
+            col_pct_solidos_implicito.append(pct_solidos_implicito)
+            col_dif_pct_solidos.append(dif_pct_solidos)
+            col_diagnostico_region.append(diagnostico_region)
+            col_alerta_calidad.append('; '.join(alertas_calidad) if alertas_calidad else None)
 
         if conceptos_no_reconocidos:
             print(f"\n   ⚠ {len(conceptos_no_reconocidos)} fila(s) con CONCEPTO DE PAGO no reconocido "
@@ -1866,12 +2202,10 @@ class ProcesadorCruce:
         df = df.with_columns([
             pl.Series('PRECIO_CONCEPTO_CALCULADO',          precios_calculados),
             pl.Series('PRECIO PROMEDIO NACIONAL',           col_precio_promedio_nacional),
-            pl.Series('concepto proteina multiplicacion',   col_prot_multiplicacion),
-            pl.Series('precio_gramo_proteína_región',       col_precio_gramo_proteina),
-            pl.Series('concepto grasa multiplicacion',      col_grasa_multiplicacion),
-            pl.Series('precio_gramo_grasa_región',          col_precio_gramo_grasa),
-            pl.Series('solidos totales multiplicacion',     col_solidos_multiplicacion),
-            pl.Series('precio_gramo_sólidos_región',        col_precio_gramo_solidos),
+            pl.Series('% solidos implicito liquidacion',    col_pct_solidos_implicito,  dtype=pl.Float64),
+            pl.Series('diferencia % solidos implicito',     col_dif_pct_solidos,        dtype=pl.Float64),
+            pl.Series('diagnostico region composicional',   col_diagnostico_region,     dtype=pl.Utf8),
+            pl.Series('alerta datos calidad',               col_alerta_calidad,         dtype=pl.Utf8),
         ])
 
         df = df.with_columns([
@@ -1879,8 +2213,8 @@ class ProcesadorCruce:
         ])
 
         # comparacion precios concepto:
-        #   Si concepto es Precio Promedio Nacional → PRECIO_CONCEPTO_CALCULADO - PRECIO_RESOLUCION_017
-        #   Caso contrario                          → PRECIO_CONCEPTO_CALCULADO - PRECIO_PAGADO_CALIDAD
+        #   Si concepto es Precio Promedio Nacional → PRECIO_RESOLUCION_017 - PRECIO_CONCEPTO_CALCULADO
+        #   Caso contrario                          → PRECIO_PAGADO_CALIDAD - PRECIO_CONCEPTO_CALCULADO
         col_precio_calidad   = COLUMNAS['PRECIO_PAGADO_CALIDAD']
         col_precio_resolucion = COLUMNAS['PRECIO_RESOLUCION_017']
         col_concepto         = COLUMNAS['CONCEPTO_PAGO']
@@ -1890,12 +2224,12 @@ class ProcesadorCruce:
                     pl.col(col_concepto).cast(pl.Utf8).str.to_uppercase().str.contains('PRECIO PROMEDIO NACIONAL')
                 )
                 .then(
-                    pl.col('PRECIO_CONCEPTO_CALCULADO').cast(pl.Float64, strict=False) -
-                    pl.col(col_precio_resolucion).cast(pl.Float64, strict=False)
+                    pl.col(col_precio_resolucion).cast(pl.Float64, strict=False) -
+                    pl.col('PRECIO_CONCEPTO_CALCULADO').cast(pl.Float64, strict=False)
                 )
                 .otherwise(
-                    pl.col('PRECIO_CONCEPTO_CALCULADO').cast(pl.Float64, strict=False) -
-                    pl.col(col_precio_calidad).cast(pl.Float64, strict=False)
+                    pl.col(col_precio_calidad).cast(pl.Float64, strict=False) -
+                    pl.col('PRECIO_CONCEPTO_CALCULADO').cast(pl.Float64, strict=False)
                 )
                 .round(2)
                 .alias('comparacion precios concepto')
@@ -1914,6 +2248,8 @@ class ProcesadorCruce:
 
         distancias_totales = []
         tarifas_transporte_calculadas = []
+        diferencias_transporte = []
+        diagnosticos_transporte = []
         errores_transporte = []
 
         for idx, fila in enumerate(df.iter_rows(named=True)):
@@ -1962,9 +2298,32 @@ class ProcesadorCruce:
                         'Detalle': f"Descuento ({descuento_aplicado}) menor a tarifa tabla ({tarifa_tabla})"
                     })
 
+            # Diferencia y diagnóstico del descuento por transporte
+            dif_transporte = None
+            diag_transporte = "SIN DATOS"
+            if tarifa_tabla is not None and descuento_aplicado is not None:
+                dif_transporte = round(descuento_aplicado - tarifa_tabla, 2)
+                if dif_transporte == 0:
+                    diag_transporte = "correcto"
+                elif dif_transporte > 0:
+                    diag_transporte = "descontó de más"
+                else:
+                    diag_transporte = "descontó de menos"
+            elif tarifa_tabla is not None:
+                # Hay tarifa en tabla pero la planta no reportó descuento (o reportó 0)
+                diag_transporte = "no descontó"
+                dif_transporte = round(-tarifa_tabla, 2)
+            elif descuento_aplicado is not None:
+                diag_transporte = "descontó sin tarifa en tabla"
+
+            diferencias_transporte.append(dif_transporte)
+            diagnosticos_transporte.append(diag_transporte)
+
         df = df.with_columns([
             pl.Series('DISTANCIA_TOTAL_KM', distancias_totales),
             pl.Series('TARIFA TRANSPORTE CALCULADO', tarifas_transporte_calculadas),
+            pl.Series('diferencia descuento transporte', diferencias_transporte, dtype=pl.Float64),
+            pl.Series('diagnostico transporte', diagnosticos_transporte, dtype=pl.Utf8),
         ])
 
         print(f"   ✓ Distancias calculadas")
@@ -1997,6 +2356,7 @@ class ProcesadorCruce:
         errores_higienica = []
         bonificaciones_ufc_norma = []
         comparaciones_bonif_ufc = []
+        diferencias_bonif_ufc = []
 
         # Contadores de diagnóstico más detallados
         registros_procesados = 0
@@ -2020,6 +2380,7 @@ class ProcesadorCruce:
 
             bonif_ufc_norma = None
             comparacion = "SIN DATOS"
+            dif_bonif_ufc = None
 
             # Debug: imprimir primeras 5 filas con más detalle
             if idx < 5:
@@ -2092,6 +2453,7 @@ class ProcesadorCruce:
                                 # BN = BONIFICACION_UFC_NORMA (bonif_ufc_real)
                                 bonif_real_float = float(bonif_ufc_real)
                                 bonif_tabla_float = float(bonif_ufc_tabla)
+                                dif_bonif_ufc = round(bonif_real_float - bonif_tabla_float, 2)
 
                                 # Lógica de comparación según las reglas del negocio
                                 if bonif_real_float == bonif_tabla_float:
@@ -2150,11 +2512,13 @@ class ProcesadorCruce:
 
             bonificaciones_ufc_norma.append(bonif_ufc_norma)
             comparaciones_bonif_ufc.append(comparacion)
+            diferencias_bonif_ufc.append(dif_bonif_ufc)
 
         # Agregar las nuevas columnas al DataFrame
         df = df.with_columns([
             pl.Series('BONIFICACION_UFC_NORMA', bonificaciones_ufc_norma),
-            pl.Series('COMPARACION_BONIF_UFC', comparaciones_bonif_ufc)
+            pl.Series('COMPARACION_BONIF_UFC', comparaciones_bonif_ufc),
+            pl.Series('diferencia bonif higienica', diferencias_bonif_ufc, dtype=pl.Float64)
         ])
 
         # Estadísticas de comparaciones

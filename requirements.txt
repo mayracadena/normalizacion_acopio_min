@@ -14,6 +14,11 @@ xlsxwriter>=3.1
 fuzzywuzzy>=0.18
 psutil>=5.9
 
+# Geoespacial (afectaciones por inundación)
+geopandas>=0.14
+shapely>=2.0
+pyogrio>=0.7
+
 # Base de datos
 psycopg2-binary>=2.9
 python-dotenv>=1.0

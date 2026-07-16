@@ -28,6 +28,13 @@ OCULTOS = [
     "fuzzywuzzy",
     "fuzzywuzzy.fuzz",
     "psutil",
+    # Geoespacial (análisis de inundaciones)
+    "geopandas",
+    "shapely",
+    "shapely.geometry",
+    "pyogrio",
+    "fiona",
+    "pyproj",
     # Base de datos
     "psycopg2",
     "psycopg2.extras",
@@ -56,7 +63,6 @@ a = Analysis(
         "PySide6.QtMultimedia",
         "matplotlib",
         "IPython",
-        "geopandas",
     ],
     noarchive=False,
 )
