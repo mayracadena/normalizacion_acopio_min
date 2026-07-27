@@ -19,9 +19,10 @@ from tkinter import Tk, filedialog
 import pandas as pd
 
 CARPETA = Path(__file__).resolve().parent
+CARPETA_CONFIG = CARPETA / "config"
 ARCHIVO_BASE = CARPETA / "BASE DE PLANTAS USP V6.xlsx"
 HOJA_ORIGEN = "BD_PLANTAS"
-ARCHIVO_SALIDA = CARPETA / "normalización de proveedores (NormalizarTipoPlanta) julio 2026.xlsx"
+ARCHIVO_SALIDA = CARPETA_CONFIG / "normalización de proveedores (NormalizarTipoPlanta) julio 2026.xlsx"
 HOJA_SALIDA = "Hoja2"
 
 COLUMNAS_SALIDA = [
@@ -119,7 +120,11 @@ def generar_normalizacion(
 
     salida = resultado[COLUMNAS_SALIDA].copy()
 
-    with pd.ExcelWriter(archivo_salida, engine="openpyxl") as writer:
+    archivo_salida = Path(archivo_salida)
+    archivo_salida.parent.mkdir(parents=True, exist_ok=True)
+
+    # El modo "w" crea el archivo o reemplaza por completo uno existente.
+    with pd.ExcelWriter(archivo_salida, engine="openpyxl", mode="w") as writer:
         salida.to_excel(writer, sheet_name=HOJA_SALIDA, index=False)
 
     return salida

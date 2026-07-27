@@ -97,6 +97,7 @@ class PanelInicio(QWidget):
             "Normalización",
             "Consolidación",
             "Base de datos",
+            "Observatorio",
             "Configuraciones",
             "Ejecuciones y logs",
         ):

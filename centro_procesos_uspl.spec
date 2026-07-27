@@ -28,23 +28,44 @@ OCULTOS = [
     "fuzzywuzzy",
     "fuzzywuzzy.fuzz",
     "psutil",
-    # Geoespacial (análisis de inundaciones)
+    # Geoespacial (inundaciones + Observatorio CHIRPS: descarga con recorte a
+    # Colombia y extracción de precipitación)
     "geopandas",
     "shapely",
     "shapely.geometry",
     "pyogrio",
     "fiona",
     "pyproj",
+    "rasterio",
+    "rasterio.sample",
+    "rasterio.vrt",
+    "rasterio.windows",
+    "rasterio.transform",
+    "rasterstats",
+    "affine",
+    "pyarrow",
+    "pyarrow.parquet",
     # Base de datos
     "psycopg2",
     "psycopg2.extras",
     "dotenv",
+    # Excel COM (exportar acopio mensual)
+    "win32com",
+    "win32com.client",
+    "pythoncom",
+    "pywintypes",
 ]
+
+OCULTOS += collect_submodules("rasterio")
 
 DATOS = [
     ("app/assets", "app/assets"),
 ]
 DATOS += collect_data_files("customtkinter")
+# GDAL/PROJ necesitan sus archivos de datos para abrir y georreferenciar los
+# rasters CHIRPS dentro del ejecutable congelado.
+DATOS += collect_data_files("rasterio")
+DATOS += collect_data_files("pyproj")
 
 a = Analysis(
     ["run_app.py"],

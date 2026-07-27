@@ -27,6 +27,7 @@ from app.ui.paneles.categoria import PanelCategoria
 from app.ui.paneles.configuraciones import PanelConfiguraciones
 from app.ui.paneles.ejecuciones import PanelEjecuciones
 from app.ui.paneles.inicio import PanelInicio
+from app.ui.paneles.observatorio import PanelObservatorio
 from app.ui.paneles.utilidades import PanelUtilidades
 from app.ui.widgets import FranjaTricolor
 
@@ -71,6 +72,7 @@ class VentanaPrincipal(QMainWindow):
             (reg.CAT_CRUCES, PanelCategoria(reg.CAT_CRUCES, self.gestor)),
             (reg.CAT_REPORTES, PanelCategoria(reg.CAT_REPORTES, self.gestor)),
             (reg.CAT_BASEDATOS, PanelBaseDatos(self.gestor)),
+            (reg.CAT_OBSERVATORIO, PanelObservatorio(self.gestor)),
             ("Configuraciones", PanelConfiguraciones()),
             ("Ejecuciones y logs", self.panel_ejecuciones),
             (reg.CAT_UTILIDADES, PanelUtilidades(self.gestor)),

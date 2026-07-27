@@ -52,6 +52,10 @@ LOGS_DIR = DIR_PROYECTO / "logs"
 COL_ARCHIVO = "Archivo de liqidación de leche cruda"
 COL_PERIODO = "PERIODO REPORTE"
 
+# Hoja oficial del Kobo. Otras hojas del .xlsm (p. ej. "Datos") pueden
+# repetir el mismo archivo con otro PERIODO REPORTE y generan falsos conflictos.
+HOJA_REGISTRO_PRINCIPAL = "REGISTRO HISTORICO DE REPORTES"
+
 EXTENSIONES = {".xlsx", ".xlsm", ".xls"}
 
 PERIODO_FOLDER_RE = re.compile(
@@ -177,6 +181,81 @@ def sugerir_destino_base(origen: Path) -> Path:
 # Carga del registro y procesamiento
 # ---------------------------------------------------------------------------
 
+def _seleccionar_hojas_registro(
+    hojas: dict[str, pd.DataFrame],
+    log: Callable[[str], None] | None = None,
+) -> list[tuple[str, pd.DataFrame, bool]]:
+    """
+    Elige qué hojas del .xlsm alimentar el mapa archivo→periodo.
+
+    Prioridad:
+      1) Hoja oficial HOJA_REGISTRO_PRINCIPAL (fuente Kobo).
+      2) Si no existe, cualquier hoja con las columnas requeridas.
+
+    Las hojas auxiliares (Datos, REPORTE DE VOLUMEN DE ACOPIO, …) NO se
+    mezclan con la principal: repiten archivos con PERIODO REPORTE distinto
+    y generaban falsos positivos en Conflictos_periodo.
+    """
+    def _log(msg: str) -> None:
+        LOGGER.info(msg)
+        if log:
+            log(msg)
+
+    def _tiene_columnas(df: pd.DataFrame) -> bool:
+        cols = {str(c).strip() for c in df.columns}
+        return COL_ARCHIVO in cols and COL_PERIODO in cols
+
+    # Búsqueda case-insensitive del nombre oficial
+    principal = None
+    for nombre in hojas:
+        if nombre.strip().casefold() == HOJA_REGISTRO_PRINCIPAL.casefold():
+            principal = nombre
+            break
+
+    if principal is not None and _tiene_columnas(hojas[principal]):
+        omitidas = [
+            n for n in hojas
+            if n != principal and _tiene_columnas(hojas[n])
+        ]
+        if omitidas:
+            _log(
+                f"Usando solo la hoja oficial '{principal}'. "
+                f"Se omiten (para evitar falsos conflictos de periodo): "
+                f"{', '.join(omitidas)}"
+            )
+        else:
+            _log(f"Usando hoja oficial: '{principal}'")
+        return [(principal, hojas[principal], True)]
+
+    if principal is not None:
+        _log(
+            f"Hoja '{principal}' sin columnas requeridas "
+            f"({COL_ARCHIVO} / {COL_PERIODO}). Se buscan otras hojas."
+        )
+
+    candidatas: list[tuple[str, pd.DataFrame, bool]] = []
+    for nombre, df in hojas.items():
+        if _tiene_columnas(df):
+            candidatas.append((nombre, df, False))
+        else:
+            _log(
+                f"Hoja '{nombre}' sin columnas requeridas "
+                f"({COL_ARCHIVO} / {COL_PERIODO}). Se omite."
+            )
+
+    if not candidatas:
+        raise ValueError(
+            f"Ninguna hoja del registro tiene las columnas "
+            f"'{COL_ARCHIVO}' y '{COL_PERIODO}'."
+        )
+
+    _log(
+        "No se encontró la hoja oficial del registro. "
+        f"Usando: {', '.join(n for n, _, _ in candidatas)}"
+    )
+    return candidatas
+
+
 def cargar_mapa_archivo_periodo(
     ruta_registro: Path,
     log: Callable[[str], None] | None = None,
@@ -192,19 +271,15 @@ def cargar_mapa_archivo_periodo(
     _log(f"Leyendo registro: {ruta_registro}")
     hojas = pd.read_excel(ruta_registro, sheet_name=None, engine="openpyxl", dtype=object)
 
+    hojas_a_usar = _seleccionar_hojas_registro(hojas, log=log)
+
     votos: dict[str, Counter[str]] = defaultdict(Counter)
     nombre_original: dict[str, str] = {}
     conflictos_detalle: list[dict[str, Any]] = []
     total_filas_con_archivo = 0
 
-    for nombre_hoja, df in hojas.items():
+    for nombre_hoja, df, _es_principal in hojas_a_usar:
         cols = {str(c).strip(): c for c in df.columns}
-        if COL_ARCHIVO not in cols or COL_PERIODO not in cols:
-            _log(
-                f"Hoja '{nombre_hoja}' sin columnas requeridas "
-                f"({COL_ARCHIVO} / {COL_PERIODO}). Se omite."
-            )
-            continue
         col_a = cols[COL_ARCHIVO]
         col_p = cols[COL_PERIODO]
         n_validas = 0

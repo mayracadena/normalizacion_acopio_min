@@ -11,13 +11,18 @@ numpy>=1.26
 scipy>=1.11
 openpyxl>=3.1
 xlsxwriter>=3.1
+# Lector Excel en Rust: ~10x más rápido en bases grandes (precipitacion_chirps)
+python-calamine>=0.2
 fuzzywuzzy>=0.18
 psutil>=5.9
 
-# Geoespacial (afectaciones por inundación)
+# Geoespacial (afectaciones por inundación + Observatorio CHIRPS)
 geopandas>=0.14
 shapely>=2.0
 pyogrio>=0.7
+rasterio>=1.3
+rasterstats>=0.19
+pyarrow>=14.0
 
 # Base de datos
 psycopg2-binary>=2.9
@@ -25,6 +30,9 @@ python-dotenv>=1.0
 
 # Interfaz legada (algunos scripts la usan de forma opcional)
 customtkinter>=5.2
+
+# Automatización de Excel (exportar acopio por mes desde pivot)
+pywin32>=306
 
 # Empaquetado (solo para generar el ejecutable)
 pyinstaller>=6.0

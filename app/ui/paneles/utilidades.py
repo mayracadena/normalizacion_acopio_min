@@ -1,12 +1,21 @@
-"""Pestaña Utilidades: organización de liquidación, respaldo, Kobo y carpetas."""
+"""Pestaña Utilidades: organización de liquidación, acopio mensual, respaldo, Kobo y carpetas."""
 
 from __future__ import annotations
 
 import os
+from datetime import datetime
 from pathlib import Path
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
     QFileDialog,
+    QFormLayout,
+    QFrame,
+    QGridLayout,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -17,14 +26,28 @@ from PySide6.QtWidgets import (
     QTableWidgetItem,
     QVBoxLayout,
     QWidget,
-    QFrame,
 )
 
 from app.core import ajustes, entorno
 from app.core import procesos as reg
-from app.core.ejecucion import GestorEjecuciones
+from app.core.ejecucion import ESTADO_OK, Ejecucion, GestorEjecuciones
 from app.ui import lanzador
-from app.ui.widgets import TarjetaProceso, titulo_seccion
+from app.ui.widgets import SelectorArchivo, SelectorCarpeta, TarjetaProceso, titulo_seccion
+
+MESES = [
+    "enero",
+    "febrero",
+    "marzo",
+    "abril",
+    "mayo",
+    "junio",
+    "julio",
+    "agosto",
+    "septiembre",
+    "octubre",
+    "noviembre",
+    "diciembre",
+]
 
 
 class PanelUtilidades(QWidget):
@@ -40,7 +63,7 @@ class PanelUtilidades(QWidget):
             titulo_seccion(
                 "Utilidades",
                 "Herramientas de apoyo: organizar liquidación por periodo, "
-                "afectaciones por inundación (censo bovino y catastro), "
+                "exportar acopio por mes, afectaciones por inundación, "
                 "respaldos, verificación de nombres Kobo y acceso a carpetas.",
             )
         )
@@ -58,6 +81,12 @@ class PanelUtilidades(QWidget):
         tarjeta_org = TarjetaProceso(proceso_org, texto_boton="Abrir…")
         tarjeta_org.solicitada.connect(self._abrir_organizar_liquidacion)
         capa.addWidget(tarjeta_org)
+
+        # --- Exportar acopio por mes ---------------------------------
+        proceso_acopio = reg.obtener("exportar_acopio_mensual")
+        tarjeta_acopio = TarjetaProceso(proceso_acopio, texto_boton="Configurar exportación…")
+        tarjeta_acopio.solicitada.connect(self._exportar_acopio_mensual)
+        capa.addWidget(tarjeta_acopio)
 
         # --- Afectaciones por inundación -----------------------------
         proceso_inund = reg.obtener("afectaciones_inundacion")
@@ -89,6 +118,33 @@ class PanelUtilidades(QWidget):
     def _abrir_afectaciones_inundacion(self, proceso) -> None:
         """Lanza la ventana de análisis de afectaciones por inundación."""
         lanzador.lanzar_proceso(self, self.gestor, proceso)
+
+    def _exportar_acopio_mensual(self, proceso) -> None:
+        """Diálogo institucional: consolidado + meses/años + carpeta de salida."""
+        dialogo = DialogoExportarAcopio(proceso, self)
+        if dialogo.exec() != QDialog.Accepted:
+            return
+        argumentos = dialogo.resultado()
+        ejecucion = self.gestor.lanzar(proceso, argumentos)
+        ejecucion.finalizada.connect(self._resumen_export_acopio)
+
+    def _resumen_export_acopio(self, ejecucion: Ejecucion) -> None:
+        if ejecucion.estado == ESTADO_OK:
+            QMessageBox.information(
+                self,
+                "Exportación de acopio finalizada",
+                "Los archivos se generaron correctamente.\n\n"
+                "Revise el detalle en la pestaña «Ejecuciones y logs» "
+                f"si lo necesita.\n\nLog: {ejecucion.ruta_log}",
+            )
+        else:
+            QMessageBox.warning(
+                self,
+                "Exportación de acopio con errores",
+                f"«{ejecucion.proceso.titulo}» no terminó correctamente.\n\n"
+                "Revise el detalle en la pestaña «Ejecuciones y logs».\n"
+                f"Log técnico:\n{ejecucion.ruta_log}",
+            )
 
     def _respaldar_bd(self, proceso) -> None:
         respuesta = QMessageBox.question(
@@ -205,3 +261,194 @@ class PanelUtilidades(QWidget):
         fila.addStretch(1)
         capa.addLayout(fila)
         return tarjeta
+
+
+class DialogoExportarAcopio(QDialog):
+    """Formulario nativo institucional para exportar acopio por mes."""
+
+    def __init__(self, proceso, parent=None):
+        super().__init__(parent)
+        self.proceso = proceso
+        self.setWindowTitle(proceso.titulo)
+        self.setMinimumWidth(640)
+
+        capa = QVBoxLayout(self)
+        capa.setSpacing(12)
+
+        descripcion = QLabel(proceso.descripcion)
+        descripcion.setWordWrap(True)
+        descripcion.setProperty("class", "descripcionSeccion")
+        capa.addWidget(descripcion)
+
+        if proceso.notas:
+            nota = QLabel(proceso.notas)
+            nota.setWordWrap(True)
+            nota.setProperty("class", "notaTarjeta")
+            capa.addWidget(nota)
+
+        formulario = QFormLayout()
+        formulario.setLabelAlignment(Qt.AlignRight)
+        formulario.setHorizontalSpacing(12)
+        formulario.setVerticalSpacing(10)
+
+        self.selector_origen = SelectorArchivo(
+            clave="util:exportar_acopio_origen",
+            marcador="Seleccione el consolidado de acopio…",
+        )
+        formulario.addRow("Archivo origen:", self.selector_origen)
+
+        self.selector_salida = SelectorCarpeta(
+            clave="util:exportar_acopio_salida",
+            marcador="Carpeta donde guardar acopio_mes_año.xlsx…",
+        )
+        # Preferencia guardada o carpeta conocida del usuario
+        ultima_salida = ajustes.ultima_carpeta("util:exportar_acopio_salida")
+        if ultima_salida and Path(ultima_salida).is_dir():
+            self.selector_salida.fijar(ultima_salida)
+        else:
+            candidata = Path(
+                r"C:\Users\mayay\OneDrive\Ministerio de Agricultura\ACOPIO"
+            )
+            if candidata.is_dir():
+                self.selector_salida.fijar(str(candidata))
+        formulario.addRow("Carpeta de salida:", self.selector_salida)
+
+        self.combo_anio = QComboBox()
+        anio_actual = datetime.now().year
+        self.combo_anio.addItems([str(y) for y in range(2020, anio_actual + 2)])
+        idx = self.combo_anio.findText(str(anio_actual))
+        if idx >= 0:
+            self.combo_anio.setCurrentIndex(idx)
+        formulario.addRow("Año:", self.combo_anio)
+
+        capa.addLayout(formulario)
+
+        # Meses
+        etiqueta_meses = QLabel("Meses a exportar:")
+        etiqueta_meses.setProperty("class", "tituloTarjeta")
+        capa.addWidget(etiqueta_meses)
+
+        rejilla = QGridLayout()
+        rejilla.setHorizontalSpacing(12)
+        rejilla.setVerticalSpacing(6)
+        self.checks_mes: dict[str, QCheckBox] = {}
+        for i, mes in enumerate(MESES):
+            check = QCheckBox(mes.capitalize())
+            self.checks_mes[mes] = check
+            rejilla.addWidget(check, i // 4, i % 4)
+        capa.addLayout(rejilla)
+
+        fila_sel = QHBoxLayout()
+        btn_todos = QPushButton("Todos")
+        btn_todos.setProperty("class", "secundario")
+        btn_todos.clicked.connect(self._marcar_todos)
+        btn_ninguno = QPushButton("Ninguno")
+        btn_ninguno.setProperty("class", "secundario")
+        btn_ninguno.clicked.connect(self._marcar_ninguno)
+        fila_sel.addWidget(btn_todos)
+        fila_sel.addWidget(btn_ninguno)
+        fila_sel.addStretch(1)
+        capa.addLayout(fila_sel)
+
+        botones = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        botones.button(QDialogButtonBox.Ok).setText("Generar acopio")
+        botones.button(QDialogButtonBox.Cancel).setText("Cancelar")
+        botones.button(QDialogButtonBox.Cancel).setProperty("class", "secundario")
+        botones.accepted.connect(self._validar)
+        botones.rejected.connect(self.reject)
+        capa.addWidget(botones)
+
+    def _marcar_todos(self) -> None:
+        for check in self.checks_mes.values():
+            check.setChecked(True)
+
+    def _marcar_ninguno(self) -> None:
+        for check in self.checks_mes.values():
+            check.setChecked(False)
+
+    def _meses_seleccionados(self) -> list[str]:
+        return [m for m in MESES if self.checks_mes[m].isChecked()]
+
+    def _validar(self) -> None:
+        origen = Path(self.selector_origen.ruta())
+        if not self.selector_origen.ruta() or not origen.is_file():
+            QMessageBox.warning(
+                self,
+                "Archivo requerido",
+                "Seleccione el consolidado de acopio (archivo Excel válido).",
+            )
+            return
+        if origen.suffix.lower() not in (".xlsx", ".xlsm", ".xls", ".xlsb"):
+            QMessageBox.warning(
+                self,
+                "Formato no válido",
+                "El archivo origen debe ser un libro de Excel.",
+            )
+            return
+
+        salida = self.selector_salida.ruta()
+        if not salida:
+            QMessageBox.warning(
+                self,
+                "Carpeta requerida",
+                "Indique la carpeta donde se guardarán los archivos de acopio.",
+            )
+            return
+        Path(salida).mkdir(parents=True, exist_ok=True)
+
+        meses = self._meses_seleccionados()
+        if not meses:
+            QMessageBox.warning(
+                self,
+                "Meses",
+                "Marque al menos un mes a exportar.",
+            )
+            return
+
+        anio = self.combo_anio.currentText().strip()
+        existentes = [
+            f"acopio_{m}_{anio}.xlsx"
+            for m in meses
+            if (Path(salida) / f"acopio_{m}_{anio}.xlsx").exists()
+        ]
+        plan = ", ".join(f"{m} {anio}" for m in meses)
+        mensaje = (
+            f"Origen:\n{origen}\n\n"
+            f"Salida:\n{salida}\n\n"
+            f"Periodos:\n{plan}\n\n"
+        )
+        if existentes:
+            mensaje += (
+                "Se REESCRIBIRÁN estos archivos si hay datos en el consolidado:\n"
+                + "\n".join(f"  • {n}" for n in existentes)
+                + "\n\n"
+            )
+        mensaje += "¿Desea continuar?"
+
+        respuesta = QMessageBox.question(
+            self,
+            "Confirmar exportación",
+            mensaje,
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if respuesta != QMessageBox.Yes:
+            return
+
+        ajustes.recordar_carpeta("util:exportar_acopio_salida", salida)
+        self.accept()
+
+    def resultado(self) -> list[str]:
+        """Argumentos CLI para exportar_acopio_mensual.py."""
+        meses = self._meses_seleccionados()
+        return [
+            "--source",
+            self.selector_origen.ruta(),
+            "--out-dir",
+            self.selector_salida.ruta(),
+            "--years",
+            self.combo_anio.currentText().strip(),
+            "--months",
+            *meses,
+            "-y",
+        ]

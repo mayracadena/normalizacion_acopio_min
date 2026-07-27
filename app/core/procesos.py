@@ -27,6 +27,7 @@ CAT_CRUCES = "Cruces y validaciones"
 CAT_REPORTES = "Reportes"
 CAT_BASEDATOS = "Base de datos"
 CAT_UTILIDADES = "Utilidades"
+CAT_OBSERVATORIO = "Observatorio"
 
 CATEGORIAS_PROCESOS = [
     CAT_NORMALIZACION,
@@ -321,6 +322,157 @@ REGISTRO: list[Proceso] = [
         notas=(
             "Requiere geopandas, shapely y pyogrio. Capas grandes pueden "
             "tardar varios minutos; la ventana muestra barra de progreso."
+        ),
+    ),
+    Proceso(
+        id="exportar_acopio_mensual",
+        titulo="Exportar acopio por mes",
+        descripcion=(
+            "Parte el consolidado de acopio (tabla dinámica IDENTIFICADOR "
+            "LIQUIDACION) en un Excel por mes de PERIODO REPORTE, por ejemplo "
+            "acopio_junio_2026.xlsx. Útil cuando llega un consolidado nuevo y "
+            "solo se necesitan uno o varios meses."
+        ),
+        categoria=CAT_UTILIDADES,
+        script="exportar_acopio_mensual.py",
+        tipo="cli",
+        entrada=(
+            "Consolidado de acopio con hoja IDENTIFICADOR LIQUIDACION y tabla "
+            "dinámica; año(s) y mes(es) a exportar; carpeta de salida."
+        ),
+        salida="Uno o más archivos acopio_<mes>_<año>.xlsx (valores, sin pivot).",
+        notas=(
+            "Requiere Microsoft Excel instalado. El filtro es por periodo de "
+            "reporte: un mayo reportado tarde sale en acopio_mayo_…, no en junio. "
+            "Si el archivo de salida ya existe, se reescribe."
+        ),
+    ),
+    # ------------------------------------------------------ Observatorio
+    Proceso(
+        id="descargar_chirps",
+        titulo="Descargar rasters CHIRPS (recortados a Colombia)",
+        descripcion=(
+            "Descarga precipitación mensual global CHIRPS 2.0 (UCSB), descomprime "
+            "los .tif.gz, recorta cada imagen al área de Colombia y deja archivos "
+            ".tif listos para el análisis de precipitación del Observatorio."
+        ),
+        categoria=CAT_OBSERVATORIO,
+        script="descargar_chirps.py",
+        tipo="ventana",
+        entrada="Rango de años, meses a descargar y carpeta de destino.",
+        salida=(
+            "Archivos chirps-v2.0.YYYY.MM.tif recortados a Colombia (~0,3 MB cada "
+            "uno en vez de ~57 MB) en la carpeta indicada."
+        ),
+        notas=(
+            "Requiere conexión a internet y rasterio. Puede omitir meses ya "
+            "descargados. El recorte usa config/shapefile/COLOMBIA.shp más 0,25° "
+            "de margen y no altera ningún valor sobre el país; el raster mundial "
+            "no se conserva. Fuente: data.chc.ucsb.edu (CHIRPS-2.0 global monthly). "
+            "Para recortar rasters bajados antes de este cambio: "
+            "python recortar_chirps_colombia.py \"<carpeta>\"."
+        ),
+    ),
+    Proceso(
+        id="temperatura_chirts_era5",
+        titulo="Temperatura CHIRTS-ERA5 (Tmax/Tmin · Colombia)",
+        descripcion=(
+            "Descarga GeoTIFF mensuales de temperatura máxima y mínima "
+            "CHIRTS-ERA5 (UCSB), recorta cada imagen a Colombia y, si se "
+            "solicita, calcula la temperatura media espacial por municipio "
+            "o departamento con los límites DANE incluidos."
+        ),
+        categoria=CAT_OBSERVATORIO,
+        script="temperatura_chirts_era5.py",
+        tipo="ventana",
+        entrada=(
+            "Variables Tmax/Tmin, rango de años, meses, carpeta de destino "
+            "y nivel administrativo (municipio o departamento). Las capas "
+            "administrativas se toman automáticamente de config/shapefile."
+        ),
+        salida=(
+            "GeoTIFF mensuales recortados en rasters_colombia/tmax y tmin; "
+            "opcionalmente tabla larga CSV y Parquet con temperatura media "
+            "por unidad administrativa y periodo."
+        ),
+        notas=(
+            "Fuente gratuita: CHIRTS-ERA5, Climate Hazards Center (UCSB), "
+            "0,05° (~5 km), CC BY 4.0. Tmax mensual es el promedio de las "
+            "máximas diarias; Tmin mensual es el promedio de las mínimas "
+            "diarias, no el extremo absoluto del mes. El GeoTIFF mundial "
+            "temporal se elimina después de cada recorte. Usa las capas "
+            "MGN_ADM_MPIO_GRAFICO.shp y MGN_ADM_DPTO_POLITICO.shp incluidas."
+        ),
+    ),
+    Proceso(
+        id="precipitacion_chirps",
+        titulo="Precipitación CHIRPS (mensual y acumulada)",
+        descripcion=(
+            "Extrae precipitación de rasters CHIRPS mensuales sobre polígonos "
+            "(municipio/departamento), puntos de un shapefile/GeoPackage "
+            "(predios, censo) o un Excel/CSV con latitud y longitud. "
+            "Modo híbrido: si el predio tiene coords usa el punto; si no, el "
+            "valor del municipio (p. ej. BASE_PREDIOS_2C), reutilizando un "
+            "resultado municipal ya calculado o el shapefile DANE. Incluye "
+            "columna de acumulado y filtra por años/meses."
+        ),
+        categoria=CAT_OBSERVATORIO,
+        script="precipitacion_chirps.py",
+        tipo="ventana",
+        entrada=(
+            "Carpeta (o árbol de carpetas) con .tif CHIRPS; shapefile/GPKG de "
+            "puntos o polígonos, o Excel/CSV de predios (lat/lon + depto/municipio); "
+            "opcional: resultado municipal ya calculado (Excel/Parquet con "
+            "columnas AAAA_mes) o shapefile municipal DANE; carpeta de salida."
+        ),
+        salida=(
+            "GeoPackage (.gpkg) principal con geometría y precipitación "
+            "mensual/acumulada; Parquet; CSV/Excel si caben. En híbrido: "
+            "fuente_precip (punto|municipio|municipio_rescate|sin_dato), "
+            "match_municipio (exacto|similitud|sin_match) y CSV de municipios "
+            "sin match."
+        ),
+        notas=(
+            "Requiere geopandas, rasterio, rasterstats y pyarrow; python-calamine "
+            "acelera mucho la lectura de Excel grandes. En puntos usa índices de "
+            "píxel + procesos en paralelo por mes (configurable). "
+            "Salida: .gpkg + .parquet (a gran escala los meses van en Parquet). "
+            "Híbrido conserva todas las filas del Excel de predios; las filas sin "
+            "lat/lon toman el valor municipal y quedan sin geometría. "
+            "Millones de puntos × cientos de meses: reserve RAM (~5 GB por cada "
+            "2M×560 float32) y use SSD. Polígonos: promedio zonal secuencial."
+        ),
+    ),
+    Proceso(
+        id="exportar_precipitacion_excel",
+        titulo="Extraer meses de precipitación a Excel",
+        descripcion=(
+            "Saca a Excel el pedazo que se necesite del Parquet que deja "
+            "«Precipitación CHIRPS» (cientos de meses × cientos de miles de "
+            "filas, que no caben en un .xlsx). Entrega la tabla en forma larga "
+            "(anio, mes, precipitacion_mm: lista para tabla dinámica) o ancha, "
+            "una fila por predio, municipio o departamento. Filtra años, meses, "
+            "departamentos, columnas y tipo de fila; puede totalizar por año y "
+            "partir la salida en un archivo por año o por departamento."
+        ),
+        categoria=CAT_OBSERVATORIO,
+        script="exportar_precipitacion_excel.py",
+        tipo="ventana",
+        entrada=(
+            "El archivo *_precipitacion.parquet generado por Precipitación "
+            "CHIRPS y una carpeta de salida."
+        ),
+        salida=(
+            "Uno o varios .xlsx (o .csv si la tabla supera el límite de Excel). "
+            "En forma larga: columnas de identificación + anio, mes, "
+            "precipitacion_mm. Al agrupar por municipio agrega n_predios."
+        ),
+        notas=(
+            "Requiere pyarrow y xlsxwriter. Lee del Parquet solo las columnas "
+            "pedidas, así que sacar unos meses de un archivo de 500 MB toma "
+            "segundos. La ventana estima las celdas antes de generar y avisa "
+            "cuando el resultado será pesado para Excel (límite: 1.048.576 "
+            "filas; incómodo por encima de ~5 millones de celdas)."
         ),
     ),
 ]

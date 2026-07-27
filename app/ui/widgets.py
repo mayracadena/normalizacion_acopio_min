@@ -137,6 +137,45 @@ class SelectorArchivo(QWidget):
         self.campo.setText(ruta)
 
 
+class SelectorCarpeta(QWidget):
+    """Campo de ruta de carpeta + botón Examinar. Recuerda la última carpeta."""
+
+    def __init__(
+        self,
+        clave: str,
+        marcador: str = "Seleccione una carpeta…",
+        parent=None,
+    ):
+        super().__init__(parent)
+        self.clave = clave
+        capa = QHBoxLayout(self)
+        capa.setContentsMargins(0, 0, 0, 0)
+        capa.setSpacing(8)
+        self.campo = QLineEdit()
+        self.campo.setPlaceholderText(marcador)
+        capa.addWidget(self.campo, 1)
+        boton = QPushButton("Examinar…")
+        boton.setProperty("class", "secundario")
+        boton.setCursor(Qt.PointingHandCursor)
+        boton.clicked.connect(self._examinar)
+        capa.addWidget(boton)
+
+    def _examinar(self) -> None:
+        inicial = self.campo.text().strip() or ajustes.ultima_carpeta(self.clave)
+        ruta = QFileDialog.getExistingDirectory(
+            self, "Seleccionar carpeta", inicial
+        )
+        if ruta:
+            self.campo.setText(ruta)
+            ajustes.recordar_carpeta(self.clave, ruta)
+
+    def ruta(self) -> str:
+        return self.campo.text().strip()
+
+    def fijar(self, ruta: str) -> None:
+        self.campo.setText(ruta)
+
+
 def titulo_seccion(texto: str, descripcion: str = "") -> QWidget:
     """Encabezado estándar de cada pestaña."""
     contenedor = QWidget()

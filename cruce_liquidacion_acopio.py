@@ -19,6 +19,8 @@ from typing import Tuple
 import sys
 import unicodedata
 
+from salida_usuario import pedir_destino
+
 
 # ============================================================================
 # CONSTANTES
@@ -70,6 +72,78 @@ def _valor_texto_valido_polars(nombre_columna: str) -> pl.Expr:
     """Expresion booleana para valores geograficos informados en Polars."""
     texto = pl.col(nombre_columna).cast(pl.Utf8).str.strip_chars().str.to_uppercase().fill_null("")
     return pl.col(nombre_columna).is_not_null() & ~texto.is_in(list(VALORES_TEXTO_VACIOS))
+
+
+MESES_ES = {
+    'enero': 1, 'febrero': 2, 'marzo': 3, 'abril': 4,
+    'mayo': 5, 'junio': 6, 'julio': 7, 'agosto': 8,
+    'septiembre': 9, 'octubre': 10, 'noviembre': 11, 'diciembre': 12,
+}
+
+
+def _mes_desde_valor(valor):
+    """Convierte un mes escrito ('Febrero') o numérico (2, '2.0') a 1-12, o None."""
+    if _es_valor_texto_vacio(valor):
+        return None
+    texto = _quitar_tildes(str(valor)).strip().lower()
+    if texto in MESES_ES:
+        return MESES_ES[texto]
+    try:
+        numero = int(float(texto))
+        return numero if 1 <= numero <= 12 else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _anio_desde_valor(valor):
+    """Convierte un año numérico o de texto ('2026', 2026.0) a int, o None."""
+    if _es_valor_texto_vacio(valor):
+        return None
+    try:
+        numero = int(float(str(valor).strip()))
+        return numero if 1900 <= numero <= 2100 else None
+    except (ValueError, TypeError):
+        return None
+
+
+def _mes_anio_desde_texto(texto):
+    """Extrae (mes, año) de un texto tipo 'febrero 2026' o 'FEBRERO DE 2026'."""
+    if texto is None or pd.isna(texto):
+        return (None, None)
+    palabras = _quitar_tildes(str(texto)).lower().replace('-', ' ').replace('/', ' ').split()
+    mes = anio = None
+    for palabra in palabras:
+        if mes is None and palabra in MESES_ES:
+            mes = MESES_ES[palabra]
+        elif anio is None and re.fullmatch(r'(19|20)\d{2}', palabra):
+            anio = int(palabra)
+    return (mes, anio) if mes and anio else (None, None)
+
+
+def _mes_anio_de_fila(fila: dict):
+    """
+    Determina (mes, año) del período de reporte de un registro del cruce.
+    Orden de búsqueda:
+      1. 'PERIODO REPORTE' de liquidación (texto 'febrero 2026')
+      2. 'PERIODO REPORTE (mes)' / 'PERIODO REPORTE (Año)' de acopio
+      3. 'Extracted_fecha_inicio' del nombre del archivo (yyyy-mm-dd)
+    """
+    mes, anio = _mes_anio_desde_texto(fila.get('PERIODO REPORTE'))
+    if mes:
+        return (mes, anio)
+
+    mes = _mes_desde_valor(fila.get('PERIODO REPORTE (mes)'))
+    anio = _anio_desde_valor(fila.get('PERIODO REPORTE (Año)'))
+    if mes and anio:
+        return (mes, anio)
+
+    fecha = fila.get('Extracted_fecha_inicio')
+    if fecha is not None and not pd.isna(fecha):
+        m = re.match(r'^\s*(\d{4})-(\d{1,2})-(\d{1,2})', str(fecha))
+        if m and 1 <= int(m.group(2)) <= 12:
+            return (int(m.group(2)), int(m.group(1)))
+
+    return (None, None)
 
 
 # Códigos DIVIPOLA (DANE) de departamento: los 2 primeros dígitos del código
@@ -211,6 +285,8 @@ COLUMNAS_SALIDA = [
     'MUNICIPIO_USADO',
     'REGION_CALCULADA',
     'UBICACION_ORIGEN',
+    'ANIO_TARIFARIO',
+    'CONFIG_TARIFARIA_USADA',
     'VOLUMEN_FINAL',
     'TIPO VEHICULO normalizado adoptado',
     'DISTANCIA_TOTAL_KM',
@@ -221,6 +297,12 @@ COLUMNAS_SALIDA = [
     'COMPARACION_BONIF_UFC',
     'diferencia bonif higienica',
     'PRECIO PROMEDIO NACIONAL',
+    'concepto proteina multiplicacion',
+    'precio_gramo_proteína_región',
+    'concepto grasa multiplicacion',
+    'precio_gramo_grasa_región',
+    'solidos totales multiplicacion',
+    'precio_gramo_sólidos_región',
     'PRECIO_CONCEPTO_CALCULADO',
     'comparacion precios concepto',
     '% solidos implicito liquidacion',
@@ -302,6 +384,8 @@ RENAME_MAP = {
     'MUNICIPIO_USADO':                                                      '(C)MUNICIPIO_USADO',
     'REGION_CALCULADA':                                                     '(C)REGION_CALCULADA',
     'UBICACION_ORIGEN':                                                     '(C)UBICACION_ORIGEN',
+    'ANIO_TARIFARIO':                                                       '(C)ANIO_TARIFARIO',
+    'CONFIG_TARIFARIA_USADA':                                               '(C)CONFIG_TARIFARIA_USADA',
     'VOLUMEN_FINAL':                                                        '(C)VOLUMEN_FINAL',
     'TIPO VEHICULO normalizado adoptado':                                   '(C)TIPO VEHICULO normalizado adoptado',
     'DISTANCIA_TOTAL_KM':                                                   '(C)DISTANCIA_TOTAL_KM',
@@ -312,6 +396,12 @@ RENAME_MAP = {
     'COMPARACION_BONIF_UFC':                                                '(C)COMPARACION_BONIF_UFC',
     'diferencia bonif higienica':                                           '(C)diferencia bonif higienica',
     'PRECIO PROMEDIO NACIONAL':                                             '(C)PRECIO PROMEDIO NACIONAL',
+    'concepto proteina multiplicacion':                                     '(C)concepto proteina multiplicacion',
+    'precio_gramo_proteína_región':                                         '(C)precio_gramo_proteína_región',
+    'concepto grasa multiplicacion':                                        '(C)concepto grasa multiplicacion',
+    'precio_gramo_grasa_región':                                            '(C)precio_gramo_grasa_región',
+    'solidos totales multiplicacion':                                       '(C)solidos totales multiplicacion',
+    'precio_gramo_sólidos_región':                                          '(C)precio_gramo_sólidos_región',
     'PRECIO_CONCEPTO_CALCULADO':                                            '(C)PRECIO_CONCEPTO_CALCULADO',
     'comparacion precios concepto':                                         '(C)comparacion precios concepto',
     '% solidos implicito liquidacion':                                      '(C)% solidos implicito liquidacion',
@@ -402,10 +492,10 @@ class ConfiguracionCruce:
 
     def __init__(self, ruta_config: str = None):
         """
-        Carga el archivo de configuración con las 4 hojas requeridas
+        Carga el archivo de configuración con las 5 hojas requeridas
 
         Args:
-            ruta_config: Ruta al archivo regiones2026.xlsx. Si es None, busca en config/regiones2026.xlsx
+            ruta_config: Ruta al archivo regionesYYYY.xlsx. Si es None, busca en config/regiones2026.xlsx
         """
         if ruta_config is None:
             # Buscar en la carpeta config/ relativa al script
@@ -417,7 +507,7 @@ class ConfiguracionCruce:
         if not self.ruta_config.exists():
             raise FileNotFoundError(
                 f"❌ No se encuentra el archivo de configuración:\n{self.ruta_config}\n\n"
-                f"Asegúrese de que existe la carpeta 'config/' con el archivo 'regiones2026.xlsx'"
+                f"Asegúrese de que existe la carpeta 'config/' con el archivo '{self.ruta_config.name}'"
             )
 
         print(f"📂 Cargando configuración desde: {self.ruta_config}")
@@ -788,12 +878,6 @@ class ConfiguracionCruce:
         if not periodo_reporte or pd.isna(periodo_reporte):
             return None
 
-        MESES_ES = {
-            'enero': 1, 'febrero': 2, 'marzo': 3, 'abril': 4,
-            'mayo': 5, 'junio': 6, 'julio': 7, 'agosto': 8,
-            'septiembre': 9, 'octubre': 10, 'noviembre': 11, 'diciembre': 12,
-        }
-
         # Parsear "mes año" desde texto en español
         try:
             partes = str(periodo_reporte).strip().lower().split()
@@ -1012,6 +1096,87 @@ class ConfiguracionCruce:
         return (DIVIPOLA_DEPARTAMENTOS.get(codigo[:2]), None)
 
 
+class GestorConfiguraciones:
+    """
+    Selecciona el archivo regionesYYYY.xlsx según el período tarifario de cada
+    registro. El período tarifario va de marzo a febrero:
+      - regiones2026.xlsx aplica a marzo 2026 – febrero 2027
+      - regiones2025.xlsx aplica a marzo 2025 – febrero 2026
+      - regiones2024.xlsx aplica a marzo 2024 – febrero 2025
+    Los archivos se cargan bajo demanda (solo los años presentes en los datos)
+    y se cachean. Si no existe el archivo de un período, se usa el del año
+    disponible más cercano y se deja constancia en CONFIG_TARIFARIA_USADA.
+    """
+
+    PATRON_ARCHIVO = re.compile(r'^regiones(\d{4})\.xlsx$', re.IGNORECASE)
+
+    def __init__(self, carpeta_config=None):
+        if carpeta_config is None:
+            carpeta_config = Path(__file__).parent / 'config'
+        self.carpeta_config = Path(carpeta_config)
+
+        self.rutas_por_anio = {}
+        if self.carpeta_config.exists():
+            for ruta in sorted(self.carpeta_config.glob('regiones*.xlsx')):
+                m = self.PATRON_ARCHIVO.match(ruta.name)
+                if m:
+                    self.rutas_por_anio[int(m.group(1))] = ruta
+
+        if not self.rutas_por_anio:
+            raise FileNotFoundError(
+                f"❌ No se encontró ningún archivo de configuración 'regionesYYYY.xlsx' en:\n"
+                f"{self.carpeta_config}\n\n"
+                f"Asegúrese de que la carpeta 'config/' contenga al menos un archivo\n"
+                f"regionesYYYY.xlsx (ej. regiones2026.xlsx para marzo 2026 – febrero 2027)."
+            )
+
+        anios = ', '.join(str(a) for a in sorted(self.rutas_por_anio))
+        print(f"📂 Configuraciones tarifarias disponibles: {anios}")
+        print("   (cada regionesYYYY.xlsx aplica de marzo YYYY a febrero YYYY+1)")
+
+        self._configs = {}          # año → ConfiguracionCruce ya cargada
+        self._avisos_faltantes = set()  # años sin archivo ya advertidos
+
+    @staticmethod
+    def anio_tarifario(mes: int, anio: int) -> int:
+        """Año tarifario del período marzo–febrero: enero y febrero pertenecen al año anterior."""
+        return anio if mes >= 3 else anio - 1
+
+    def anio_por_defecto(self) -> int:
+        return max(self.rutas_por_anio)
+
+    def resolver_anio(self, anio_tarifario):
+        """
+        Devuelve (año_disponible, etiqueta) para un año tarifario solicitado.
+        La etiqueta documenta el archivo usado y si hubo sustitución.
+        """
+        if anio_tarifario is None:
+            anio = self.anio_por_defecto()
+            return anio, f"{self.rutas_por_anio[anio].name} (período no identificado; se usa el más reciente)"
+
+        if anio_tarifario in self.rutas_por_anio:
+            return anio_tarifario, self.rutas_por_anio[anio_tarifario].name
+
+        mas_cercano = min(self.rutas_por_anio, key=lambda a: (abs(a - anio_tarifario), a))
+        if anio_tarifario not in self._avisos_faltantes:
+            self._avisos_faltantes.add(anio_tarifario)
+            print(f"   ⚠ No existe regiones{anio_tarifario}.xlsx en config/; "
+                  f"se usará {self.rutas_por_anio[mas_cercano].name} (año más cercano)")
+        return mas_cercano, (f"{self.rutas_por_anio[mas_cercano].name} "
+                             f"(más cercano; falta regiones{anio_tarifario}.xlsx)")
+
+    def obtener(self, anio_tarifario) -> ConfiguracionCruce:
+        """Configuración del año tarifario indicado (carga perezosa con caché)."""
+        anio, _ = self.resolver_anio(anio_tarifario)
+        if anio not in self._configs:
+            self._configs[anio] = ConfiguracionCruce(self.rutas_por_anio[anio])
+        return self._configs[anio]
+
+    def config_por_defecto(self) -> ConfiguracionCruce:
+        """Configuración del año más reciente (para lo que no depende del período)."""
+        return self.obtener(self.anio_por_defecto())
+
+
 # ============================================================================
 # FUNCIONES AUXILIARES
 # ============================================================================
@@ -1062,8 +1227,11 @@ def encontrar_columna_flexible(columnas_disponibles, nombre_buscado):
 class ProcesadorCruce:
     """Maneja el procesamiento completo del cruce de datos"""
 
-    def __init__(self, config: ConfiguracionCruce):
-        self.config = config
+    def __init__(self, gestor: GestorConfiguraciones):
+        self.gestor = gestor
+        # Config del período más reciente: se usa para lo que no depende del
+        # período tarifario (normalización de vehículos) y como respaldo.
+        self.config = gestor.config_por_defecto()
         self.errores = []
 
     def cargar_y_preparar_liquidacion(self, ruta_archivo):
@@ -1530,6 +1698,9 @@ class ProcesadorCruce:
         # Convertir a Polars para procesamiento rápido
         df_pl = pl.from_pandas(df)
 
+        # Paso 0: Período tarifario (define qué regionesYYYY.xlsx usa cada registro)
+        df_pl = self.paso0_periodo_tarifario(df_pl)
+
         # Paso 1: Región y Volumen
         df_pl = self.paso1_region_volumen(df_pl)
 
@@ -1606,13 +1777,13 @@ class ProcesadorCruce:
             )
 
             df_pl = df_pl.with_columns([
-                precio_r017_expr.round(2).alias('precio resolucion 017 calculado'),
+                precio_r017_expr.round(1).alias('precio resolucion 017 calculado'),
             ])
             if col_resolucion_017 in df_pl.columns:
                 df_pl = df_pl.with_columns([
                     (_safe(col_resolucion_017) -
                      _safe('precio resolucion 017 calculado'))
-                    .round(2)
+                    .round(1)
                     .alias('diferencias precios resolucion 017'),
                 ])
             print("   ✓ precio resolucion 017 calculado y diferencias calculados")
@@ -1640,7 +1811,7 @@ class ProcesadorCruce:
                   .otherwise(precio_regulado_no_ppn_expr)
             )
             df_pl = df_pl.with_columns([
-                precio_regulado_expr.round(2).alias('precio regulado calculado'),
+                precio_regulado_expr.round(1).alias('precio regulado calculado'),
             ])
             print("   ✓ precio regulado calculado calculado")
 
@@ -1674,11 +1845,11 @@ class ProcesadorCruce:
                       .otherwise(crudo_no_ppn_expr)
                 )
                 df_pl = df_pl.with_columns([
-                    precio_regulado_crudo_expr.round(2).alias('precio regulado crudo'),
+                    precio_regulado_crudo_expr.round(1).alias('precio regulado crudo'),
                 ])
                 df_pl = df_pl.with_columns([
                     (_safe('precio regulado crudo') - _safe('precio regulado calculado'))
-                    .round(2)
+                    .round(1)
                     .alias('diferencia precio regulado'),
                 ])
                 print("   ✓ precio regulado crudo y diferencia precio regulado calculados")
@@ -1695,54 +1866,66 @@ class ProcesadorCruce:
         def _num_col(col: str) -> pl.Expr:
             return pl.col(col).cast(pl.Float64, strict=False)
 
-        # (condición_de_falla, etiqueta, hay_dato_para_validar)
+        def _etiqueta_dif(col_dif: str, etiqueta_base: str) -> pl.Expr:
+            """Etiqueta del diagnóstico para columnas de diferencia de precio:
+            - diferencia POSITIVA (la planta liquidó de más): sugiere aumentar las
+              bonificaciones voluntarias hasta cuadrar el valor esperado.
+            - diferencia NEGATIVA (liquidó de menos): se marca el error normal.
+            """
+            return (
+                pl.when(_num_col(col_dif) > TOLERANCIA_DIF_PRECIO)
+                  .then(pl.lit(f'{etiqueta_base}: AUMENTAR BONIF. VOLUNTARIAS'))
+                  .otherwise(pl.lit(etiqueta_base))
+            )
+
+        # (condición_de_falla, etiqueta_expr, hay_dato_para_validar)
         validaciones = []
         if 'comparacion precios concepto' in df_pl.columns:
             validaciones.append((
                 _num_col('comparacion precios concepto').abs() > TOLERANCIA_DIF_PRECIO,
-                'PRECIO COMPOSICIONAL',
+                pl.lit('PRECIO COMPOSICIONAL'),
                 pl.col('comparacion precios concepto').is_not_null(),
             ))
         if 'diagnostico transporte' in df_pl.columns:
             validaciones.append((
                 pl.col('diagnostico transporte').is_in(['descontó de más', 'descontó de menos', 'no descontó']),
-                'TRANSPORTE',
+                pl.lit('TRANSPORTE'),
                 pl.col('diagnostico transporte') != 'SIN DATOS',
             ))
         if 'COMPARACION_BONIF_UFC' in df_pl.columns:
             validaciones.append((
                 pl.col('COMPARACION_BONIF_UFC').is_in(
                     ['bonificó mas', 'bonificó menos', 'descontó mas', 'descontó menos', 'no descontó']),
-                'BONIF HIGIÉNICA',
+                pl.lit('BONIF HIGIÉNICA'),
                 ~pl.col('COMPARACION_BONIF_UFC').is_in(['SIN DATOS', 'ERROR']),
             ))
         if 'diferencias precios resolucion 017' in df_pl.columns:
             validaciones.append((
                 _num_col('diferencias precios resolucion 017').abs() > TOLERANCIA_DIF_PRECIO,
-                'PRECIO R017',
+                _etiqueta_dif('diferencias precios resolucion 017', 'PRECIO R017'),
                 pl.col('diferencias precios resolucion 017').is_not_null(),
             ))
         if 'diferencia precio regulado' in df_pl.columns:
             validaciones.append((
                 _num_col('diferencia precio regulado').abs() > TOLERANCIA_DIF_PRECIO,
-                'PRECIO REGULADO',
+                _etiqueta_dif('diferencia precio regulado', 'PRECIO REGULADO'),
                 pl.col('diferencia precio regulado').is_not_null(),
             ))
         if 'alerta datos calidad' in df_pl.columns:
             validaciones.append((
                 pl.col('alerta datos calidad').is_not_null(),
-                'DATOS CALIDAD',
+                pl.lit('DATOS CALIDAD'),
                 pl.lit(False),  # una alerta no cuenta como comparación con datos
             ))
 
         if validaciones:
             diag_expr = pl.lit('')
             hay_datos = pl.lit(False)
-            for condicion, etiqueta, con_datos in validaciones:
+            for condicion, etiqueta_expr, con_datos in validaciones:
                 condicion = condicion.fill_null(False)
                 diag_expr = (
-                    pl.when(condicion & (diag_expr == pl.lit(''))).then(pl.lit(etiqueta))
-                      .when(condicion).then(diag_expr + pl.lit('; ' + etiqueta))
+                    pl.when(condicion & (diag_expr == pl.lit(''))).then(etiqueta_expr)
+                      .when(condicion).then(diag_expr + pl.lit('; ') + etiqueta_expr)
                       .otherwise(diag_expr)
                 )
                 hay_datos = hay_datos | con_datos.fill_null(False)
@@ -1810,6 +1993,58 @@ class ProcesadorCruce:
 
         return df_procesado
 
+    def paso0_periodo_tarifario(self, df: pl.DataFrame) -> pl.DataFrame:
+        """
+        PASO 0: Determinar el período tarifario (marzo–febrero) de cada registro
+        y con ello el archivo regionesYYYY.xlsx que se usará para liquidar
+        (precios gramo, tarifas de transporte, bonificación UFC, región).
+        """
+        print("\n🔄 PASO 0: Identificando período tarifario por registro...")
+
+        anios_tarifarios = []
+        configs_usadas = []
+        sin_periodo = 0
+
+        for fila in df.iter_rows(named=True):
+            mes, anio = _mes_anio_de_fila(fila)
+            if mes is None:
+                sin_periodo += 1
+                anio_tar = None
+            else:
+                anio_tar = GestorConfiguraciones.anio_tarifario(mes, anio)
+            _, etiqueta = self.gestor.resolver_anio(anio_tar)
+            anios_tarifarios.append(anio_tar)
+            configs_usadas.append(etiqueta)
+
+        df = df.with_columns([
+            pl.Series('ANIO_TARIFARIO', anios_tarifarios, dtype=pl.Int64),
+            pl.Series('CONFIG_TARIFARIA_USADA', configs_usadas, dtype=pl.Utf8),
+        ])
+
+        conteo = df.group_by('CONFIG_TARIFARIA_USADA').len().sort('CONFIG_TARIFARIA_USADA')
+        print("   ✓ Configuración tarifaria por registro:")
+        for fila in conteo.iter_rows(named=True):
+            print(f"     - {fila['CONFIG_TARIFARIA_USADA']}: {fila['len']:,} registros")
+
+        # Dejar constancia en el resumen de sustituciones y períodos no identificados
+        for fila in conteo.iter_rows(named=True):
+            etiqueta = fila['CONFIG_TARIFARIA_USADA']
+            if 'falta regiones' in etiqueta:
+                self.errores.append({
+                    'Fila': '',
+                    'Tipo_Error': 'CONFIG_PERIODO_SUSTITUIDA',
+                    'Detalle': f"{fila['len']} registro(s) liquidados con {etiqueta}"
+                })
+        if sin_periodo:
+            self.errores.append({
+                'Fila': '',
+                'Tipo_Error': 'PERIODO_NO_IDENTIFICADO',
+                'Detalle': (f"{sin_periodo} registro(s) sin período de reporte identificable; "
+                            f"se liquidaron con la configuración más reciente")
+            })
+
+        return df
+
     def paso1_region_volumen(self, df: pl.DataFrame) -> pl.DataFrame:
         """PASO 1: Calcular REGION_CALCULADA y VOLUMEN_FINAL"""
         print("\n🔄 PASO 1: Calculando Región y Volumen...")
@@ -1875,6 +2110,7 @@ class ProcesadorCruce:
         munis_usados = df['MUNICIPIO_USADO'].to_list() if tiene_muni else [None] * n_filas
         divipolas = df['Extracted_divipola'].to_list() if 'Extracted_divipola' in df.columns else [None] * n_filas
         claves = df['CLAVE_MERGE'].to_list() if 'CLAVE_MERGE' in df.columns else [None] * n_filas
+        anios_tar = df['ANIO_TARIFARIO'].to_list() if 'ANIO_TARIFARIO' in df.columns else [None] * n_filas
 
         regiones = []
         origenes = []
@@ -1883,8 +2119,9 @@ class ProcesadorCruce:
         for i in range(n_filas):
             depto = deptos_usados[i]
             origen = 'REPORTADO'
+            cfg = self.gestor.obtener(anios_tar[i])
 
-            depto_planta, muni_planta = self.config.ubicacion_planta(divipolas[i], claves[i])
+            depto_planta, muni_planta = cfg.ubicacion_planta(divipolas[i], claves[i])
 
             # Completar departamento/municipio vacíos con la ubicación de la planta
             if _es_valor_texto_vacio(depto) and depto_planta:
@@ -1895,11 +2132,11 @@ class ProcesadorCruce:
                 munis_usados[i] = muni_planta
                 origen = 'PLANTA (DIVIPOLA)'
 
-            region = self.config.obtener_region(depto)
+            region = cfg.obtener_region(depto)
 
             # Si el departamento reportado no clasifica, usar el de la planta
             if region == 'SIN CLASIFICAR' and depto_planta:
-                region_planta = self.config.obtener_region(depto_planta)
+                region_planta = cfg.obtener_region(depto_planta)
                 if region_planta != 'SIN CLASIFICAR':
                     region = region_planta
                     origen = 'PLANTA (DIVIPOLA)'
@@ -2043,12 +2280,21 @@ class ProcesadorCruce:
         col_diagnostico_region         = []
         col_alerta_calidad             = []
 
+        # Columnas de detalle por concepto (None cuando el concepto no aplica)
+        col_prot_multiplicacion        = []
+        col_precio_gramo_proteina      = []
+        col_grasa_multiplicacion       = []
+        col_precio_gramo_grasa         = []
+        col_solidos_multiplicacion     = []
+        col_precio_gramo_solidos       = []
+
         conceptos_no_reconocidos = []
 
         for idx, fila in enumerate(df.iter_rows(named=True)):
             concepto_original = str(fila.get(COLUMNAS['CONCEPTO_PAGO'], ''))
             concepto = _normalizar_concepto(concepto_original)
             region = fila['REGION_CALCULADA']
+            cfg = self.gestor.obtener(fila.get('ANIO_TARIFARIO'))
             precio = None
 
             # Inicializar diagnóstico de esta fila en None
@@ -2059,6 +2305,11 @@ class ProcesadorCruce:
             alertas_calidad = []
             precio_region_alterna = None
             es_composicional = False
+
+            # Detalle por concepto de esta fila
+            prot_mult = None; p_gramo_prot = None
+            grasa_mult = None; p_gramo_grasa = None
+            sol_mult = None;   p_gramo_sol = None
 
             concepto_reconocido = False
 
@@ -2088,7 +2339,7 @@ class ProcesadorCruce:
                     })
 
                 periodo_reporte = fila.get('PERIODO REPORTE')
-                precio = self.config.obtener_precio_promedio_nacional(periodo_reporte)
+                precio = cfg.obtener_precio_promedio_nacional(periodo_reporte)
                 ppn = precio
 
             # CASO B: Proteína y Grasa
@@ -2106,19 +2357,21 @@ class ProcesadorCruce:
                     alertas_calidad.append('REGIÓN SIN CLASIFICAR')
 
                 if proteina and grasa and region != "SIN CLASIFICAR":
-                    p_gramo_prot  = self.config.obtener_precio_gramo('PROTEÍNA',   region)
-                    p_gramo_grasa = self.config.obtener_precio_gramo('GRASA',      region)
+                    p_gramo_prot  = cfg.obtener_precio_gramo('PROTEÍNA',   region)
+                    p_gramo_grasa = cfg.obtener_precio_gramo('GRASA',      region)
 
                     if p_gramo_prot and p_gramo_grasa:
-                        precio = (proteina * FACTOR_CONVERSION * p_gramo_prot) + \
-                                 (grasa    * FACTOR_CONVERSION * p_gramo_grasa)
+                        prot_mult  = proteina * FACTOR_CONVERSION
+                        grasa_mult = grasa    * FACTOR_CONVERSION
+                        precio = (prot_mult * p_gramo_prot) + \
+                                 (grasa_mult * p_gramo_grasa)
 
                     # Precio que resultaría con las tarifas de la otra región
                     # (para detectar plantas que liquidaron con la región equivocada)
                     if region in ("Region 1", "Region 2"):
                         region_alterna = "Region 2" if region == "Region 1" else "Region 1"
-                        p_prot_alt  = self.config.obtener_precio_gramo('PROTEÍNA', region_alterna)
-                        p_grasa_alt = self.config.obtener_precio_gramo('GRASA',    region_alterna)
+                        p_prot_alt  = cfg.obtener_precio_gramo('PROTEÍNA', region_alterna)
+                        p_grasa_alt = cfg.obtener_precio_gramo('GRASA',    region_alterna)
                         if p_prot_alt and p_grasa_alt:
                             precio_region_alterna = (proteina * FACTOR_CONVERSION * p_prot_alt) + \
                                                     (grasa    * FACTOR_CONVERSION * p_grasa_alt)
@@ -2135,10 +2388,11 @@ class ProcesadorCruce:
                     alertas_calidad.append('REGIÓN SIN CLASIFICAR')
 
                 if solidos and region != "SIN CLASIFICAR":
-                    p_gramo_sol = self.config.obtener_precio_gramo('SÓLIDOS TOTALES', region)
+                    p_gramo_sol = cfg.obtener_precio_gramo('SÓLIDOS TOTALES', region)
 
                     if p_gramo_sol:
-                        precio = solidos * FACTOR_CONVERSION * p_gramo_sol
+                        sol_mult = solidos * FACTOR_CONVERSION
+                        precio   = sol_mult * p_gramo_sol
 
                         # % de sólidos que la planta usó implícitamente, despejado
                         # del precio que pagó: PRECIO = % × 10.32 × $/gramo
@@ -2150,7 +2404,7 @@ class ProcesadorCruce:
                     # Precio que resultaría con las tarifas de la otra región
                     if region in ("Region 1", "Region 2"):
                         region_alterna = "Region 2" if region == "Region 1" else "Region 1"
-                        p_sol_alt = self.config.obtener_precio_gramo('SÓLIDOS TOTALES', region_alterna)
+                        p_sol_alt = cfg.obtener_precio_gramo('SÓLIDOS TOTALES', region_alterna)
                         if p_sol_alt:
                             precio_region_alterna = solidos * FACTOR_CONVERSION * p_sol_alt
 
@@ -2187,6 +2441,12 @@ class ProcesadorCruce:
             col_dif_pct_solidos.append(dif_pct_solidos)
             col_diagnostico_region.append(diagnostico_region)
             col_alerta_calidad.append('; '.join(alertas_calidad) if alertas_calidad else None)
+            col_prot_multiplicacion.append(prot_mult)
+            col_precio_gramo_proteina.append(p_gramo_prot)
+            col_grasa_multiplicacion.append(grasa_mult)
+            col_precio_gramo_grasa.append(p_gramo_grasa)
+            col_solidos_multiplicacion.append(sol_mult)
+            col_precio_gramo_solidos.append(p_gramo_sol)
 
         if conceptos_no_reconocidos:
             print(f"\n   ⚠ {len(conceptos_no_reconocidos)} fila(s) con CONCEPTO DE PAGO no reconocido "
@@ -2202,6 +2462,12 @@ class ProcesadorCruce:
         df = df.with_columns([
             pl.Series('PRECIO_CONCEPTO_CALCULADO',          precios_calculados),
             pl.Series('PRECIO PROMEDIO NACIONAL',           col_precio_promedio_nacional),
+            pl.Series('concepto proteina multiplicacion',   col_prot_multiplicacion),
+            pl.Series('precio_gramo_proteína_región',       col_precio_gramo_proteina),
+            pl.Series('concepto grasa multiplicacion',      col_grasa_multiplicacion),
+            pl.Series('precio_gramo_grasa_región',          col_precio_gramo_grasa),
+            pl.Series('solidos totales multiplicacion',     col_solidos_multiplicacion),
+            pl.Series('precio_gramo_sólidos_región',        col_precio_gramo_solidos),
             pl.Series('% solidos implicito liquidacion',    col_pct_solidos_implicito,  dtype=pl.Float64),
             pl.Series('diferencia % solidos implicito',     col_dif_pct_solidos,        dtype=pl.Float64),
             pl.Series('diagnostico region composicional',   col_diagnostico_region,     dtype=pl.Utf8),
@@ -2210,6 +2476,8 @@ class ProcesadorCruce:
 
         df = df.with_columns([
             pl.col('PRECIO_CONCEPTO_CALCULADO').cast(pl.Float64, strict=False).round(2).alias('PRECIO_CONCEPTO_CALCULADO'),
+            # PRECIO PROMEDIO NACIONAL se muestra como valor entero (sin decimales)
+            pl.col('PRECIO PROMEDIO NACIONAL').cast(pl.Float64, strict=False).round(0).alias('PRECIO PROMEDIO NACIONAL'),
         ])
 
         # comparacion precios concepto:
@@ -2275,7 +2543,8 @@ class ProcesadorCruce:
             tarifa_tabla = None
 
             if distancia_total > 0 and vehiculo and region != "SIN CLASIFICAR":
-                tarifa_tabla = self.config.buscar_tarifa_transporte(
+                cfg = self.gestor.obtener(fila.get('ANIO_TARIFARIO'))
+                tarifa_tabla = cfg.buscar_tarifa_transporte(
                     distancia_total, vehiculo, region
                 )
 
@@ -2418,7 +2687,8 @@ class ProcesadorCruce:
                         if idx < 5:
                             print(f"      Bonif_Norma=0 (Precio Promedio Nacional con UFC=0)")
                     else:
-                        bonif_ufc_tabla, _ = self.config.buscar_bonificacion_higienica(ufc, region)
+                        cfg = self.gestor.obtener(fila.get('ANIO_TARIFARIO'))
+                        bonif_ufc_tabla, _ = cfg.buscar_bonificacion_higienica(ufc, region)
                         bonif_ufc_norma = bonif_ufc_tabla
 
                         if bonif_ufc_tabla is not None:
@@ -2835,6 +3105,15 @@ def generar_consolidado(df_merged, archivo_consolidado):
     # Aplicar columnas de salida (filtro + orden)
     df_consolidado = _aplicar_columnas_salida(df_consolidado)
 
+    # El CONSOLIDADO no incluye las columnas de trazabilidad de la configuración
+    # tarifaria (sí permanecen en el RESULTADO_CRUCE para auditoría).
+    columnas_excluidas_consolidado = [
+        '(C)UBICACION_ORIGEN',
+        '(C)ANIO_TARIFARIO',
+        '(C)CONFIG_TARIFARIA_USADA',
+    ]
+    df_consolidado = df_consolidado.drop(columns=columnas_excluidas_consolidado, errors='ignore')
+
     # Guardar en Excel con una sola hoja (+ CSV si supera el límite)
     with pd.ExcelWriter(archivo_consolidado, engine='openpyxl') as writer:
         _guardar_hoja_con_limite(writer, df_consolidado, 'CONSOLIDADO', archivo_consolidado)
@@ -2979,6 +3258,25 @@ class InterfazUsuario:
             filetypes=[("Archivos Excel", "*.xlsx"), ("Todos los archivos", "*.*")]
         )
         return archivo
+
+    def seleccionar_destino(self, ejemplo: str):
+        """Pregunta la carpeta de salida y el prefijo (mes y año) del cruce.
+
+        Los tres archivos del cruce quedan en esa carpeta con el mismo inicio
+        de nombre, por ejemplo 06_JUNIO_2026_RESULTADO_CRUCE_...xlsx
+        """
+        return pedir_destino(
+            ejemplo,
+            titulo="Salida del cruce liquidación - acopio",
+            descripcion=(
+                "Elija la carpeta donde quedarán los archivos del cruce "
+                "(RESULTADO, CONSOLIDADO y RESUMEN) y con qué texto deben "
+                "empezar sus nombres, normalmente el mes y año del período "
+                "cruzado."
+            ),
+            clave_carpeta="cruce_liquidacion_acopio",
+            parent=self.root,
+        )
 
     def mostrar_progreso(self, total_pasos: int):
         """Crea ventana de progreso mejorada con logs"""
@@ -3126,6 +3424,7 @@ class InterfazUsuario:
     def mostrar_exito_tres_archivos(self, archivo_resultado: str, archivo_consolidado: str, archivo_resumen: str):
         """Muestra mensaje de éxito para los 3 archivos generados"""
         mensaje = "✅ PROCESO COMPLETADO EXITOSAMENTE\n\n"
+        mensaje += f"Carpeta: {Path(archivo_resultado).parent}\n\n"
         mensaje += "Archivos generados:\n\n"
         mensaje += f"1. {Path(archivo_resultado).name}\n"
         mensaje += f"   (Coincidencias, No_Match_Acopio, No_Match_Liquidacion)\n\n"
@@ -3151,9 +3450,9 @@ def main():
     interfaz = InterfazUsuario()
 
     try:
-        # Cargar configuración
+        # Cargar configuración (todos los regionesYYYY.xlsx disponibles en config/)
         print("\n🔧 Cargando configuración...")
-        config = ConfiguracionCruce()
+        gestor = GestorConfiguraciones()
 
         # Seleccionar archivo de liquidación
         print("\n📂 Seleccione el archivo de LIQUIDACIÓN...")
@@ -3183,47 +3482,26 @@ def main():
             messagebox.showerror("Error", f"No se encuentra el archivo:\n{archivo_acopio}")
             return
 
-        # Solicitar ubicación para guardar archivos
+        # Solicitar carpeta de salida y prefijo (mes y año del cruce) para los
+        # tres archivos generados
         fecha_actual = datetime.now().strftime("%Y%m%d_%H%M%S")
 
-        print("\n💾 Seleccione dónde guardar el archivo de RESULTADO...")
-        nombre_resultado_sugerido = f"RESULTADO_CRUCE_{fecha_actual}.xlsx"
-        archivo_resultado = interfaz.seleccionar_guardar(
-            nombre_resultado_sugerido,
-            "Guardar archivo de RESULTADO"
-        )
+        print("\n💾 Indique la carpeta de salida y el inicio del nombre de los archivos...")
+        destino = interfaz.seleccionar_destino(f"RESULTADO_CRUCE_{fecha_actual}.xlsx")
 
-        if not archivo_resultado:
-            print("❌ No se seleccionó ubicación para guardar. Proceso cancelado.")
+        if destino is None:
+            print("❌ No se indicó carpeta de salida. Proceso cancelado.")
             return
 
-        print(f"   ✓ Se guardará en: {archivo_resultado}")
+        archivo_resultado = destino.ruta(f"RESULTADO_CRUCE_{fecha_actual}.xlsx")
+        archivo_consolidado = destino.ruta(f"CONSOLIDADO_CRUCE_{fecha_actual}.xlsx")
+        archivo_resumen = destino.ruta(f"RESUMEN_CRUCE_{fecha_actual}.xlsx")
 
-        print("\n💾 Seleccione dónde guardar el archivo CONSOLIDADO...")
-        nombre_consolidado_sugerido = f"CONSOLIDADO_CRUCE_{fecha_actual}.xlsx"
-        archivo_consolidado = interfaz.seleccionar_guardar(
-            nombre_consolidado_sugerido,
-            "Guardar archivo CONSOLIDADO"
-        )
-
-        if not archivo_consolidado:
-            print("❌ No se seleccionó ubicación para guardar. Proceso cancelado.")
-            return
-
-        print(f"   ✓ Se guardará en: {archivo_consolidado}")
-
-        print("\n💾 Seleccione dónde guardar el archivo de RESUMEN...")
-        nombre_resumen_sugerido = f"RESUMEN_CRUCE_{fecha_actual}.xlsx"
-        archivo_resumen = interfaz.seleccionar_guardar(
-            nombre_resumen_sugerido,
-            "Guardar archivo de RESUMEN"
-        )
-
-        if not archivo_resumen:
-            print("❌ No se seleccionó ubicación para guardar. Proceso cancelado.")
-            return
-
-        print(f"   ✓ Se guardará en: {archivo_resumen}")
+        print(f"   ✓ Carpeta de salida: {destino.carpeta}")
+        print(f"   ✓ Inicio del nombre: {destino.prefijo or '(sin prefijo)'}")
+        print(f"   ✓ {Path(archivo_resultado).name}")
+        print(f"   ✓ {Path(archivo_consolidado).name}")
+        print(f"   ✓ {Path(archivo_resumen).name}")
 
         # Crear barra de progreso (7 pasos ahora: agregamos paso para CONSOLIDADO)
         total_pasos = 7
@@ -3233,7 +3511,7 @@ def main():
         # Tiempo de inicio
         tiempo_inicio = datetime.now()
 
-        procesador = ProcesadorCruce(config)
+        procesador = ProcesadorCruce(gestor)
 
         # Paso 1: Cargar liquidación
         interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
