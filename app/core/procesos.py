@@ -387,13 +387,14 @@ REGISTRO: list[Proceso] = [
         tipo="ventana",
         entrada=(
             "Variables Tmax/Tmin, rango de años, meses, carpeta de destino "
-            "y nivel administrativo (municipio o departamento). Las capas "
-            "administrativas se toman automáticamente de config/shapefile."
+            "y nivel administrativo (municipio o departamento), con opción "
+            "de meses como columnas o como filas. Las capas administrativas "
+            "se toman automáticamente de config/shapefile."
         ),
         salida=(
             "GeoTIFF mensuales recortados en rasters_colombia/tmax y tmin; "
-            "opcionalmente tabla larga CSV y Parquet con temperatura media "
-            "por unidad administrativa y periodo."
+            "opcionalmente CSV y Parquet con temperatura media por unidad "
+            "administrativa, en formato ancho o largo."
         ),
         notas=(
             "Fuente gratuita: CHIRTS-ERA5, Climate Hazards Center (UCSB), "

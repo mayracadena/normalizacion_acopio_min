@@ -1,12 +1,11 @@
 from __future__ import annotations
 
-import json
+import argparse
 import logging
 import os
 import threading
 import tkinter as tk
-from datetime import date, datetime, time
-from decimal import Decimal
+from numbers import Number
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Any
@@ -29,6 +28,22 @@ COL_LITROS    = "Suma de Vol. Recibido DE LECHE CRUDA (Lts)"
 COL_SOURCE    = "Source.Name.1"
 
 COLUMNAS_OBLIGATORIAS = {COL_ID_ACOPIO, COL_LITROS, COL_SOURCE}
+HOJAS_ACOPIO_COMPATIBLES = ("IDENTIFICADOR LIQUIDACION", "ACOPIO")
+
+MESES = {
+    "enero": 1,
+    "febrero": 2,
+    "marzo": 3,
+    "abril": 4,
+    "mayo": 5,
+    "junio": 6,
+    "julio": 7,
+    "agosto": 8,
+    "septiembre": 9,
+    "octubre": 10,
+    "noviembre": 11,
+    "diciembre": 12,
+}
 
 
 def configurar_logging() -> None:
@@ -80,6 +95,8 @@ def parse_numero(valor: Any) -> float | None:
             return None
     except (TypeError, ValueError):
         pass
+    if isinstance(valor, Number):
+        return float(valor)
     n = pd.to_numeric(valor, errors="coerce")
     try:
         if pd.isna(n):
@@ -94,19 +111,64 @@ def parse_entero(valor: Any) -> int | None:
     return int(n) if n is not None else None
 
 
-def serializar_json(valor: Any) -> Any:
-    if valor is None:
+def normalizar_periodo_reporte(valor: Any) -> str | None:
+    periodo = " ".join(texto(valor).lower().split())
+    if not periodo:
         return None
+    partes = periodo.split()
+    if len(partes) != 2 or partes[0] not in MESES:
+        return periodo
     try:
-        if pd.isna(valor):
-            return None
+        anio = int(float(partes[1]))
     except (TypeError, ValueError):
-        pass
-    if isinstance(valor, (pd.Timestamp, datetime, date, time)):
-        return valor.isoformat()
-    if isinstance(valor, Decimal):
-        return float(valor)
-    return str(valor)
+        return periodo
+    return f"{partes[0]} {anio}"
+
+
+def separar_periodo_reporte(periodo: Any) -> tuple[int | None, str | None]:
+    normalizado = normalizar_periodo_reporte(periodo)
+    if not normalizado:
+        return None, None
+    partes = normalizado.split()
+    if len(partes) != 2 or partes[0] not in MESES:
+        return None, None
+    try:
+        return int(partes[1]), partes[0]
+    except ValueError:
+        return None, None
+
+
+def resolver_hoja_acopio(ruta_excel: Path, solicitada: str | None = None) -> str:
+    with pd.ExcelFile(ruta_excel, engine="openpyxl") as libro:
+        hojas = libro.sheet_names
+
+    if solicitada:
+        if solicitada in hojas:
+            return solicitada
+        raise ValueError(
+            f"La hoja solicitada {solicitada!r} no existe en {ruta_excel.name}. "
+            f"Hojas disponibles: {', '.join(hojas)}"
+        )
+
+    for candidata in HOJAS_ACOPIO_COMPATIBLES:
+        if candidata in hojas:
+            return candidata
+    raise ValueError(
+        f"{ruta_excel.name} no contiene una hoja de acopio compatible. "
+        f"Se esperaba una de: {', '.join(HOJAS_ACOPIO_COMPATIBLES)}. "
+        f"Hojas disponibles: {', '.join(hojas)}"
+    )
+
+
+def normalizar_id_acopio(valor: Any) -> str:
+    identificador = texto(valor)
+    partes = identificador.split("|")
+    # Algunos pivotes omiten el comprobante cuando es cero y dejan cuatro
+    # componentes. Se repone el "0|" solo cuando el primer componente tiene
+    # la forma inequivoca de una planta NIT-DIVIPOLA-USP.
+    if len(partes) == 4 and len(partes[0].split("-")) >= 3:
+        return "0|" + identificador
+    return identificador
 
 
 # ---------------------------------------------------------------------------
@@ -121,7 +183,8 @@ def parsear_id_acopio(id_acopio: str) -> dict:
     Salida  : dict con id_acopio, id_liquidacion, comprobante_pago, nit_agente,
                divipola, usp_codigo, nit_proveedor, periodo_clave, litros_clave
     """
-    partes = str(id_acopio).strip().split("|")
+    id_acopio = normalizar_id_acopio(id_acopio)
+    partes = id_acopio.split("|")
     if len(partes) < 5:
         return {}
 
@@ -165,16 +228,16 @@ def validar_columnas(df: pd.DataFrame) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Consulta de versiones vigentes en Kobo (vista v_kobo_volumen_acopio_vigente)
+# Consulta de todas las versiones registradas en Kobo
 # ---------------------------------------------------------------------------
 
 def obtener_vigentes_vol(cursor, raices: list[str]) -> dict[tuple[str, str], dict[str, Any]]:
     """
-    Consulta v_kobo_volumen_acopio_vigente para las raíces VOL del lote.
+    Consulta todas las versiones Kobo de las raíces VOL del lote.
 
-    NOTA: Los nombres de columna de la vista (raiz_volumen, archivo_volumen,
-    archivo_volumen_norm) deben coincidir con los de la BD real. Ajustar si
-    la vista usa nombres distintos (p.ej. raiz_reporte, archivo_origen, etc.).
+    La versión que se carga se decide después, usando solamente los archivos
+    que realmente están presentes en el Excel. Así, si Kobo ya conoce V2 pero
+    el usuario todavía no ha subido el archivo físico V2, se conserva V1.
     """
     if not raices:
         return {}
@@ -199,14 +262,19 @@ def obtener_vigentes_vol(cursor, raices: list[str]) -> dict[tuple[str, str], dic
               AND llave_archivo IS NOT NULL
               AND btrim(llave_archivo) <> ''
         )
-        SELECT
+        SELECT DISTINCT ON (
+            v.raiz_volumen_acopio,
+            v.archivo_volumen_acopio_norm
+        )
             v.kobo_id,
             v.raiz_volumen_acopio,
             v.archivo_volumen_acopio,
             v.archivo_volumen_acopio_norm,
-            COALESCE(m.planta_id, v.planta_id)                  AS planta_id_resuelta,
+            v.periodo_reporte,
+            v.end_at,
+            COALESCE(m.planta_id, v.planta_id)                    AS planta_id_resuelta,
             COALESCE(m.llave_archivo, v.llave_archivos_anterior) AS llave_archivos_anterior_resuelta
-        FROM reportes_usp.v_kobo_volumen_acopio_vigente v
+        FROM reportes_usp.kobo_historico v
         LEFT JOIN LATERAL (
             SELECT l.planta_id, l.llave_archivo
             FROM llaves l
@@ -215,22 +283,79 @@ def obtener_vigentes_vol(cursor, raices: list[str]) -> dict[tuple[str, str], dic
             LIMIT 1
         ) m ON true
         WHERE v.raiz_volumen_acopio = ANY(%s)
+          AND v.archivo_volumen_acopio_norm IS NOT NULL
+        ORDER BY
+            v.raiz_volumen_acopio,
+            v.archivo_volumen_acopio_norm,
+            v.end_at DESC NULLS LAST,
+            v.kobo_id DESC
         """,
         (raices,),
     )
 
     resultado: dict[tuple[str, str], dict[str, Any]] = {}
     for row in cursor.fetchall():
-        kobo_id, raiz, archivo, archivo_norm, planta_id, llave_archivos = row
+        (
+            kobo_id,
+            raiz,
+            archivo,
+            archivo_norm,
+            periodo_reporte,
+            end_at,
+            planta_id,
+            llave_archivos,
+        ) = row
         resultado[(raiz, archivo_norm)] = {
             "kobo_id":                 kobo_id,
             "raiz_reporte":            raiz,
             "archivo_origen":          archivo,
             "archivo_origen_norm":     archivo_norm,
+            "periodo_reporte":          normalizar_periodo_reporte(periodo_reporte),
+            "end_at":                   end_at,
             "planta_id":               planta_id,
             "llave_archivos_anterior": llave_archivos,
         }
     return resultado
+
+
+def obtener_versiones_acopio_cargadas(cursor, raices: list[str]) -> dict[str, dict[str, Any]]:
+    """Devuelve la versión que ya está cargada para cada raíz de Acopio."""
+    if not raices:
+        return {}
+
+    cursor.execute(
+        """
+        SELECT
+            raiz_reporte,
+            archivo_origen_norm,
+            kobo_id
+        FROM reportes_usp.acopio_archivo
+        WHERE raiz_reporte = ANY(%s)
+          AND archivo_origen_norm IS NOT NULL
+        """,
+        (raices,),
+    )
+    return {
+        raiz: {
+            "raiz_reporte": raiz,
+            "archivo_origen_norm": archivo_norm,
+            "kobo_id": kobo_id,
+        }
+        for raiz, archivo_norm, kobo_id in cursor.fetchall()
+    }
+
+
+def clave_orden_version(metadata: dict[str, Any] | None) -> tuple[int, int]:
+    """Clave estable para comparar revisiones Kobo."""
+    if not metadata:
+        return (-(2**63), -1)
+    fecha = pd.to_datetime(metadata.get("end_at"), errors="coerce")
+    orden_fecha = int(fecha.value) if pd.notna(fecha) else -(2**63)
+    try:
+        orden_kobo = int(metadata.get("kobo_id"))
+    except (TypeError, ValueError):
+        orden_kobo = -1
+    return orden_fecha, orden_kobo
 
 
 # ---------------------------------------------------------------------------
@@ -241,6 +366,15 @@ def preparar_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     validar_columnas(df)
     preparado = df.drop_duplicates().copy()
     LOGGER.info("Duplicados exactos eliminados: %s", len(df) - len(preparado))
+
+    ids_originales = preparado[COL_ID_ACOPIO].map(texto)
+    preparado[COL_ID_ACOPIO] = preparado[COL_ID_ACOPIO].map(normalizar_id_acopio)
+    ids_corregidos = ids_originales.ne(preparado[COL_ID_ACOPIO]).sum()
+    if ids_corregidos:
+        LOGGER.warning(
+            "Identificadores de cuatro componentes corregidos con comprobante 0: %s",
+            int(ids_corregidos),
+        )
 
     preparado["archivo_origen"]      = preparado[COL_SOURCE].map(limpiar_nombre_archivo)
     preparado["archivo_origen_norm"] = preparado["archivo_origen"].map(normalizar_nombre_archivo)
@@ -270,47 +404,198 @@ def preparar_dataframe(df: pd.DataFrame) -> pd.DataFrame:
     return preparado
 
 
-def filtrar_vigentes(df: pd.DataFrame, vigentes: dict[tuple[str, str], dict[str, Any]]) -> pd.DataFrame:
-    df = df.copy()
-    df["_vigente"] = df.apply(
-        lambda f: vigentes.get((f["raiz_reporte"], f["archivo_origen_norm"])), axis=1
-    )
-    descartadas = df["_vigente"].isna().sum()
-    if descartadas:
-        LOGGER.warning("Filas descartadas por no corresponder a version vigente: %s", descartadas)
+def seleccionar_ultima_version_disponible(
+    df: pd.DataFrame,
+    versiones: dict[tuple[str, str], dict[str, Any]],
+    versiones_cargadas: dict[str, dict[str, Any]] | None = None,
+    recargar_misma_version: bool = False,
+) -> tuple[pd.DataFrame, dict[str, int]]:
+    """
+    Conserva la versión Kobo más reciente que sí aparece en el lote.
 
-    df = df.loc[df["_vigente"].notna()].copy()
+    Si la base ya contiene una versión posterior a la disponible en el lote,
+    la raíz se omite por completo para no degradar la información cargada.
+    """
+    df = df.copy()
+    versiones_cargadas = versiones_cargadas or {}
+    resumen = {
+        "filas_sin_historico": 0,
+        "filas_version_anterior": 0,
+        "filas_protegidas_base": 0,
+        "raices_protegidas_base": 0,
+        "filas_sin_cambios": 0,
+        "raices_sin_cambios": 0,
+    }
+
+    df["_version"] = df.apply(
+        lambda f: versiones.get((f["raiz_reporte"], f["archivo_origen_norm"])),
+        axis=1,
+    )
+    resumen["filas_sin_historico"] = int(df["_version"].isna().sum())
+    if resumen["filas_sin_historico"]:
+        LOGGER.warning(
+            "Filas descartadas porque el archivo no aparece en el historico Kobo: %s",
+            resumen["filas_sin_historico"],
+        )
+
+    df = df.loc[df["_version"].notna()].copy()
     if df.empty:
-        return df
+        return df, resumen
+
+    archivos_elegidos: dict[str, str] = {}
+    archivos_distintos = df[
+        ["raiz_reporte", "archivo_origen_norm", "_version"]
+    ].drop_duplicates(["raiz_reporte", "archivo_origen_norm"])
+    for raiz, grupo in archivos_distintos.groupby("raiz_reporte", sort=False):
+        fila_elegida = max(
+            grupo.to_dict("records"),
+            key=lambda fila: clave_orden_version(fila["_version"]),
+        )
+        archivos_elegidos[raiz] = fila_elegida["archivo_origen_norm"]
+
+    mascara_elegida = df.apply(
+        lambda f: archivos_elegidos.get(f["raiz_reporte"]) == f["archivo_origen_norm"],
+        axis=1,
+    )
+    resumen["filas_version_anterior"] = int((~mascara_elegida).sum())
+    if resumen["filas_version_anterior"]:
+        LOGGER.info(
+            "Filas de versiones anteriores descartadas porque una revisión más "
+            "nueva sí está presente en el lote: %s",
+            resumen["filas_version_anterior"],
+        )
+    df = df.loc[mascara_elegida].copy()
+
+    raices_protegidas: set[str] = set()
+    raices_sin_cambios: set[str] = set()
+    for raiz, archivo_elegido in archivos_elegidos.items():
+        cargada = versiones_cargadas.get(raiz)
+        if not cargada:
+            continue
+        archivo_cargado = cargada.get("archivo_origen_norm")
+        if archivo_cargado == archivo_elegido:
+            if not recargar_misma_version:
+                raices_sin_cambios.add(raiz)
+            continue
+
+        version_cargada = versiones.get((raiz, archivo_cargado))
+        version_lote = versiones.get((raiz, archivo_elegido))
+        if version_cargada is None or (
+            clave_orden_version(version_cargada) > clave_orden_version(version_lote)
+        ):
+            raices_protegidas.add(raiz)
+            LOGGER.warning(
+                "Raiz %s omitida: la base ya contiene %s y el lote solo ofrece %s.",
+                raiz,
+                archivo_cargado,
+                archivo_elegido,
+            )
+
+    if raices_protegidas:
+        mascara_protegida = df["raiz_reporte"].isin(raices_protegidas)
+        resumen["filas_protegidas_base"] = int(mascara_protegida.sum())
+        resumen["raices_protegidas_base"] = len(raices_protegidas)
+        df = df.loc[~mascara_protegida].copy()
+
+    if raices_sin_cambios:
+        mascara_sin_cambios = df["raiz_reporte"].isin(raices_sin_cambios)
+        resumen["filas_sin_cambios"] = int(mascara_sin_cambios.sum())
+        resumen["raices_sin_cambios"] = len(raices_sin_cambios)
+        LOGGER.info(
+            "Raices omitidas porque la misma version ya esta cargada: %s",
+            len(raices_sin_cambios),
+        )
+        df = df.loc[~mascara_sin_cambios].copy()
 
     for campo in ["kobo_id", "planta_id", "llave_archivos_anterior"]:
-        df[campo] = df["_vigente"].map(lambda item: item.get(campo))
+        df[campo] = df["_version"].map(lambda item: item.get(campo))
 
-    return df.drop(columns=["_vigente"])
+    df["_end_at"] = df["_version"].map(lambda item: item.get("end_at"))
+    periodo_kobo = df["_version"].map(
+        lambda item: normalizar_periodo_reporte(item.get("periodo_reporte"))
+    )
+    periodo_excel = df["periodo_reporte_calc"].map(normalizar_periodo_reporte)
+    diferencias = (
+        periodo_kobo.notna()
+        & periodo_excel.notna()
+        & periodo_kobo.ne(periodo_excel)
+    )
+    if diferencias.any():
+        LOGGER.warning(
+            "%s filas tienen PERIODO REPORTE distinto a la versión Kobo elegida; "
+            "se usara el periodo oficial de Kobo.",
+            int(diferencias.sum()),
+        )
+
+    df["periodo_reporte_calc"] = periodo_kobo.fillna(periodo_excel)
+    df["_periodo_corregido_kobo"] = diferencias
+    periodo_partes = df["periodo_reporte_calc"].map(separar_periodo_reporte)
+    df["PERIODO REPORTE (Año)"] = periodo_partes.map(lambda valor: valor[0])
+    df["PERIODO REPORTE (mes)"] = periodo_partes.map(lambda valor: valor[1])
+
+    return df.drop(columns=["_version"]), resumen
+
+
+def filtrar_vigentes(
+    df: pd.DataFrame,
+    vigentes: dict[tuple[str, str], dict[str, Any]],
+) -> pd.DataFrame:
+    """Compatibilidad: filtra sin comparar contra una carga previa."""
+    filtrado, _ = seleccionar_ultima_version_disponible(df, vigentes)
+    return filtrado
 
 
 def resolver_duplicados(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     """
-    Agrupa por IDENTIFICADOR LIQUIDACIÓN: suma litros_recibidos, conserva
-    los demás campos del último archivo vigente (keep='last').
-    """
-    col_id  = COL_ID_ACOPIO
-    col_lit = COL_LITROS
+    Conserva una sola fila por IDENTIFICADOR LIQUIDACIÓN.
 
+    El identificador ya incluye los litros en su último componente. Sumarlos
+    otra vez al encontrar el mismo id duplicaba artificialmente el volumen.
+    Se conserva la fila de la versión Kobo más reciente.
+    """
     total_antes = len(df)
-    agg_dict = {
-        col: ("sum" if col == col_lit else "last")
-        for col in df.columns
-        if col != col_id
-    }
-    df_dedup = df.groupby(col_id, sort=False).agg(agg_dict).reset_index()
+    orden = [col for col in ["_end_at", "archivo_origen_norm"] if col in df.columns]
+    df_ordenado = df.sort_values(orden, kind="stable") if orden else df
+    df_dedup = df_ordenado.drop_duplicates(COL_ID_ACOPIO, keep="last").copy()
     n_resueltos = total_antes - len(df_dedup)
     if n_resueltos:
         LOGGER.warning(
-            "Registros agrupados por id_acopio duplicado (litros sumados): %s → %s",
+            "Registros duplicados por id_acopio eliminados sin sumar litros: %s -> %s",
             total_antes, len(df_dedup),
         )
     return df_dedup, n_resueltos
+
+
+def corregir_litros_sumados_por_pivote(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """
+    Corrige filas donde la tabla dinámica sumó 2 o más veces el mismo volumen.
+
+    El último componente de id_acopio contiene los litros de la observación.
+    Solo se corrige cuando el valor del Excel es un múltiplo entero mayor o
+    igual a 2; otros desacuerdos se conservan para revisión manual.
+    """
+    df = df.copy()
+    litros_id = pd.to_numeric(
+        df[COL_ID_ACOPIO].map(lambda valor: texto(valor).rsplit("|", 1)[-1]),
+        errors="coerce",
+    )
+    litros_excel = pd.to_numeric(df[COL_LITROS], errors="coerce")
+    relacion = litros_excel / litros_id
+    es_multiplo = (
+        litros_id.gt(0)
+        & litros_excel.gt(litros_id)
+        & relacion.ge(2)
+        & relacion.sub(relacion.round()).abs().lt(1e-9)
+    )
+    corregidas = int(es_multiplo.sum())
+    if corregidas:
+        df.loc[es_multiplo, COL_LITROS] = litros_id.loc[es_multiplo]
+        LOGGER.warning(
+            "Filas con litros duplicados/triplicados por el pivote corregidas "
+            "desde id_acopio: %s",
+            corregidas,
+        )
+    return df, corregidas
 
 
 # ---------------------------------------------------------------------------
@@ -321,7 +606,7 @@ def construir_cabeceras_archivo(df: pd.DataFrame) -> list[tuple[Any, ...]]:
     """Una fila por raiz_reporte para acopio_archivo."""
     cab = df.drop_duplicates("raiz_reporte", keep="last")
     cabeceras = []
-    for _, fila in cab.iterrows():
+    for fila in cab.to_dict("records"):
         raiz = none_si_vacio(fila.get("raiz_reporte"))
         if not raiz:
             continue
@@ -342,11 +627,10 @@ def construir_cabeceras_archivo(df: pd.DataFrame) -> list[tuple[Any, ...]]:
 
 def construir_detalles_acopio(df: pd.DataFrame) -> list[tuple[Any, ...]]:
     """Una fila por IDENTIFICADOR LIQUIDACIÓN (ya deduplicado)."""
-    columnas_raw = list(df.columns)
     registros = []
     rechazadas = 0
 
-    for _, fila in df.iterrows():
+    for fila in df.to_dict("records"):
         id_raw = none_si_vacio(fila.get(COL_ID_ACOPIO))
         if not id_raw:
             rechazadas += 1
@@ -357,12 +641,6 @@ def construir_detalles_acopio(df: pd.DataFrame) -> list[tuple[Any, ...]]:
             LOGGER.warning("No se pudo parsear id_acopio: %s", id_raw)
             rechazadas += 1
             continue
-
-        raw_data = {
-            str(col): serializar_json(fila.get(col))
-            for col in columnas_raw
-            if not str(col).startswith("_")
-        }
 
         registros.append((
             parsed["id_acopio"],                                                # id_acopio
@@ -395,7 +673,6 @@ def construir_detalles_acopio(df: pd.DataFrame) -> list[tuple[Any, ...]]:
             none_si_vacio(fila.get("DESTINO PLANTA PROCESADORA")),             # destino_planta
             none_si_vacio(fila.get("VEHICULO UTILIZADO HASTA LA PLANTA PROCESADORA")),    # vehiculo_planta
             parse_numero(fila.get("RANGO EN (KM) HASTA LA PLANTA PROCESADORA")), # rango_km_planta
-            json.dumps(raw_data, ensure_ascii=False),                           # raw_data
         ))
 
     if rechazadas:
@@ -440,19 +717,32 @@ def ejecutar_validaciones_post_carga(cursor) -> dict:
 
 def cargar_acopio(
     ruta_excel: Path,
-    sheet_name: str = "IDENTIFICADOR LIQUIDACION",
+    sheet_name: str | None = None,
+    dry_run: bool = False,
+    validar_post: bool = True,
+    forzar: bool = False,
 ) -> dict:
     stats = {
         "leidas": 0,
         "insertadas": 0,
         "eliminadas_viejas": 0,
         "duplicados": 0,
+        "litros_pivote_corregidos": 0,
         "rechazadas": 0,
+        "descartadas_no_vigentes": 0,
+        "descartadas_sin_historico": 0,
+        "descartadas_version_anterior": 0,
+        "raices_protegidas_version_mas_nueva": 0,
+        "raices_sin_cambios": 0,
+        "periodos_corregidos_kobo": 0,
         "validaciones": {},
+        "simulacion": dry_run,
     }
 
     LOGGER.info("Leyendo consolidado acopio: %s", ruta_excel)
-    df_raw = pd.read_excel(ruta_excel, sheet_name=sheet_name, dtype=object, engine="openpyxl")
+    hoja = resolver_hoja_acopio(ruta_excel, sheet_name)
+    LOGGER.info("Hoja de acopio detectada: %s", hoja)
+    df_raw = pd.read_excel(ruta_excel, sheet_name=hoja, dtype=object, engine="openpyxl")
     stats["leidas"] = len(df_raw)
     LOGGER.info("Filas leidas: %s", stats["leidas"])
 
@@ -460,20 +750,47 @@ def cargar_acopio(
     stats["rechazadas"] += len(df_raw) - len(df)
 
     raices = sorted(df["raiz_reporte"].dropna().unique().tolist())
-    LOGGER.info("Raices VOL detectadas en Excel: %s", raices)
+    LOGGER.info("Raices VOL detectadas en Excel: %s", len(raices))
 
     with conectar() as conn:
         with conn.cursor() as cur:
             vigentes = obtener_vigentes_vol(cur, raices)
-            LOGGER.info("Raices vigentes encontradas en Kobo: %s", len({k[0] for k in vigentes}))
+            cargadas = obtener_versiones_acopio_cargadas(cur, raices)
+            LOGGER.info(
+                "Versiones historicas Kobo encontradas: %s archivos de %s raices",
+                len(vigentes),
+                len({k[0] for k in vigentes}),
+            )
 
-            df_vigente = filtrar_vigentes(df, vigentes)
+            df_vigente, resumen_versiones = seleccionar_ultima_version_disponible(
+                df,
+                vigentes,
+                cargadas,
+                recargar_misma_version=forzar,
+            )
+            stats["descartadas_no_vigentes"] = len(df) - len(df_vigente)
+            stats["descartadas_sin_historico"] = resumen_versiones["filas_sin_historico"]
+            stats["descartadas_version_anterior"] = (
+                resumen_versiones["filas_version_anterior"]
+            )
+            stats["raices_protegidas_version_mas_nueva"] = (
+                resumen_versiones["raices_protegidas_base"]
+            )
+            stats["raices_sin_cambios"] = resumen_versiones["raices_sin_cambios"]
             if df_vigente.empty:
-                LOGGER.warning("No hay filas para insertar despues de filtrar vigentes.")
+                LOGGER.warning(
+                    "No hay filas para insertar después de seleccionar las últimas "
+                    "versiones disponibles."
+                )
                 return stats
+            stats["periodos_corregidos_kobo"] = int(
+                df_vigente["_periodo_corregido_kobo"].sum()
+            )
 
             df_dedup, n_dup = resolver_duplicados(df_vigente)
             stats["duplicados"] = n_dup
+            df_dedup, n_litros = corregir_litros_sumados_por_pivote(df_dedup)
+            stats["litros_pivote_corregidos"] = n_litros
 
             raices_vigentes = sorted(df_dedup["raiz_reporte"].dropna().unique().tolist())
             cabeceras = construir_cabeceras_archivo(df_dedup)
@@ -484,6 +801,12 @@ def cargar_acopio(
 
             LOGGER.info("Cabeceras archivo a upsert: %s", len(cabeceras))
             LOGGER.info("Detalles acopio a insertar: %s", len(detalles))
+
+            if dry_run:
+                LOGGER.info(
+                    "SIMULACION: archivo valido; no se eliminaron ni insertaron registros."
+                )
+                return stats
 
             # 1. Eliminar registros viejos del lote
             cur.execute(
@@ -534,8 +857,7 @@ def cargar_acopio(
                     correccion_tipo_prov,
                     codigo_predio, depto_predio, municipio_predio,
                     destino_centro_acopio, vehiculo_centro_acopio, rango_km_centro,
-                    destino_planta, vehiculo_planta, rango_km_planta,
-                    raw_data
+                    destino_planta, vehiculo_planta, rango_km_planta
                 )
                 VALUES %s
                 ON CONFLICT (id_acopio) DO UPDATE SET
@@ -559,19 +881,24 @@ def cargar_acopio(
                     destino_planta          = EXCLUDED.destino_planta,
                     vehiculo_planta         = EXCLUDED.vehiculo_planta,
                     rango_km_planta         = EXCLUDED.rango_km_planta,
-                    raw_data                = EXCLUDED.raw_data,
                     actualizado_en          = now()
                 """,
                 detalles,
                 page_size=2000,
             )
 
-            # 4. Validaciones post-carga
-            try:
-                stats["validaciones"] = ejecutar_validaciones_post_carga(cur)
-                LOGGER.info("Validaciones: %s", stats["validaciones"])
-            except Exception as exc:
-                LOGGER.warning("Validaciones post-carga no ejecutadas: %s", exc)
+            # 4. Validaciones post-carga. En un lote se ejecutan solo al final
+            # para no repetir tres consultas globales después de cada mes.
+            if validar_post:
+                cur.execute("SAVEPOINT validaciones_acopio")
+                try:
+                    stats["validaciones"] = ejecutar_validaciones_post_carga(cur)
+                    LOGGER.info("Validaciones: %s", stats["validaciones"])
+                except Exception as exc:
+                    cur.execute("ROLLBACK TO SAVEPOINT validaciones_acopio")
+                    LOGGER.warning("Validaciones post-carga no ejecutadas: %s", exc)
+                finally:
+                    cur.execute("RELEASE SAVEPOINT validaciones_acopio")
 
             # 5. Registro en etl_carga_log
             cur.execute(
@@ -617,7 +944,7 @@ class AplicacionCargaAcopioGUI:
         ).pack(pady=10)
         ttk.Label(
             frame,
-            text='Hoja requerida: "IDENTIFICADOR LIQUIDACION" del Excel consolidado VOL',
+            text='Hojas compatibles: "IDENTIFICADOR LIQUIDACION" o "ACOPIO"',
             font=("Arial", 10),
         ).pack(pady=5)
 
@@ -675,7 +1002,10 @@ class AplicacionCargaAcopioGUI:
             f"📊 Filas leídas del Excel:             {stats['leidas']}\n"
             f"📥 Registros insertados/actualizados:  {stats['insertadas']}\n"
             f"🗑️  Registros eliminados (versión vieja): {stats['eliminadas_viejas']}\n"
-            f"🔀 Duplicados agrupados (litros sumados): {stats['duplicados']}\n"
+            f"🔀 Duplicados id_acopio eliminados sin sumar: {stats['duplicados']}\n"
+            f"🥛 Litros duplicados por el pivote corregidos: {stats['litros_pivote_corregidos']}\n"
+            f"🕘 Filas de versiones no vigentes omitidas: {stats['descartadas_no_vigentes']}\n"
+            f"📅 Períodos corregidos con Kobo vigente: {stats['periodos_corregidos_kobo']}\n"
             f"❌ Rechazados (sin raiz VOL / parseo):  {stats['rechazadas']}"
             + val_txt
         )
@@ -691,11 +1021,80 @@ class AplicacionCargaAcopioGUI:
         )
 
 
-def main() -> int:
+def ejecutar_gui() -> int:
     configurar_logging()
     root = tk.Tk()
     AplicacionCargaAcopioGUI(root)
     root.mainloop()
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Carga archivos mensuales de acopio. Sin argumentos abre la interfaz gráfica."
+        )
+    )
+    grupo = parser.add_mutually_exclusive_group()
+    grupo.add_argument("--archivo", type=Path, help="Archivo Excel individual.")
+    grupo.add_argument("--carpeta", type=Path, help="Carpeta con archivos .xlsx.")
+    parser.add_argument("--sheet", help="Hoja específica; por defecto se detecta.")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Valida Excel y cruce Kobo sin escribir en la base.",
+    )
+    parser.add_argument(
+        "--forzar",
+        action="store_true",
+        help="Recarga incluso cuando el mismo nombre de version ya esta en la base.",
+    )
+    args = parser.parse_args()
+
+    if args.archivo is None and args.carpeta is None:
+        return ejecutar_gui()
+
+    configurar_logging()
+    archivos = (
+        [args.archivo]
+        if args.archivo is not None
+        else sorted(args.carpeta.glob("*.xlsx"))
+    )
+    if not archivos:
+        parser.error("No se encontraron archivos .xlsx para procesar.")
+
+    resumen = []
+    for indice, ruta in enumerate(archivos, start=1):
+        LOGGER.info("Procesando archivo %s de %s: %s", indice, len(archivos), ruta.name)
+        stats = cargar_acopio(
+            ruta,
+            sheet_name=args.sheet,
+            dry_run=args.dry_run,
+            validar_post=(indice == len(archivos)),
+            forzar=args.forzar,
+        )
+        resumen.append((ruta.name, stats))
+
+    LOGGER.info("=== RESUMEN DEL LOTE ===")
+    for nombre, stats in resumen:
+        LOGGER.info(
+            "%s: leidas=%s, preparadas=%s, sin_historico=%s, "
+            "versiones_anteriores=%s, raices_protegidas=%s, sin_cambios=%s, "
+            "periodos_corregidos=%s, duplicados=%s, litros_pivote=%s, "
+            "rechazadas=%s%s",
+            nombre,
+            stats["leidas"],
+            stats["insertadas"],
+            stats["descartadas_sin_historico"],
+            stats["descartadas_version_anterior"],
+            stats["raices_protegidas_version_mas_nueva"],
+            stats["raices_sin_cambios"],
+            stats["periodos_corregidos_kobo"],
+            stats["duplicados"],
+            stats["litros_pivote_corregidos"],
+            stats["rechazadas"],
+            " (simulación)" if stats["simulacion"] else "",
+        )
     return 0
 
 

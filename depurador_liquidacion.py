@@ -3,7 +3,9 @@ Depurador de liquidacion.
 
 Reglas aplicadas, en este orden:
 1. Eliminar filas totalmente duplicadas comparando todas las columnas.
-2. Conservar la ultima version cargada de cada archivo segun el historico.
+2. Conservar la ultima version disponible en el consolidado segun el historico.
+3. Conservar una sola fila por Identificacion Acopio, igual que la llave
+   primaria de la base de datos.
 
 Los archivos sin informacion suficiente en el historico se conservan y quedan
 registrados como advertencia. La prioridad es no eliminar filas por suposicion.
@@ -34,6 +36,9 @@ COLUMNA_HISTORICO_ARCHIVO = "Archivo de liqidaci\u00f3n de leche cruda"
 COLUMNA_END_FECHA = "END - Fecha"
 COLUMNA_END_HORA = "END - Hora"
 COLUMNA_LITROS = "N\u00daMERO TOTAL DE LITROS COMPRADOS"
+COLUMNA_ID_ACOPIO = "Identificacion Acopio"
+COLUMNA_PERIODO_REPORTE = "PERIODO REPORTE"
+COLUMNA_CIERRE_REPORTES = "CIERRE DE REPORTES"
 
 PATRON_NOMBRE_RAIZ = re.compile(
     r"^(?P<raiz>\d+-\d+-[^-]+-LIQUID-\d{4}-\d{2}-\d{2}-\d{4}-\d{2}-\d{2})",
@@ -88,6 +93,7 @@ class DepuradorLiquidacion:
         self.ruta_historico = Path(ruta_historico)
         self.estadisticas: Dict[str, object] = {}
         self.duplicados_exactos = pd.DataFrame()
+        self.duplicados_id_acopio = pd.DataFrame()
         self.filas_archivos_viejos = pd.DataFrame()
         self.revision_archivos = pd.DataFrame()
         self.advertencias: List[str] = []
@@ -227,6 +233,11 @@ class DepuradorLiquidacion:
             COLUMNA_END_FECHA,
             COLUMNA_END_HORA,
         ]
+        columnas.extend(
+            columna
+            for columna in [COLUMNA_PERIODO_REPORTE, COLUMNA_CIERRE_REPORTES]
+            if columna in historico.columns
+        )
         historico = historico[columnas].copy()
         historico["_clave_archivo"] = historico[COLUMNA_HISTORICO_ARCHIVO].map(
             self.clave_archivo
@@ -240,8 +251,9 @@ class DepuradorLiquidacion:
         )
         historico = historico.loc[historico["_clave_archivo"] != ""].copy()
 
-        # Si el mismo archivo aparece mas de una vez en el historico, prevalece
-        # su registro mas reciente.
+        # Si el mismo archivo aparece más de una vez en el histórico, prevalece
+        # su registro más reciente. Una revisión Kobo que no esté presente en
+        # el consolidado no desplaza al archivo anterior disponible.
         historico = historico.sort_values(
             ["_clave_archivo", "_fecha_hora_carga"],
             na_position="first",
@@ -297,6 +309,16 @@ class DepuradorLiquidacion:
                         fila_historico["_fecha_hora_carga"]
                         if fila_historico is not None
                         else pd.NaT
+                    ),
+                    "periodo_reporte_vigente": (
+                        fila_historico.get(COLUMNA_PERIODO_REPORTE, "")
+                        if fila_historico is not None
+                        else ""
+                    ),
+                    "cierre_reportes_vigente": (
+                        fila_historico.get(COLUMNA_CIERRE_REPORTES, "")
+                        if fila_historico is not None
+                        else ""
                     ),
                     "decision": "",
                 }
@@ -374,9 +396,36 @@ class DepuradorLiquidacion:
         eliminados = df.loc[mascara_viejos].copy()
         depurado = df.loc[~mascara_viejos].copy()
 
+        # Actualizar los metadatos con la fila más reciente del histórico. El
+        # consolidado antiguo usaba la primera coincidencia y podía asignar un
+        # archivo vigente al mes equivocado.
+        if not revision.empty:
+            revision_por_clave = revision.set_index("clave_archivo")
+            claves_depurado = depurado[COLUMNA_SOURCE].map(self.clave_archivo)
+
+            if "periodo_reporte_vigente" in revision_por_clave.columns:
+                periodo_vigente = claves_depurado.map(
+                    revision_por_clave["periodo_reporte_vigente"]
+                )
+                periodo_valido = periodo_vigente.map(self._texto).ne("")
+                if periodo_valido.any():
+                    depurado.loc[periodo_valido, COLUMNA_PERIODO_REPORTE] = (
+                        periodo_vigente.loc[periodo_valido].map(self._texto)
+                    )
+
+            if "cierre_reportes_vigente" in revision_por_clave.columns:
+                cierre_vigente = claves_depurado.map(
+                    revision_por_clave["cierre_reportes_vigente"]
+                )
+                cierre_valido = cierre_vigente.map(self._texto).ne("")
+                if cierre_valido.any():
+                    depurado.loc[cierre_valido, COLUMNA_CIERRE_REPORTES] = (
+                        cierre_vigente.loc[cierre_valido].map(self._texto)
+                    )
+
         self.filas_archivos_viejos = self._agregar_auditoria(
             eliminados,
-            "Version antigua: existe una carga posterior para el mismo nombre raiz",
+            "Version antigua: otra revision posterior esta presente en el consolidado",
         )
         self.estadisticas["archivos_source_revisados"] = len(revision)
         self.estadisticas["archivos_viejos_identificados"] = len(archivos_viejos)
@@ -389,6 +438,79 @@ class DepuradorLiquidacion:
 
         self.logs.info(f"Archivos viejos identificados: {len(archivos_viejos):,}")
         self.logs.info(f"Filas de archivos viejos eliminadas: {len(eliminados):,}")
+        return depurado
+
+    def eliminar_duplicados_id_acopio(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Replica la restriccion PRIMARY KEY (id_acopio) de la base.
+
+        Cuando una identificacion aparece mas de una vez, conserva la fila de la
+        fuente con END - Fecha/Hora mas reciente. Si no hay fecha confiable,
+        conserva la ultima fila del consolidado de forma estable.
+        """
+        if COLUMNA_ID_ACOPIO not in df.columns:
+            self.estadisticas["duplicados_id_acopio_eliminados"] = 0
+            self.estadisticas["litros_duplicados_id_acopio_eliminados"] = 0.0
+            self._advertir(
+                f"No se valido la llave primaria porque falta "
+                f"'{COLUMNA_ID_ACOPIO}'."
+            )
+            return df
+
+        trabajo = df.copy()
+        trabajo["_id_acopio_norm"] = (
+            trabajo[COLUMNA_ID_ACOPIO].astype("string").str.strip()
+        )
+        id_valido = (
+            trabajo["_id_acopio_norm"].notna()
+            & trabajo["_id_acopio_norm"].ne("")
+        )
+        ids_vacios = int((~id_valido).sum())
+        self.estadisticas["filas_sin_id_acopio"] = ids_vacios
+        if ids_vacios:
+            self._advertir(
+                f"Se conservaron {ids_vacios:,} filas sin Identificacion Acopio; "
+                "la base de datos no podra cargarlas."
+            )
+
+        if COLUMNA_END_FECHA in trabajo.columns and COLUMNA_END_HORA in trabajo.columns:
+            trabajo["_fecha_hora_id"] = trabajo.apply(
+                lambda fila: self._parsear_fecha_hora(
+                    fila[COLUMNA_END_FECHA],
+                    fila[COLUMNA_END_HORA],
+                ),
+                axis=1,
+            )
+        else:
+            trabajo["_fecha_hora_id"] = pd.NaT
+
+        trabajo["_orden_origen"] = range(len(trabajo))
+        ordenado = trabajo.sort_values(
+            ["_id_acopio_norm", "_fecha_hora_id", "_orden_origen"],
+            kind="stable",
+            na_position="first",
+        )
+        mascara_eliminar_ordenada = (
+            ordenado["_id_acopio_norm"].notna()
+            & ordenado["_id_acopio_norm"].ne("")
+            & ordenado.duplicated("_id_acopio_norm", keep="last")
+        )
+        indices_eliminar = ordenado.index[mascara_eliminar_ordenada]
+        eliminados = df.loc[indices_eliminar].copy()
+        depurado = df.drop(index=indices_eliminar).copy()
+
+        self.duplicados_id_acopio = self._agregar_auditoria(
+            eliminados,
+            "Identificacion Acopio repetida: se conserva la carga mas reciente",
+        )
+        self.estadisticas["duplicados_id_acopio_eliminados"] = len(eliminados)
+        self.estadisticas["litros_duplicados_id_acopio_eliminados"] = (
+            self._sumar_litros(eliminados)
+        )
+        self.estadisticas["registros_despues_id_acopio"] = len(depurado)
+        self.logs.info(
+            f"Duplicados por Identificacion Acopio eliminados: {len(eliminados):,}"
+        )
         return depurado
 
     def generar_archivos(
@@ -415,6 +537,7 @@ class DepuradorLiquidacion:
         self.estadisticas["total_filas_eliminadas"] = (
             int(self.estadisticas.get("duplicados_exactos_eliminados", 0))
             + int(self.estadisticas.get("filas_archivos_viejos_eliminadas", 0))
+            + int(self.estadisticas.get("duplicados_id_acopio_eliminados", 0))
         )
 
         self.logs.info(f"Generando archivo depurado: {ruta_depurado}")
@@ -446,6 +569,11 @@ class DepuradorLiquidacion:
                 sheet_name="Duplicados Exactos",
                 index=False,
             )
+            self.duplicados_id_acopio.to_excel(
+                writer,
+                sheet_name="Duplicados Id Acopio",
+                index=False,
+            )
             advertencias.to_excel(writer, sheet_name="Advertencias", index=False)
 
         self.logs.info(f"Filas finales: {len(df):,}")
@@ -457,7 +585,7 @@ class DepuradorLiquidacion:
 
 
 class VentanaDepuracion:
-    TOTAL_PASOS = 4
+    TOTAL_PASOS = 5
 
     def __init__(self, root: tk.Tk) -> None:
         self.root = root
@@ -478,8 +606,8 @@ class VentanaDepuracion:
         ttk.Label(
             marco,
             text=(
-                "Duplicados exactos y versiones antiguas segun el historico "
-                "de reportes"
+                "Duplicados exactos, versiones antiguas y llave primaria "
+                "Identificacion Acopio"
             ),
         ).pack(anchor=tk.W, pady=(0, 12))
 
@@ -676,13 +804,25 @@ class OrquestadorDepuracion:
                 f"{depurador.estadisticas['filas_archivos_viejos_eliminadas']:,}",
             )
 
-            ventana.publicar("paso", (4, "Generando archivos de salida"))
+            ventana.publicar(
+                "paso",
+                (4, "Validando llave primaria Identificacion Acopio"),
+            )
+            df = depurador.eliminar_duplicados_id_acopio(df)
+            ventana.publicar("avance", 4)
+            ventana.publicar(
+                "log",
+                "Duplicados por Identificacion Acopio eliminados: "
+                f"{depurador.estadisticas['duplicados_id_acopio_eliminados']:,}",
+            )
+
+            ventana.publicar("paso", (5, "Generando archivos de salida"))
             ruta_depurado, ruta_reporte = depurador.generar_archivos(
                 df,
                 directorio_salida,
                 periodo,
             )
-            ventana.publicar("avance", 4)
+            ventana.publicar("avance", 5)
             ventana.publicar(
                 "fin",
                 "Archivos generados:\n"

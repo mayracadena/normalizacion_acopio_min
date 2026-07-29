@@ -120,6 +120,86 @@ def _mes_anio_desde_texto(texto):
     return (mes, anio) if mes and anio else (None, None)
 
 
+def _prefijo_desde_periodo(texto):
+    """Convierte ``junio 2026`` en el prefijo sugerido ``06_JUNIO_2026_``."""
+    mes, anio = _mes_anio_desde_texto(texto)
+    if not mes or not anio:
+        return None
+    nombre_mes = next(nombre for nombre, numero in MESES_ES.items() if numero == mes)
+    return f"{mes:02d}_{nombre_mes.upper()}_{anio}_"
+
+
+def conectar_base_datos_cruce():
+    """Abre la misma conexión PostgreSQL configurada para los cargadores ETL."""
+    try:
+        from cargar_liquidacion import conectar
+    except ImportError as exc:
+        raise RuntimeError(
+            "No fue posible cargar la conexión a la base de datos. "
+            "Verifique que psycopg2 y python-dotenv estén instalados."
+        ) from exc
+    return conectar()
+
+
+def consultar_dataframe(conexion, consulta, parametros=()):
+    """Ejecuta una consulta de solo lectura y devuelve el resultado como DataFrame."""
+    with conexion.cursor() as cursor:
+        cursor.execute(consulta, parametros)
+        columnas = [
+            descripcion.name if hasattr(descripcion, 'name') else descripcion[0]
+            for descripcion in cursor.description
+        ]
+        # PostgreSQL entrega NUMERIC como Decimal. Convertirlo aquí a float
+        # conserva el mismo tipo que trae Excel y evita que la preparación
+        # genérica de columnas object lo transforme en texto.
+        return pd.DataFrame.from_records(
+            cursor.fetchall(),
+            columns=columnas,
+            coerce_float=True,
+        )
+
+
+def obtener_periodos_base_datos(conexion):
+    """Lista los períodos presentes en Liquidación o Acopio y sus cantidades."""
+    consulta = """
+        WITH periodos_liquidacion AS (
+            SELECT periodo_reporte, COUNT(*)::bigint AS registros_liquidacion
+            FROM reportes_usp.liquidacion
+            WHERE periodo_reporte IS NOT NULL
+              AND btrim(periodo_reporte) <> ''
+            GROUP BY periodo_reporte
+        ),
+        periodos_acopio AS (
+            SELECT periodo_reporte, COUNT(*)::bigint AS registros_acopio
+            FROM reportes_usp.acopio
+            WHERE periodo_reporte IS NOT NULL
+              AND btrim(periodo_reporte) <> ''
+            GROUP BY periodo_reporte
+        )
+        SELECT
+            COALESCE(l.periodo_reporte, a.periodo_reporte) AS periodo_reporte,
+            COALESCE(l.registros_liquidacion, 0) AS registros_liquidacion,
+            COALESCE(a.registros_acopio, 0) AS registros_acopio
+        FROM periodos_liquidacion l
+        FULL OUTER JOIN periodos_acopio a USING (periodo_reporte)
+    """
+    df = consultar_dataframe(conexion, consulta)
+    periodos = [
+        {
+            'periodo_reporte': str(fila.periodo_reporte).strip(),
+            'registros_liquidacion': int(fila.registros_liquidacion),
+            'registros_acopio': int(fila.registros_acopio),
+        }
+        for fila in df.itertuples(index=False)
+    ]
+
+    def clave_orden(fila):
+        mes, anio = _mes_anio_desde_texto(fila['periodo_reporte'])
+        return (anio or 0, mes or 0, fila['periodo_reporte'])
+
+    return sorted(periodos, key=clave_orden, reverse=True)
+
+
 def _mes_anio_de_fila(fila: dict):
     """
     Determina (mes, año) del período de reporte de un registro del cruce.
@@ -1242,6 +1322,123 @@ class ProcesadorCruce:
         else:
             df = pd.read_excel(ruta_archivo, dtype={'COMPROBANTE DE PAGO': str})
         print(f"   ✓ {len(df):,} filas cargadas")
+        return self._preparar_liquidacion_dataframe(df, f"archivo {Path(ruta_archivo).name}")
+
+    def cargar_y_preparar_liquidacion_bd(self, conexion, periodo_reporte):
+        """Consulta Liquidación por período y la adapta al formato del cruce."""
+        print(f"🗄️ Consultando Liquidación en la base de datos: {periodo_reporte}")
+        consulta = """
+            SELECT
+                id_acopio,
+                id_liquidacion,
+                comprobante_pago,
+                nit_agente,
+                nit_proveedor,
+                depto_predio,
+                municipio_predio,
+                vereda_predio,
+                codigo_predio,
+                tipo_proveedor,
+                periodo_liquidado,
+                fecha_liquidacion,
+                prom_proteina,
+                prom_grasa,
+                prom_solidos,
+                prom_ufc,
+                prom_rcs,
+                cert_tuberculosis,
+                cert_brucelosis,
+                hato_bpg,
+                cert_ntc6550,
+                concepto_pago,
+                bonif_frio,
+                bonif_higienicas,
+                bonif_voluntarias,
+                desc_transporte,
+                precio_calidad,
+                precio_res017,
+                litros_comprados,
+                cuota_cfgl,
+                total_pagar,
+                cierre_reportes,
+                periodo_reporte,
+                nit_extraido,
+                divipola_extraido,
+                usp_codigo_extraido,
+                fecha_inicio_extraida,
+                fecha_final_extraida,
+                periodo_archivo,
+                archivo_origen,
+                tipo_prov_final,
+                fecha_inicio_val,
+                fecha_fin_val,
+                depto,
+                municipio
+            FROM reportes_usp.liquidacion
+            WHERE periodo_reporte = %s
+            ORDER BY id_acopio
+        """
+        df = consultar_dataframe(conexion, consulta, (periodo_reporte,))
+        # Los alias SQL de más de 63 bytes se truncan en PostgreSQL. Renombrar
+        # del lado de Python conserva íntegros los encabezados largos de Excel.
+        df = df.rename(columns={
+            'id_acopio': 'Identificacion Acopio',
+            'id_liquidacion': 'Identificacion Liquidacion',
+            'comprobante_pago': 'COMPROBANTE DE PAGO',
+            'nit_agente': 'NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA',
+            'nit_proveedor': 'NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA',
+            'depto_predio': 'DEPARTAMENTO DEL PREDIO',
+            'municipio_predio': 'MUNICIPIO DEL PREDIO',
+            'vereda_predio': 'VEREDA DEL PREDIO',
+            'codigo_predio': 'CÓDIGO DE PREDIO',
+            'tipo_proveedor': 'TIPO DE PROVEEDOR',
+            'periodo_liquidado': 'PERIODO LIQUIDADO',
+            'fecha_liquidacion': 'FECHA DE LIQUIDACIÓN',
+            'prom_proteina': 'PROMEDIO MÓVIL % PROTEÍNA',
+            'prom_grasa': 'PROMEDIO MÓVIL % GRASA',
+            'prom_solidos': 'PROMEDIO MÓVIL % SOLIDOS TOTALES',
+            'prom_ufc': 'PROMEDIO MÓVIL % UFC/ML X 1000',
+            'prom_rcs': 'PROMEDIO MÓVIL % RCS/ML X 1000',
+            'cert_tuberculosis': 'CERTIFICACIÓN HATO LIBRE DE TUBERCULOSIS ($/LT)',
+            'cert_brucelosis': 'CERTIFICACIÓN HATO LIBRE DE BRUCELOSIS ($/LT)',
+            'hato_bpg': 'HATO CERTIFICADO EN BPG ($/LT)',
+            'cert_ntc6550': 'CERTIFICACIÓN NTC 6550 (SI/NO)',
+            'concepto_pago': 'CONCEPTO DE PAGO',
+            'bonif_frio': 'BONIFICACIÓN POR FRIO ($/LT)',
+            'bonif_higienicas': 'BONIFICACIONES HIGIÉNICAS ($/LT)',
+            'bonif_voluntarias': 'BONIFICACIONES VOLUNTARIAS ($/LT)',
+            'desc_transporte': 'DESCUENTO POR TRANSPORTE ($/LT)',
+            'precio_calidad': 'PRECIO PAGADO CALIDAD COMPOSICIONAL POR LITRO DE LECHE CRUDA ($/LT)',
+            'precio_res017': 'PRECIO POR LITRO DE LECHE CRUDA RESOLUCION 017 DE 2012 ($/LT)',
+            'litros_comprados': 'NÚMERO TOTAL DE LITROS COMPRADOS',
+            'cuota_cfgl': 'CUOTA DE FOMENTO GANADERO Y LECHERO (CFGL) LEY 89 DE 1993',
+            'total_pagar': 'TOTAL A PAGAR ($)',
+            'cierre_reportes': 'CIERRE DE REPORTES',
+            'periodo_reporte': 'PERIODO REPORTE',
+            'nit_extraido': 'Extracted_NIT',
+            'divipola_extraido': 'Extracted_divipola',
+            'usp_codigo_extraido': 'Extracted_usp_codigo',
+            'fecha_inicio_extraida': 'Extracted_fecha_inicio',
+            'fecha_final_extraida': 'Extracted_fecha_final',
+            'periodo_archivo': 'Extracted_periodo_liquidacion_archivo',
+            'archivo_origen': 'Source.Name',
+            'tipo_prov_final': 'TIPO DE PROVEEDOR FINAL',
+            'fecha_inicio_val': 'Fecha Inicio Periodo Validada',
+            'fecha_fin_val': 'Fecha Fin Periodo Validada',
+            'depto': 'DEPARTAMENTO',
+            'municipio': 'MUNICIPIO',
+        })
+        print(f"   ✓ {len(df):,} filas consultadas")
+        if df.empty:
+            raise ValueError(
+                f"No hay registros de Liquidación para el período '{periodo_reporte}'."
+            )
+        return self._preparar_liquidacion_dataframe(
+            df, f"base de datos, período {periodo_reporte}"
+        )
+
+    def _preparar_liquidacion_dataframe(self, df, origen):
+        """Aplica a un DataFrame las mismas reglas, venga de archivo o de PostgreSQL."""
 
         # Limpiar COMPROBANTE DE PAGO: remover decimales y preservar como texto
         if 'COMPROBANTE DE PAGO' in df.columns:
@@ -1261,7 +1458,7 @@ class ProcesadorCruce:
         
         if faltantes:
             raise ValueError(
-                f"El archivo de Liquidación seleccionado no tiene las columnas requeridas: {', '.join(faltantes)}.\n\n"
+                f"La fuente de Liquidación ({origen}) no tiene las columnas requeridas: {', '.join(faltantes)}.\n\n"
                 f"Asegúrese de estar seleccionando el archivo original de Liquidación y NO un archivo CONSOLIDADO o RESULTADO generado previamente, "
                 f"ya que estos últimos tienen los nombres de las columnas modificados (ej. con prefijos (L) o (C))."
             )
@@ -1297,6 +1494,61 @@ class ProcesadorCruce:
         else:
             df = pd.read_excel(ruta_archivo, dtype={'COMPROBANTE DE PAGO': str})
         print(f"   ✓ {len(df):,} filas cargadas")
+        return self._preparar_acopio_dataframe(df)
+
+    def cargar_y_preparar_acopio_bd(self, conexion, periodo_reporte):
+        """Consulta Acopio por período y lo adapta al formato del cruce."""
+        print(f"🗄️ Consultando Acopio en la base de datos: {periodo_reporte}")
+        consulta = """
+            SELECT
+                id_acopio,
+                periodo_archivo,
+                anio_reporte,
+                mes_reporte,
+                correccion_tipo_prov,
+                codigo_predio,
+                depto_predio,
+                municipio_predio,
+                destino_centro_acopio,
+                vehiculo_centro_acopio,
+                rango_km_centro,
+                destino_planta,
+                vehiculo_planta,
+                rango_km_planta,
+                litros_recibidos,
+                archivo_origen
+            FROM reportes_usp.acopio
+            WHERE periodo_reporte = %s
+            ORDER BY id_acopio
+        """
+        df = consultar_dataframe(conexion, consulta, (periodo_reporte,))
+        df = df.rename(columns={
+            'id_acopio': 'IDENTIFICADOR LIQUIDACIÓN',
+            'periodo_archivo': 'periodo-archivo',
+            'anio_reporte': 'PERIODO REPORTE (Año)',
+            'mes_reporte': 'PERIODO REPORTE (mes)',
+            'correccion_tipo_prov': 'CORECCION TIPO DE PROVEEDOR',
+            'codigo_predio': 'CÓDIGO DE PREDIO NormalizarIdentificador',
+            'depto_predio': 'DEPARTAMENTO_predio_norm NormalizarIdentificador',
+            'municipio_predio': 'MUNICIPIO_predio_norm NormalizarIdentificador',
+            'destino_centro_acopio': 'DESTINO CENTRO DE ACOPIO',
+            'vehiculo_centro_acopio': 'VEHICULO UTILIZADO HASTA EL CENTRO DE ACOPIO',
+            'rango_km_centro': 'RANGO EN (KM) HASTA EL CENTRO DE ACOPIO',
+            'destino_planta': 'DESTINO PLANTA PROCESADORA',
+            'vehiculo_planta': 'VEHICULO UTILIZADO HASTA LA PLANTA PROCESADORA',
+            'rango_km_planta': 'RANGO EN (KM) HASTA LA PLANTA PROCESADORA',
+            'litros_recibidos': 'Suma de Vol. Recibido DE LECHE CRUDA (Lts)',
+            'archivo_origen': 'Source.Name.1',
+        })
+        print(f"   ✓ {len(df):,} filas consultadas")
+        if df.empty:
+            raise ValueError(
+                f"No hay registros de Acopio para el período '{periodo_reporte}'."
+            )
+        return self._preparar_acopio_dataframe(df)
+
+    def _preparar_acopio_dataframe(self, df):
+        """Aplica a un DataFrame de Acopio las reglas comunes de preparación."""
 
         # Limpiar COMPROBANTE DE PAGO: remover decimales y preservar como texto
         if 'COMPROBANTE DE PAGO' in df.columns:
@@ -3236,6 +3488,169 @@ class InterfazUsuario:
         self.root = tk.Tk()
         self.root.withdraw()
 
+    @staticmethod
+    def _centrar_dialogo(ventana):
+        """Centra y trae al frente un diálogo creado sobre la raíz oculta."""
+        ventana.update_idletasks()
+        ancho = ventana.winfo_width()
+        alto = ventana.winfo_height()
+        x = max((ventana.winfo_screenwidth() - ancho) // 2, 0)
+        y = max((ventana.winfo_screenheight() - alto) // 3, 0)
+        ventana.geometry(f"+{x}+{y}")
+        ventana.lift()
+        try:
+            ventana.attributes("-topmost", True)
+            ventana.after(700, lambda: ventana.attributes("-topmost", False))
+        except tk.TclError:
+            pass
+
+    def seleccionar_fuente_datos(self):
+        """Permite elegir entre el flujo tradicional de archivos y PostgreSQL."""
+        resultado = {'valor': None}
+        ventana = tk.Toplevel(self.root)
+        ventana.title("Fuente de datos del cruce")
+        ventana.resizable(False, False)
+
+        marco = ttk.Frame(ventana, padding=18)
+        marco.grid(row=0, column=0, sticky="nsew")
+
+        ttk.Label(
+            marco,
+            text="¿De dónde se tomarán Liquidación y Acopio?",
+            font=("Arial", 11, "bold"),
+        ).grid(row=0, column=0, sticky="w", pady=(0, 10))
+
+        fuente = tk.StringVar(value="archivos")
+        ttk.Radiobutton(
+            marco,
+            text="Archivos Excel o CSV",
+            variable=fuente,
+            value="archivos",
+        ).grid(row=1, column=0, sticky="w", pady=3)
+        ttk.Label(
+            marco,
+            text="Permite seleccionar manualmente un archivo de cada dominio.",
+            foreground="#5b6770",
+        ).grid(row=2, column=0, sticky="w", padx=(24, 0), pady=(0, 8))
+
+        ttk.Radiobutton(
+            marco,
+            text="Base de datos",
+            variable=fuente,
+            value="base_datos",
+        ).grid(row=3, column=0, sticky="w", pady=3)
+        ttk.Label(
+            marco,
+            text="Consulta ambos dominios por el mismo periodo_reporte.",
+            foreground="#5b6770",
+        ).grid(row=4, column=0, sticky="w", padx=(24, 0), pady=(0, 12))
+
+        botones = ttk.Frame(marco)
+        botones.grid(row=5, column=0, sticky="e")
+
+        def aceptar():
+            resultado['valor'] = fuente.get()
+            ventana.destroy()
+
+        def cancelar():
+            ventana.destroy()
+
+        ttk.Button(botones, text="Cancelar", command=cancelar).pack(
+            side=tk.RIGHT, padx=(8, 0)
+        )
+        ttk.Button(botones, text="Continuar", command=aceptar).pack(side=tk.RIGHT)
+
+        ventana.protocol("WM_DELETE_WINDOW", cancelar)
+        ventana.bind("<Return>", lambda _evento: aceptar())
+        ventana.bind("<Escape>", lambda _evento: cancelar())
+        self._centrar_dialogo(ventana)
+        ventana.grab_set()
+        ventana.wait_window()
+        return resultado['valor']
+
+    def seleccionar_periodo_base_datos(self, periodos):
+        """Muestra los períodos existentes y devuelve el registro seleccionado."""
+        if not periodos:
+            return None
+
+        resultado = {'valor': None}
+        ventana = tk.Toplevel(self.root)
+        ventana.title("Período del cruce")
+        ventana.resizable(False, False)
+
+        marco = ttk.Frame(ventana, padding=18)
+        marco.grid(row=0, column=0, sticky="nsew")
+
+        ttk.Label(
+            marco,
+            text="Seleccione el periodo_reporte que desea cruzar:",
+            font=("Arial", 11, "bold"),
+        ).grid(row=0, column=0, sticky="w", pady=(0, 10))
+
+        def entero_es(valor):
+            return f"{int(valor):,}".replace(",", ".")
+
+        etiquetas = [
+            (
+                f"{fila['periodo_reporte']}  |  "
+                f"Liquidación: {entero_es(fila['registros_liquidacion'])}  |  "
+                f"Acopio: {entero_es(fila['registros_acopio'])}"
+            )
+            for fila in periodos
+        ]
+        por_etiqueta = dict(zip(etiquetas, periodos))
+        indice_default = next(
+            (
+                indice
+                for indice, fila in enumerate(periodos)
+                if fila['registros_liquidacion'] and fila['registros_acopio']
+            ),
+            0,
+        )
+        seleccion = tk.StringVar(value=etiquetas[indice_default])
+        combo = ttk.Combobox(
+            marco,
+            textvariable=seleccion,
+            values=etiquetas,
+            state="readonly",
+            width=67,
+        )
+        combo.grid(row=1, column=0, sticky="ew")
+
+        ttk.Label(
+            marco,
+            text=(
+                "Las cantidades permiten verificar que el período tenga datos "
+                "en las dos tablas antes de iniciar."
+            ),
+            foreground="#5b6770",
+            wraplength=530,
+        ).grid(row=2, column=0, sticky="w", pady=(8, 14))
+
+        botones = ttk.Frame(marco)
+        botones.grid(row=3, column=0, sticky="e")
+
+        def aceptar():
+            resultado['valor'] = por_etiqueta.get(seleccion.get())
+            ventana.destroy()
+
+        def cancelar():
+            ventana.destroy()
+
+        ttk.Button(botones, text="Cancelar", command=cancelar).pack(
+            side=tk.RIGHT, padx=(8, 0)
+        )
+        ttk.Button(botones, text="Usar período", command=aceptar).pack(side=tk.RIGHT)
+
+        ventana.protocol("WM_DELETE_WINDOW", cancelar)
+        ventana.bind("<Return>", lambda _evento: aceptar())
+        ventana.bind("<Escape>", lambda _evento: cancelar())
+        self._centrar_dialogo(ventana)
+        combo.focus_set()
+        ventana.grab_set()
+        ventana.wait_window()
+        return resultado['valor']
+
     def seleccionar_archivo(self, titulo: str) -> str:
         """Permite seleccionar un archivo Excel o CSV"""
         archivo = filedialog.askopenfilename(
@@ -3259,7 +3674,7 @@ class InterfazUsuario:
         )
         return archivo
 
-    def seleccionar_destino(self, ejemplo: str):
+    def seleccionar_destino(self, ejemplo: str, prefijo_defecto=None):
         """Pregunta la carpeta de salida y el prefijo (mes y año) del cruce.
 
         Los tres archivos del cruce quedan en esa carpeta con el mismo inicio
@@ -3275,6 +3690,7 @@ class InterfazUsuario:
                 "cruzado."
             ),
             clave_carpeta="cruce_liquidacion_acopio",
+            prefijo_defecto=prefijo_defecto,
             parent=self.root,
         )
 
@@ -3454,40 +3870,100 @@ def main():
         print("\n🔧 Cargando configuración...")
         gestor = GestorConfiguraciones()
 
-        # Seleccionar archivo de liquidación
-        print("\n📂 Seleccione el archivo de LIQUIDACIÓN...")
-        archivo_liquidacion = interfaz.seleccionar_archivo("Seleccione el archivo de LIQUIDACIÓN")
-
-        if not archivo_liquidacion:
-            print("❌ No se seleccionó archivo de Liquidación. Proceso cancelado.")
+        # Elegir la fuente sin retirar el flujo tradicional por archivos.
+        fuente_datos = interfaz.seleccionar_fuente_datos()
+        if not fuente_datos:
+            print("❌ No se seleccionó una fuente de datos. Proceso cancelado.")
             return
 
-        print(f"   ✓ Archivo seleccionado: {Path(archivo_liquidacion).name}")
+        archivo_liquidacion = None
+        archivo_acopio = None
+        periodo_bd = None
+        prefijo_sugerido = None
 
-        if not Path(archivo_liquidacion).exists():
-            messagebox.showerror("Error", f"No se encuentra el archivo:\n{archivo_liquidacion}")
-            return
+        if fuente_datos == "archivos":
+            # Seleccionar archivo de liquidación
+            print("\n📂 Seleccione el archivo de LIQUIDACIÓN...")
+            archivo_liquidacion = interfaz.seleccionar_archivo(
+                "Seleccione el archivo de LIQUIDACIÓN"
+            )
 
-        # Seleccionar archivo de acopio
-        print("\n📂 Seleccione el archivo de ACOPIO...")
-        archivo_acopio = interfaz.seleccionar_archivo("Seleccione el archivo de ACOPIO")
+            if not archivo_liquidacion:
+                print("❌ No se seleccionó archivo de Liquidación. Proceso cancelado.")
+                return
 
-        if not archivo_acopio:
-            print("❌ No se seleccionó archivo de Acopio. Proceso cancelado.")
-            return
+            print(f"   ✓ Archivo seleccionado: {Path(archivo_liquidacion).name}")
 
-        print(f"   ✓ Archivo seleccionado: {Path(archivo_acopio).name}")
+            if not Path(archivo_liquidacion).exists():
+                messagebox.showerror("Error", f"No se encuentra el archivo:\n{archivo_liquidacion}")
+                return
 
-        if not Path(archivo_acopio).exists():
-            messagebox.showerror("Error", f"No se encuentra el archivo:\n{archivo_acopio}")
-            return
+            # Seleccionar archivo de acopio
+            print("\n📂 Seleccione el archivo de ACOPIO...")
+            archivo_acopio = interfaz.seleccionar_archivo(
+                "Seleccione el archivo de ACOPIO"
+            )
+
+            if not archivo_acopio:
+                print("❌ No se seleccionó archivo de Acopio. Proceso cancelado.")
+                return
+
+            print(f"   ✓ Archivo seleccionado: {Path(archivo_acopio).name}")
+
+            if not Path(archivo_acopio).exists():
+                messagebox.showerror("Error", f"No se encuentra el archivo:\n{archivo_acopio}")
+                return
+        else:
+            print("\n🗄️ Consultando períodos disponibles en la base de datos...")
+            conexion_periodos = conectar_base_datos_cruce()
+            try:
+                conexion_periodos.set_session(readonly=True, autocommit=True)
+                periodos = obtener_periodos_base_datos(conexion_periodos)
+            finally:
+                conexion_periodos.close()
+
+            if not periodos:
+                messagebox.showwarning(
+                    "Sin períodos",
+                    "No se encontraron períodos de reporte en Liquidación ni Acopio.",
+                )
+                return
+
+            periodo_seleccionado = interfaz.seleccionar_periodo_base_datos(periodos)
+            if periodo_seleccionado is None:
+                print("❌ No se seleccionó un período. Proceso cancelado.")
+                return
+
+            periodo_bd = periodo_seleccionado['periodo_reporte']
+            cantidad_liq = periodo_seleccionado['registros_liquidacion']
+            cantidad_acopio = periodo_seleccionado['registros_acopio']
+            print(
+                f"   ✓ Período seleccionado: {periodo_bd} "
+                f"(Liquidación: {cantidad_liq:,}; Acopio: {cantidad_acopio:,})"
+            )
+
+            if not cantidad_liq or not cantidad_acopio:
+                faltante = "Liquidación" if not cantidad_liq else "Acopio"
+                messagebox.showwarning(
+                    "Período incompleto",
+                    (
+                        f"El período '{periodo_bd}' no tiene registros de {faltante}.\n\n"
+                        "Seleccione un período que tenga datos en las dos tablas."
+                    ),
+                )
+                return
+
+            prefijo_sugerido = _prefijo_desde_periodo(periodo_bd)
 
         # Solicitar carpeta de salida y prefijo (mes y año del cruce) para los
         # tres archivos generados
         fecha_actual = datetime.now().strftime("%Y%m%d_%H%M%S")
 
         print("\n💾 Indique la carpeta de salida y el inicio del nombre de los archivos...")
-        destino = interfaz.seleccionar_destino(f"RESULTADO_CRUCE_{fecha_actual}.xlsx")
+        destino = interfaz.seleccionar_destino(
+            f"RESULTADO_CRUCE_{fecha_actual}.xlsx",
+            prefijo_defecto=prefijo_sugerido,
+        )
 
         if destino is None:
             print("❌ No se indicó carpeta de salida. Proceso cancelado.")
@@ -3513,25 +3989,114 @@ def main():
 
         procesador = ProcesadorCruce(gestor)
 
-        # Paso 1: Cargar liquidación
-        interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
-                                     1, total_pasos, "📂 Cargando archivo de Liquidación...",
-                                     tiempo_inicio, label_tiempo, label_tiempo_estimado)
-        interfaz.agregar_log(texto_logs, "=" * 60, ventana_progreso)
-        interfaz.agregar_log(texto_logs, "📂 PASO 1/7: Cargando archivo de Liquidación", ventana_progreso)
-        interfaz.agregar_log(texto_logs, f"   Archivo: {Path(archivo_liquidacion).name}", ventana_progreso)
-        df_liquidacion, cols_orig_liq, _ = procesador.cargar_y_preparar_liquidacion(archivo_liquidacion)
-        interfaz.agregar_log(texto_logs, f"   ✓ {len(df_liquidacion):,} filas cargadas", ventana_progreso)
+        # Pasos 1 y 2: cargar las dos fuentes. Para base de datos se usa una
+        # sola transacción REPEATABLE READ, garantizando que ambas consultas
+        # vean exactamente la misma versión de los datos.
+        conexion_cruce = None
+        try:
+            if fuente_datos == "base_datos":
+                conexion_cruce = conectar_base_datos_cruce()
+                conexion_cruce.set_session(
+                    isolation_level="REPEATABLE READ",
+                    readonly=True,
+                    autocommit=False,
+                )
 
-        # Paso 2: Cargar acopio
-        interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,
-                                     2, total_pasos, "📂 Cargando archivo de Acopio...",
-                                     tiempo_inicio, label_tiempo, label_tiempo_estimado)
-        interfaz.agregar_log(texto_logs, "", ventana_progreso)
-        interfaz.agregar_log(texto_logs, "📂 PASO 2/7: Cargando archivo de Acopio", ventana_progreso)
-        interfaz.agregar_log(texto_logs, f"   Archivo: {Path(archivo_acopio).name}", ventana_progreso)
-        df_acopio, cols_orig_acopio, _ = procesador.cargar_y_preparar_acopio(archivo_acopio)
-        interfaz.agregar_log(texto_logs, f"   ✓ {len(df_acopio):,} filas cargadas", ventana_progreso)
+            # Paso 1: Cargar liquidación
+            mensaje_liquidacion = (
+                "🗄️ Consultando Liquidación en la base de datos..."
+                if fuente_datos == "base_datos"
+                else "📂 Cargando archivo de Liquidación..."
+            )
+            interfaz.actualizar_progreso(
+                barra, label_detalle, label_porcentaje, ventana_progreso,
+                1, total_pasos, mensaje_liquidacion,
+                tiempo_inicio, label_tiempo, label_tiempo_estimado,
+            )
+            interfaz.agregar_log(texto_logs, "=" * 60, ventana_progreso)
+            interfaz.agregar_log(
+                texto_logs,
+                (
+                    "🗄️ PASO 1/7: Consultando Liquidación"
+                    if fuente_datos == "base_datos"
+                    else "📂 PASO 1/7: Cargando archivo de Liquidación"
+                ),
+                ventana_progreso,
+            )
+            if fuente_datos == "base_datos":
+                interfaz.agregar_log(
+                    texto_logs, f"   Período: {periodo_bd}", ventana_progreso
+                )
+                df_liquidacion, cols_orig_liq, _ = (
+                    procesador.cargar_y_preparar_liquidacion_bd(
+                        conexion_cruce, periodo_bd
+                    )
+                )
+            else:
+                interfaz.agregar_log(
+                    texto_logs,
+                    f"   Archivo: {Path(archivo_liquidacion).name}",
+                    ventana_progreso,
+                )
+                df_liquidacion, cols_orig_liq, _ = (
+                    procesador.cargar_y_preparar_liquidacion(archivo_liquidacion)
+                )
+            interfaz.agregar_log(
+                texto_logs,
+                f"   ✓ {len(df_liquidacion):,} filas cargadas",
+                ventana_progreso,
+            )
+
+            # Paso 2: Cargar acopio
+            mensaje_acopio = (
+                "🗄️ Consultando Acopio en la base de datos..."
+                if fuente_datos == "base_datos"
+                else "📂 Cargando archivo de Acopio..."
+            )
+            interfaz.actualizar_progreso(
+                barra, label_detalle, label_porcentaje, ventana_progreso,
+                2, total_pasos, mensaje_acopio,
+                tiempo_inicio, label_tiempo, label_tiempo_estimado,
+            )
+            interfaz.agregar_log(texto_logs, "", ventana_progreso)
+            interfaz.agregar_log(
+                texto_logs,
+                (
+                    "🗄️ PASO 2/7: Consultando Acopio"
+                    if fuente_datos == "base_datos"
+                    else "📂 PASO 2/7: Cargando archivo de Acopio"
+                ),
+                ventana_progreso,
+            )
+            if fuente_datos == "base_datos":
+                interfaz.agregar_log(
+                    texto_logs, f"   Período: {periodo_bd}", ventana_progreso
+                )
+                df_acopio, cols_orig_acopio, _ = (
+                    procesador.cargar_y_preparar_acopio_bd(
+                        conexion_cruce, periodo_bd
+                    )
+                )
+            else:
+                interfaz.agregar_log(
+                    texto_logs,
+                    f"   Archivo: {Path(archivo_acopio).name}",
+                    ventana_progreso,
+                )
+                df_acopio, cols_orig_acopio, _ = (
+                    procesador.cargar_y_preparar_acopio(archivo_acopio)
+                )
+            interfaz.agregar_log(
+                texto_logs,
+                f"   ✓ {len(df_acopio):,} filas cargadas",
+                ventana_progreso,
+            )
+        finally:
+            if conexion_cruce is not None:
+                try:
+                    conexion_cruce.rollback()
+                finally:
+                    conexion_cruce.close()
 
         # Paso 3: Realizar cruce
         interfaz.actualizar_progreso(barra, label_detalle, label_porcentaje, ventana_progreso,

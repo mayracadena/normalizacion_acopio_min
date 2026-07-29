@@ -65,7 +65,7 @@ def limpiar_nombre_archivo(valor: Any) -> str | None:
 
 def normalizar_nombre_archivo(valor: Any) -> str | None:
     nombre = limpiar_nombre_archivo(valor)
-    return nombre.casefold() if nombre else None
+    return nombre.upper() if nombre else None
 
 
 def normalizar_para_raiz(valor: str) -> str:

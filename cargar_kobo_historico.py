@@ -81,6 +81,13 @@ def texto_o_none(valor: Any) -> str | None:
     return valor_limpio or None
 
 
+def normalizar_periodo_reporte(valor: Any) -> str | None:
+    periodo = texto_o_none(valor)
+    if not periodo:
+        return None
+    return re.sub(r"\s+", " ", periodo).casefold()
+
+
 def normalizar_kobo_id(valor: Any) -> str:
     if valor is None or pd.isna(valor):
         raise ValueError("Fila sin _id de Kobo")
@@ -100,7 +107,7 @@ def limpiar_nombre_archivo(valor: Any) -> str | None:
 
 def normalizar_nombre_archivo(valor: Any) -> str | None:
     nombre = limpiar_nombre_archivo(valor)
-    return nombre.casefold() if nombre else None
+    return nombre.upper() if nombre else None
 
 
 def extraer_raiz(valor: Any, patron: re.Pattern[str]) -> str | None:
@@ -226,6 +233,7 @@ def preparar_registros(df: pd.DataFrame, llaves: list[tuple[int, str]]) -> list[
     omitidos_sin_id = 0
     advertencias_sin_planta = 0
     advertencias_sin_end_at = 0
+    diferencias_periodo = 0
 
     for _, fila in df.iterrows():
         if pd.isna(fila.get(COL_ID)):
@@ -252,6 +260,15 @@ def preparar_registros(df: pd.DataFrame, llaves: list[tuple[int, str]]) -> list[
             fila.get(COL_FECHA_INICIO),
             fila.get(COL_FECHA_FIN),
         )
+        periodo_historico = normalizar_periodo_reporte(
+            fila.get(COL_PERIODO_REPORTE)
+        )
+        if (
+            periodo_historico
+            and periodo_calculado
+            and periodo_historico != periodo_calculado
+        ):
+            diferencias_periodo += 1
 
         payload = {
             str(col): serializar_json(fila.get(col))
@@ -266,7 +283,9 @@ def preparar_registros(df: pd.DataFrame, llaves: list[tuple[int, str]]) -> list[
                 "llave_archivos_anterior": llave_archivos,
                 "fecha_inicio": fecha_inicio.date() if pd.notna(fecha_inicio) else None,
                 "fecha_finalizacion": fecha_fin.date() if pd.notna(fecha_fin) else None,
-                "periodo_reporte": periodo_calculado or texto_o_none(fila.get(COL_PERIODO_REPORTE)),
+                # PERIODO REPORTE es un dato oficial de Kobo. El cálculo por
+                # fechas solo sirve como respaldo cuando la columna viene vacía.
+                "periodo_reporte": periodo_historico or periodo_calculado,
                 "cierre_reportes": texto_o_none(fila.get(COL_CIERRE_REPORTES)),
                 "end_fecha": parse_fecha(fila.get(COL_END_FECHA)).date(),
                 "end_hora": texto(fila.get(COL_END_HORA)),
@@ -296,6 +315,12 @@ def preparar_registros(df: pd.DataFrame, llaves: list[tuple[int, str]]) -> list[
         LOGGER.warning("Filas con archivo pero sin planta resuelta: %s", advertencias_sin_planta)
     if advertencias_sin_end_at:
         LOGGER.warning("Filas con END fecha/hora no parseable: %s", advertencias_sin_end_at)
+    if diferencias_periodo:
+        LOGGER.warning(
+            "%s filas tienen fechas de otro mes; se conserva PERIODO REPORTE "
+            "del histórico.",
+            diferencias_periodo,
+        )
 
     return registros
 
@@ -483,6 +508,128 @@ def asegurar_esquema_kobo_historico(conn) -> None:
             cur.execute(sentencia)
 
 
+def sincronizar_periodos_liquidacion(cursor) -> tuple[int, int]:
+    """
+    Propaga el periodo oficial de Kobo a las tablas de liquidacion existentes.
+
+    Esto corrige cargas anteriores en las que PERIODO REPORTE fue reemplazado
+    por un mes calculado a partir de las fechas del archivo.
+    """
+    cursor.execute(
+        """
+        SELECT to_regclass('reportes_usp.liquidacion'),
+               to_regclass('reportes_usp.liquidacion_comprobante')
+        """
+    )
+    tabla_detalle, tabla_cabecera = cursor.fetchone()
+    actualizados_detalle = 0
+    actualizados_cabecera = 0
+
+    if tabla_detalle is not None:
+        cursor.execute(
+            """
+            UPDATE reportes_usp.liquidacion l
+               SET periodo_reporte = v.periodo_reporte,
+                   cierre_reportes = v.cierre_reportes,
+                   end_fecha = v.end_fecha,
+                   end_hora = v.end_hora
+              FROM reportes_usp.v_kobo_liquidacion_vigente v
+             WHERE l.raiz_reporte = v.raiz_liquidacion
+               AND l.archivo_origen_norm = v.archivo_liquidacion_norm
+               AND (
+                    l.periodo_reporte IS DISTINCT FROM v.periodo_reporte
+                 OR l.cierre_reportes IS DISTINCT FROM v.cierre_reportes
+                 OR l.end_fecha IS DISTINCT FROM v.end_fecha
+                 OR l.end_hora IS DISTINCT FROM v.end_hora
+               )
+            """
+        )
+        actualizados_detalle = cursor.rowcount
+
+    if tabla_cabecera is not None:
+        cursor.execute(
+            """
+            UPDATE reportes_usp.liquidacion_comprobante c
+               SET periodo_reporte = v.periodo_reporte,
+                   cierre_reportes = v.cierre_reportes,
+                   actualizado_en = now()
+              FROM reportes_usp.v_kobo_liquidacion_vigente v
+             WHERE c.raiz_reporte = v.raiz_liquidacion
+               AND c.archivo_origen_norm = v.archivo_liquidacion_norm
+               AND (
+                    c.periodo_reporte IS DISTINCT FROM v.periodo_reporte
+                 OR c.cierre_reportes IS DISTINCT FROM v.cierre_reportes
+               )
+            """
+        )
+        actualizados_cabecera = cursor.rowcount
+
+    return actualizados_detalle, actualizados_cabecera
+
+
+def sincronizar_periodos_acopio(cursor) -> tuple[int, int]:
+    """Propaga el PERIODO REPORTE oficial de Kobo a las tablas de acopio."""
+    cursor.execute(
+        """
+        SELECT to_regclass('reportes_usp.acopio'),
+               to_regclass('reportes_usp.acopio_archivo')
+        """
+    )
+    tabla_detalle, tabla_cabecera = cursor.fetchone()
+    actualizados_detalle = 0
+    actualizados_cabecera = 0
+
+    if tabla_detalle is not None:
+        cursor.execute(
+            """
+            UPDATE reportes_usp.acopio a
+               SET periodo_reporte = v.periodo_reporte,
+                   anio_reporte = CASE
+                       WHEN split_part(v.periodo_reporte, ' ', 2) ~ '^[0-9]{4}$'
+                       THEN split_part(v.periodo_reporte, ' ', 2)::integer
+                       ELSE a.anio_reporte
+                   END,
+                   mes_reporte = CASE
+                       WHEN split_part(v.periodo_reporte, ' ', 1) <> ''
+                       THEN split_part(v.periodo_reporte, ' ', 1)
+                       ELSE a.mes_reporte
+                   END,
+                   actualizado_en = now()
+              FROM reportes_usp.v_kobo_volumen_acopio_vigente v
+             WHERE a.raiz_reporte = v.raiz_volumen_acopio
+               AND a.archivo_origen_norm = v.archivo_volumen_acopio_norm
+               AND a.periodo_reporte IS DISTINCT FROM v.periodo_reporte
+            """
+        )
+        actualizados_detalle = cursor.rowcount
+
+    if tabla_cabecera is not None:
+        cursor.execute(
+            """
+            UPDATE reportes_usp.acopio_archivo a
+               SET periodo_reporte = v.periodo_reporte,
+                   anio_reporte = CASE
+                       WHEN split_part(v.periodo_reporte, ' ', 2) ~ '^[0-9]{4}$'
+                       THEN split_part(v.periodo_reporte, ' ', 2)::integer
+                       ELSE a.anio_reporte
+                   END,
+                   mes_reporte = CASE
+                       WHEN split_part(v.periodo_reporte, ' ', 1) <> ''
+                       THEN split_part(v.periodo_reporte, ' ', 1)
+                       ELSE a.mes_reporte
+                   END,
+                   actualizado_en = now()
+              FROM reportes_usp.v_kobo_volumen_acopio_vigente v
+             WHERE a.raiz_reporte = v.raiz_volumen_acopio
+               AND a.archivo_origen_norm = v.archivo_volumen_acopio_norm
+               AND a.periodo_reporte IS DISTINCT FROM v.periodo_reporte
+            """
+        )
+        actualizados_cabecera = cursor.rowcount
+
+    return actualizados_detalle, actualizados_cabecera
+
+
 def upsert_kobo_historico(registros: list[dict[str, Any]]) -> None:
     sql = """
         INSERT INTO reportes_usp.kobo_historico (
@@ -580,7 +727,23 @@ def upsert_kobo_historico(registros: list[dict[str, Any]]) -> None:
         asegurar_esquema_kobo_historico(conn)
         with conn.cursor() as cur:
             execute_batch(cur, sql, registros, page_size=1000)
+            actualizados_detalle, actualizados_cabecera = (
+                sincronizar_periodos_liquidacion(cur)
+            )
+            actualizados_acopio, actualizados_archivo_acopio = (
+                sincronizar_periodos_acopio(cur)
+            )
         conn.commit()
+    LOGGER.info(
+        "Periodos sincronizados desde Kobo: %s detalles, %s comprobantes.",
+        actualizados_detalle,
+        actualizados_cabecera,
+    )
+    LOGGER.info(
+        "Periodos de acopio sincronizados desde Kobo: %s detalles, %s archivos.",
+        actualizados_acopio,
+        actualizados_archivo_acopio,
+    )
 
 
 def main() -> int:

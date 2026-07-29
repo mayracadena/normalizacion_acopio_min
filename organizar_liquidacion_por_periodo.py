@@ -51,6 +51,8 @@ LOGS_DIR = DIR_PROYECTO / "logs"
 
 COL_ARCHIVO = "Archivo de liqidación de leche cruda"
 COL_PERIODO = "PERIODO REPORTE"
+COL_END_FECHA = "END - Fecha"
+COL_END_HORA = "END - Hora"
 
 # Hoja oficial del Kobo. Otras hojas del .xlsm (p. ej. "Datos") pueden
 # repetir el mismo archivo con otro PERIODO REPORTE y generan falsos conflictos.
@@ -135,6 +137,23 @@ def normalizar_periodo(valor: Any) -> str | None:
         }
         return f"{meses[int(fecha.month)]} {int(fecha.year)}"
     return p if p else None
+
+
+def parsear_fecha_hora_kobo(fecha: Any, hora: Any) -> pd.Timestamp:
+    fecha_parseada = pd.to_datetime(fecha, errors="coerce")
+    if pd.isna(fecha_parseada):
+        return pd.NaT
+    fecha_base = fecha_parseada.normalize()
+
+    texto_hora = texto(hora).replace(",", ".")
+    numero_hora = pd.to_numeric(texto_hora, errors="coerce")
+    if pd.notna(numero_hora) and 0 <= float(numero_hora) < 1:
+        return fecha_base + pd.to_timedelta(float(numero_hora), unit="D")
+
+    delta_hora = pd.to_timedelta(texto_hora, errors="coerce")
+    if pd.notna(delta_hora):
+        return fecha_base + delta_hora
+    return fecha_base
 
 
 def es_carpeta_periodo(nombre: str) -> bool:
@@ -275,15 +294,20 @@ def cargar_mapa_archivo_periodo(
 
     votos: dict[str, Counter[str]] = defaultdict(Counter)
     nombre_original: dict[str, str] = {}
+    ultima_fila: dict[str, tuple[tuple[int, int, int], str]] = {}
     conflictos_detalle: list[dict[str, Any]] = []
     total_filas_con_archivo = 0
+    orden_global = 0
 
     for nombre_hoja, df, _es_principal in hojas_a_usar:
         cols = {str(c).strip(): c for c in df.columns}
         col_a = cols[COL_ARCHIVO]
         col_p = cols[COL_PERIODO]
+        col_end_fecha = cols.get(COL_END_FECHA)
+        col_end_hora = cols.get(COL_END_HORA)
         n_validas = 0
         for _, row in df.iterrows():
+            orden_global += 1
             nombre = limpiar_nombre_archivo(row[col_a])
             periodo = normalizar_periodo(row[col_p])
             if not nombre or not periodo:
@@ -293,13 +317,25 @@ def cargar_mapa_archivo_periodo(
                 continue
             votos[clave][periodo] += 1
             nombre_original.setdefault(clave, nombre)
+            fecha_hora = parsear_fecha_hora_kobo(
+                row[col_end_fecha] if col_end_fecha is not None else None,
+                row[col_end_hora] if col_end_hora is not None else None,
+            )
+            orden_fecha = (
+                1 if pd.notna(fecha_hora) else 0,
+                int(fecha_hora.value) if pd.notna(fecha_hora) else -1,
+                orden_global,
+            )
+            anterior = ultima_fila.get(clave)
+            if anterior is None or orden_fecha > anterior[0]:
+                ultima_fila[clave] = (orden_fecha, periodo)
             n_validas += 1
             total_filas_con_archivo += 1
         _log(f"Hoja '{nombre_hoja}': {n_validas} filas con archivo+periodo")
 
     mapa: dict[str, str] = {}
     for clave, contador in votos.items():
-        periodo_ganador, _ = contador.most_common(1)[0]
+        periodo_ganador = ultima_fila[clave][1]
         mapa[clave] = periodo_ganador
         if len(contador) > 1:
             conflictos_detalle.append(
@@ -307,6 +343,7 @@ def cargar_mapa_archivo_periodo(
                     "archivo": nombre_original.get(clave, clave),
                     "periodos": " | ".join(f"{p}({n})" for p, n in contador.most_common()),
                     "periodo_elegido": periodo_ganador,
+                    "criterio": "última carga según END - Fecha/Hora",
                 }
             )
 

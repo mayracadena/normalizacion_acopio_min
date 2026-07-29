@@ -3868,7 +3868,13 @@ class OrquestadorPrincipal:
 
         self.gestor_logs.logger.info(f"\n📋 Enriqueciendo con REGISTRO HISTORICO DE REPORTES...")
 
-        # Construir diccionarios de lookup: {nombre_archivo → valor}
+        def clave_archivo(valor) -> str:
+            if valor is None or pd.isna(valor):
+                return ""
+            nombre = str(valor).strip().replace("\\", "/").rsplit("/", 1)[-1]
+            return nombre.casefold()
+
+        # Construir diccionarios de lookup: {nombre_archivo_normalizado → valor}
         mapa_cierre = {}
         mapa_periodo = {}
         mapa_end_fecha = {}
@@ -3890,14 +3896,31 @@ class OrquestadorPrincipal:
                 if cols_faltantes:
                     self.gestor_logs.logger.warning(f"⚠️ Columnas no encontradas: {cols_faltantes}")
                 else:
+                    # El mismo nombre puede aparecer varias veces en Kobo. Se
+                    # conserva el registro más reciente, igual que el depurador
+                    # y la vista v_kobo_liquidacion_vigente de PostgreSQL.
+                    df_hist = df_hist.copy()
+                    df_hist["_clave_archivo"] = df_hist[COL_ARCHIVO].map(clave_archivo)
+                    df_hist["_orden_historico"] = range(len(df_hist))
+                    df_hist["_end_at"] = pd.to_datetime(
+                        df_hist["END - Fecha"].fillna("").astype(str).str.strip()
+                        + " "
+                        + df_hist["END - Hora"].fillna("").astype(str).str.strip(),
+                        errors="coerce",
+                    )
+                    df_hist = df_hist.loc[df_hist["_clave_archivo"] != ""]
+                    df_hist = df_hist.sort_values(
+                        ["_clave_archivo", "_end_at", "_orden_historico"],
+                        kind="stable",
+                        na_position="first",
+                    ).drop_duplicates("_clave_archivo", keep="last")
+
                     for _, row in df_hist.iterrows():
-                        clave = str(row[COL_ARCHIVO]).strip() if pd.notna(row[COL_ARCHIVO]) else ""
-                        if clave and clave != "nan":
-                            if clave not in mapa_cierre:  # primera ocurrencia gana
-                                mapa_cierre[clave] = str(row["CIERRE DE REPORTES"]).strip() if pd.notna(row["CIERRE DE REPORTES"]) else ""
-                                mapa_periodo[clave] = str(row["PERIODO REPORTE"]).strip() if pd.notna(row["PERIODO REPORTE"]) else ""
-                                mapa_end_fecha[clave] = str(row["END - Fecha"]).strip() if pd.notna(row["END - Fecha"]) else ""
-                                mapa_end_hora[clave] = str(row["END - Hora"]).strip() if pd.notna(row["END - Hora"]) else ""
+                        clave = row["_clave_archivo"]
+                        mapa_cierre[clave] = str(row["CIERRE DE REPORTES"]).strip() if pd.notna(row["CIERRE DE REPORTES"]) else ""
+                        mapa_periodo[clave] = str(row["PERIODO REPORTE"]).strip() if pd.notna(row["PERIODO REPORTE"]) else ""
+                        mapa_end_fecha[clave] = str(row["END - Fecha"]).strip() if pd.notna(row["END - Fecha"]) else ""
+                        mapa_end_hora[clave] = str(row["END - Hora"]).strip() if pd.notna(row["END - Hora"]) else ""
 
                     self.gestor_logs.logger.info(f"   🔑 Entradas válidas en registro: {len(mapa_cierre)}")
                     muestra = list(mapa_cierre.keys())[:3]
@@ -3914,18 +3937,19 @@ class OrquestadorPrincipal:
 
             muestra_src = df_pd["Source.Name"].dropna().head(3).tolist()
             self.gestor_logs.logger.info(f"   🔑 Muestra Source.Name consolidado: {muestra_src}")
+            claves_source = df_pd["Source.Name"].map(clave_archivo)
 
             df_pd["CIERRE DE REPORTES"] = (
-                df_pd["Source.Name"].astype(str).str.strip().map(mapa_cierre)
+                claves_source.map(mapa_cierre)
             )
             df_pd["PERIODO REPORTE"] = (
-                df_pd["Source.Name"].astype(str).str.strip().map(mapa_periodo)
+                claves_source.map(mapa_periodo)
             )
             df_pd["END - Fecha"] = (
-                df_pd["Source.Name"].astype(str).str.strip().map(mapa_end_fecha)
+                claves_source.map(mapa_end_fecha)
             )
             df_pd["END - Hora"] = (
-                df_pd["Source.Name"].astype(str).str.strip().map(mapa_end_hora)
+                claves_source.map(mapa_end_hora)
             )
 
             coincidencias = df_pd["CIERRE DE REPORTES"].notna().sum()

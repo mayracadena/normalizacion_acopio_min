@@ -98,6 +98,7 @@ MESES = [
     ("11", "Noviembre"),
     ("12", "Diciembre"),
 ]
+NOMBRES_MESES = {numero: nombre.lower() for numero, nombre in MESES}
 
 # Paleta institucional
 AZUL_OSCURO = "#0B2239"
@@ -365,10 +366,48 @@ def calcular_estadisticas_zonales(
     )
 
 
-class EscritorEstadisticas:
-    """Escritura incremental para históricos grandes, sin llenar la memoria."""
+def nombre_columna_temperatura(anio: int, mes: int | str) -> str:
+    """Devuelve el nombre AAAA_mes usado por las tablas anchas."""
+    try:
+        numero_mes = f"{int(mes):02d}"
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Mes no válido para la tabla: {mes!r}") from exc
+    if numero_mes not in NOMBRES_MESES:
+        raise ValueError(f"Mes fuera del rango 1–12: {mes!r}")
+    return f"{int(anio)}_{NOMBRES_MESES[numero_mes]}"
 
-    def __init__(self, destino: Path, nivel: str, marca: str) -> None:
+
+class EscritorEstadisticas:
+    """Escribe las estadísticas con los meses como filas o como columnas.
+
+    El formato largo se escribe incrementalmente para soportar históricos
+    grandes. El formato ancho conserva en memoria únicamente una matriz
+    pequeña por variable (unidades administrativas × meses).
+    """
+
+    COLUMNAS_IDENTIFICACION = [
+        "nivel",
+        "codigo_departamento",
+        "departamento",
+        "codigo_municipio",
+        "municipio",
+        "variable",
+    ]
+
+    def __init__(
+        self,
+        destino: Path,
+        nivel: str,
+        marca: str,
+        formato_meses: str = "filas",
+    ) -> None:
+        formato_meses = (formato_meses or "filas").strip().lower()
+        if formato_meses not in {"columnas", "filas"}:
+            raise ValueError(
+                "formato_meses debe ser 'columnas' o 'filas'. "
+                f"Valor recibido: {formato_meses!r}"
+            )
+        self.formato_meses = formato_meses
         self.directorio = destino / "estadisticas"
         self.directorio.mkdir(parents=True, exist_ok=True)
         prefijo = f"chirts_era5_temperatura_{nivel}_{marca}"
@@ -379,8 +418,16 @@ class EscritorEstadisticas:
         self._primera_tabla = True
         self._writer = None
         self._schema = None
+        self._tablas_anchas: dict[str, object] = {}
+        self._columnas_mes: list[str] = []
 
     def escribir(self, tabla) -> None:
+        if self.formato_meses == "columnas":
+            self._escribir_columnas(tabla)
+        else:
+            self._escribir_filas(tabla)
+
+    def _escribir_filas(self, tabla) -> None:
         import pyarrow as pa
         import pyarrow.parquet as pq
 
@@ -407,6 +454,58 @@ class EscritorEstadisticas:
         self._writer.write_table(arrow)
         self._primera_tabla = False
 
+    def _escribir_columnas(self, tabla) -> None:
+        import pandas as pd
+
+        if tabla.empty:
+            return
+
+        faltantes = [
+            columna
+            for columna in self.COLUMNAS_IDENTIFICACION
+            + ["anio", "mes", "temperatura_c"]
+            if columna not in tabla.columns
+        ]
+        if faltantes:
+            raise ValueError(
+                "Faltan columnas para construir la tabla de temperatura: "
+                + ", ".join(faltantes)
+            )
+
+        variables = tabla["variable"].dropna().astype(str).unique()
+        anios = tabla["anio"].dropna().unique()
+        meses = tabla["mes"].dropna().unique()
+        if len(variables) != 1 or len(anios) != 1 or len(meses) != 1:
+            raise ValueError(
+                "Cada bloque ancho debe corresponder a una variable y un mes."
+            )
+
+        variable = str(variables[0]).lower()
+        columna_mes = nombre_columna_temperatura(
+            int(anios[0]), int(meses[0])
+        )
+        identificacion = tabla[self.COLUMNAS_IDENTIFICACION].reset_index(
+            drop=True
+        )
+
+        if variable not in self._tablas_anchas:
+            self._tablas_anchas[variable] = identificacion.copy()
+        else:
+            actual = self._tablas_anchas[variable]
+            if not actual[self.COLUMNAS_IDENTIFICACION].equals(identificacion):
+                raise ValueError(
+                    "Las unidades administrativas cambiaron durante la "
+                    f"construcción de la tabla de {variable.upper()}."
+                )
+
+        actual = self._tablas_anchas[variable]
+        actual[columna_mes] = pd.to_numeric(
+            tabla["temperatura_c"], errors="coerce"
+        ).astype("float32").to_numpy()
+        if columna_mes not in self._columnas_mes:
+            self._columnas_mes.append(columna_mes)
+        self._primera_tabla = False
+
     def cerrar(self, *, completo: bool) -> tuple[Path | None, Path | None]:
         if self._writer is not None:
             self._writer.close()
@@ -424,6 +523,28 @@ class EscritorEstadisticas:
             parquet_destino = self.parquet_final.with_name(
                 self.parquet_final.stem + "_PARCIAL" + self.parquet_final.suffix
             )
+
+        if self.formato_meses == "columnas":
+            import pandas as pd
+
+            tablas = []
+            columnas = self.COLUMNAS_IDENTIFICACION + self._columnas_mes
+            for tabla in self._tablas_anchas.values():
+                tablas.append(tabla.reindex(columns=columnas))
+            resultado = pd.concat(tablas, ignore_index=True)
+            resultado.to_csv(
+                self.csv_temporal,
+                index=False,
+                sep=";",
+                decimal=",",
+                encoding="utf-8-sig",
+            )
+            resultado.to_parquet(
+                self.parquet_temporal,
+                index=False,
+                compression="zstd",
+            )
+
         os.replace(self.csv_temporal, csv_destino)
         os.replace(self.parquet_temporal, parquet_destino)
         return csv_destino, parquet_destino
@@ -439,11 +560,22 @@ def escribir_metadatos(
     hasta: int,
     meses: list[str],
     calcular_estadisticas: bool,
+    formato_meses: str,
 ) -> Path:
     ruta = destino / f"LEAME_CHIRTS_ERA5_{marca}.txt"
     capa = (
         RUTA_MUNICIPIOS if nivel == "municipio" else RUTA_DEPARTAMENTOS
     )
+    if formato_meses == "columnas":
+        detalle_formato = (
+            "una fila por unidad administrativa y variable (Tmax/Tmin); "
+            "cada columna AAAA_mes contiene la temperatura en °C"
+        )
+    else:
+        detalle_formato = (
+            "una fila por unidad administrativa, variable y periodo; "
+            "incluye temperatura_c, pixeles, metodo_zonal y raster"
+        )
     contenido = f"""CHIRTS-ERA5 — descarga mensual recortada a Colombia
 
 Fecha de ejecución: {datetime.now():%Y-%m-%d %H:%M:%S}
@@ -471,7 +603,8 @@ se usa todos_pixeles_rescate (all_touched=True).
 
 Formato de salida:
 - rasters_colombia/tmax y rasters_colombia/tmin: GeoTIFF mensuales.
-- estadisticas: tabla larga CSV y Parquet, si se solicitó el resumen.
+- estadisticas: CSV y Parquet con meses en {formato_meses}, si se solicitó
+  el resumen ({detalle_formato}).
 
 Producto: CHIRTS-ERA5, Climate Hazards Center, UC Santa Barbara.
 Resolución aproximada: 0,05° (~5 km).
@@ -503,6 +636,7 @@ class VentanaTemperaturaChirtsEra5:
         self.var_omitir = tk.BooleanVar(value=True)
         self.var_estadisticas = tk.BooleanVar(value=True)
         self.var_nivel = tk.StringVar(value="municipio")
+        self.var_formato_meses = tk.StringVar(value="columnas")
         self.vars_meses: dict[str, tk.BooleanVar] = {
             numero: tk.BooleanVar(value=True) for numero, _ in MESES
         }
@@ -736,11 +870,29 @@ class VentanaTemperaturaChirtsEra5:
             variable=self.var_nivel,
             value="departamento",
         ).pack(side=tk.LEFT)
+        fila_formato = ttk.Frame(card_admin)
+        fila_formato.pack(fill=tk.X, pady=(7, 2))
+        ttk.Label(fila_formato, text="Formato del CSV/Parquet:").pack(
+            side=tk.LEFT
+        )
+        ttk.Radiobutton(
+            fila_formato,
+            text="Columnas (2024_enero, 2024_febrero…)",
+            variable=self.var_formato_meses,
+            value="columnas",
+        ).pack(side=tk.LEFT, padx=(12, 10))
+        ttk.Radiobutton(
+            fila_formato,
+            text="Filas (anio, mes, temperatura_c)",
+            variable=self.var_formato_meses,
+            value="filas",
+        ).pack(side=tk.LEFT)
         ttk.Label(
             card_admin,
             text=(
                 "Las capas MGN se toman automáticamente de config/shapefile. "
-                "No es necesario seleccionarlas."
+                "En columnas queda una fila por unidad y variable; en filas "
+                "se conservan también los detalles de píxeles y método zonal."
             ),
             style="Sub.TLabel",
         ).pack(anchor="w", pady=(4, 0))
@@ -964,6 +1116,7 @@ class VentanaTemperaturaChirtsEra5:
 
         nivel = self.var_nivel.get()
         calcular_estadisticas = self.var_estadisticas.get()
+        formato_meses = self.var_formato_meses.get()
         try:
             validar_capas_incluidas(nivel, calcular_estadisticas)
             from recorte_colombia import bbox_colombia
@@ -1039,11 +1192,23 @@ class VentanaTemperaturaChirtsEra5:
                         )
                     )
                     unidades = cargar_unidades_administrativas(nivel)
-                    escritor = EscritorEstadisticas(destino, nivel, marca)
+                    escritor = EscritorEstadisticas(
+                        destino,
+                        nivel,
+                        marca,
+                        formato_meses=formato_meses,
+                    )
                     self.cola.put(
                         (
                             "log",
                             f"Unidades administrativas: {len(unidades):,}.",
+                        )
+                    )
+                    self.cola.put(
+                        (
+                            "log",
+                            "Formato de la tabla: meses en "
+                            f"{formato_meses.upper()}.",
                         )
                     )
 
@@ -1199,6 +1364,7 @@ class VentanaTemperaturaChirtsEra5:
                     hasta=hasta,
                     meses=meses,
                     calcular_estadisticas=calcular_estadisticas,
+                    formato_meses=formato_meses,
                 )
                 self.cola.put(
                     (
