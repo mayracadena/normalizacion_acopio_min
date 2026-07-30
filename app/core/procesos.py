@@ -349,60 +349,76 @@ REGISTRO: list[Proceso] = [
     ),
     # ------------------------------------------------------ Observatorio
     Proceso(
-        id="descargar_chirps",
-        titulo="Descargar rasters CHIRPS (recortados a Colombia)",
-        descripcion=(
-            "Descarga precipitación mensual global CHIRPS 2.0 (UCSB), descomprime "
-            "los .tif.gz, recorta cada imagen al área de Colombia y deja archivos "
-            ".tif listos para el análisis de precipitación del Observatorio."
-        ),
-        categoria=CAT_OBSERVATORIO,
-        script="descargar_chirps.py",
-        tipo="ventana",
-        entrada="Rango de años, meses a descargar y carpeta de destino.",
-        salida=(
-            "Archivos chirps-v2.0.YYYY.MM.tif recortados a Colombia (~0,3 MB cada "
-            "uno en vez de ~57 MB) en la carpeta indicada."
-        ),
-        notas=(
-            "Requiere conexión a internet y rasterio. Puede omitir meses ya "
-            "descargados. El recorte usa config/shapefile/COLOMBIA.shp más 0,25° "
-            "de margen y no altera ningún valor sobre el país; el raster mundial "
-            "no se conserva. Fuente: data.chc.ucsb.edu (CHIRPS-2.0 global monthly). "
-            "Para recortar rasters bajados antes de este cambio: "
-            "python recortar_chirps_colombia.py \"<carpeta>\"."
-        ),
-    ),
-    Proceso(
-        id="temperatura_chirts_era5",
+        id="analizar_temperatura_geotiff",
         titulo="Temperatura CHIRTS-ERA5 (Tmax/Tmin · Colombia)",
         descripcion=(
-            "Descarga GeoTIFF mensuales de temperatura máxima y mínima "
-            "CHIRTS-ERA5 (UCSB), recorta cada imagen a Colombia y, si se "
-            "solicita, calcula la temperatura media espacial por municipio "
-            "o departamento con los límites DANE incluidos."
+            "Analiza los GeoTIFF Tmax/Tmin de la carpeta y descarga solo los "
+            "meses que falten. Permite ejecutar por separado departamento, "
+            "municipio o una base de CODIGO SIT. Puede conservar cada periodo "
+            "o calcular, para cada mes, la media climatológica de los años "
+            "seleccionados."
         ),
         categoria=CAT_OBSERVATORIO,
-        script="temperatura_chirts_era5.py",
+        script="analizar_temperatura_geotiff.py",
         tipo="ventana",
         entrada=(
-            "Variables Tmax/Tmin, rango de años, meses, carpeta de destino "
-            "y nivel administrativo (municipio o departamento), con opción "
-            "de meses como columnas o como filas. Las capas administrativas "
-            "se toman automáticamente de config/shapefile."
+            "Una sola carpeta base (lee de rasters_colombia/tmax y tmin, "
+            "escribe en estadisticas), variables, rango de años y meses. Para "
+            "CODIGO SIT: Excel/CSV con CODIGO SIT, departamento y municipio; "
+            "latitud/longitud son opcionales, y las columnas se pueden elegir "
+            "a mano si los encabezados no son los usuales."
         ),
         salida=(
-            "GeoTIFF mensuales recortados en rasters_colombia/tmax y tmin; "
-            "opcionalmente CSV y Parquet con temperatura media por unidad "
-            "administrativa, en formato ancho o largo."
+            "CSV, Parquet y Excel por departamento o municipio, o los mismos "
+            "formatos para CODIGO SIT, dentro de estadisticas. En modo híbrido "
+            "usa el píxel si hay coordenadas y la media municipal si faltan. "
+            "Las medias climatológicas mensuales también quedan como GeoTIFF "
+            "reutilizables."
         ),
         notas=(
             "Fuente gratuita: CHIRTS-ERA5, Climate Hazards Center (UCSB), "
             "0,05° (~5 km), CC BY 4.0. Tmax mensual es el promedio de las "
-            "máximas diarias; Tmin mensual es el promedio de las mínimas "
-            "diarias, no el extremo absoluto del mes. El GeoTIFF mundial "
-            "temporal se elimina después de cada recorte. Usa las capas "
-            "MGN_ADM_MPIO_GRAFICO.shp y MGN_ADM_DPTO_POLITICO.shp incluidas."
+            "máximas diarias, no el extremo absoluto del mes. La descarga de "
+            "los meses faltantes se activa con una casilla dentro de la "
+            "ventana y recorta a Colombia; los meses ya presentes no se "
+            "vuelven a bajar. La media climatológica se calcula píxel a píxel: "
+            "enero con todos los eneros del rango, y así con cada mes. "
+            "fuente_temperatura y match_municipio documentan el método usado "
+            "para cada CODIGO SIT."
+        ),
+    ),
+    Proceso(
+        id="radiacion_solar_terraclimate",
+        titulo="Radiación solar TerraClimate (srad · Colombia)",
+        descripcion=(
+            "Descarga la radiación solar mensual TerraClimate (onda corta "
+            "descendente en superficie), conserva GeoTIFF recortados a Colombia "
+            "y calcula medias por municipio o departamento. También analiza "
+            "puntos, polígonos o bases híbridas de predios: píxel cuando hay "
+            "coordenadas y media municipal cuando faltan."
+        ),
+        categoria=CAT_OBSERVATORIO,
+        script="radiacion_solar_terraclimate.py",
+        tipo="ventana",
+        entrada=(
+            "Rango de años y meses, métrica (W/m² o kWh/m²/mes), carpeta de "
+            "destino y nivel administrativo. Opcionalmente, shapefile/GPKG de "
+            "puntos o polígonos, o Excel/CSV con latitud, longitud, departamento "
+            "y municipio para el modo híbrido."
+        ),
+        salida=(
+            "GeoTIFF mensuales en rasters_colombia/srad; CSV y Parquet por "
+            "municipio/departamento en formato ancho o largo; para un archivo "
+            "adicional, GeoPackage, Parquet y CSV/Excel cuando el tamaño lo permite."
+        ),
+        notas=(
+            "Fuente gratuita: TerraClimate (University of Idaho/NKN), variable "
+            "srad, 1/24° (~4 km), W/m². La opción de energía aplica "
+            "kWh/m²/mes = W/m² × 24 × días del mes / 1000. La descarga usa el "
+            "servicio NCSS y solicita únicamente la ventana de Colombia; aplica "
+            "scale_factor/offset antes de crear el GeoTIFF. TerraClimate es un "
+            "producto climático interpolado y no sustituye mediciones de estación "
+            "ni un estudio fotovoltaico de sitio."
         ),
     ),
     Proceso(
@@ -421,10 +437,12 @@ REGISTRO: list[Proceso] = [
         script="precipitacion_chirps.py",
         tipo="ventana",
         entrada=(
-            "Carpeta (o árbol de carpetas) con .tif CHIRPS; shapefile/GPKG de "
-            "puntos o polígonos, o Excel/CSV de predios (lat/lon + depto/municipio); "
-            "opcional: resultado municipal ya calculado (Excel/Parquet con "
-            "columnas AAAA_mes) o shapefile municipal DANE; carpeta de salida."
+            "Una sola carpeta base (lee de rasters_colombia y sugiere "
+            "estadisticas como salida) y el nivel: departamento o municipio "
+            "con las capas DANE incluidas, sin pedir ningún shapefile. Para "
+            "puntos o predios: shapefile/GPKG o Excel/CSV con lat/lon y "
+            "depto/municipio; opcional, un resultado municipal ya calculado "
+            "(Excel/Parquet con columnas AAAA_mes) para el respaldo híbrido."
         ),
         salida=(
             "GeoPackage (.gpkg) principal con geometría y precipitación "
@@ -434,6 +452,9 @@ REGISTRO: list[Proceso] = [
             "sin match."
         ),
         notas=(
+            "Los meses que falten en rasters_colombia se descargan de CHIRPS "
+            "2.0 y se recortan a Colombia (casilla dentro de la ventana); los "
+            "que ya están no se vuelven a bajar. "
             "Requiere geopandas, rasterio, rasterstats y pyarrow; python-calamine "
             "acelera mucho la lectura de Excel grandes. En puntos usa índices de "
             "píxel + procesos en paralelo por mes (configurable). "
@@ -442,38 +463,6 @@ REGISTRO: list[Proceso] = [
             "lat/lon toman el valor municipal y quedan sin geometría. "
             "Millones de puntos × cientos de meses: reserve RAM (~5 GB por cada "
             "2M×560 float32) y use SSD. Polígonos: promedio zonal secuencial."
-        ),
-    ),
-    Proceso(
-        id="exportar_precipitacion_excel",
-        titulo="Extraer meses de precipitación a Excel",
-        descripcion=(
-            "Saca a Excel el pedazo que se necesite del Parquet que deja "
-            "«Precipitación CHIRPS» (cientos de meses × cientos de miles de "
-            "filas, que no caben en un .xlsx). Entrega la tabla en forma larga "
-            "(anio, mes, precipitacion_mm: lista para tabla dinámica) o ancha, "
-            "una fila por predio, municipio o departamento. Filtra años, meses, "
-            "departamentos, columnas y tipo de fila; puede totalizar por año y "
-            "partir la salida en un archivo por año o por departamento."
-        ),
-        categoria=CAT_OBSERVATORIO,
-        script="exportar_precipitacion_excel.py",
-        tipo="ventana",
-        entrada=(
-            "El archivo *_precipitacion.parquet generado por Precipitación "
-            "CHIRPS y una carpeta de salida."
-        ),
-        salida=(
-            "Uno o varios .xlsx (o .csv si la tabla supera el límite de Excel). "
-            "En forma larga: columnas de identificación + anio, mes, "
-            "precipitacion_mm. Al agrupar por municipio agrega n_predios."
-        ),
-        notas=(
-            "Requiere pyarrow y xlsxwriter. Lee del Parquet solo las columnas "
-            "pedidas, así que sacar unos meses de un archivo de 500 MB toma "
-            "segundos. La ventana estima las celdas antes de generar y avisa "
-            "cuando el resultado será pesado para Excel (límite: 1.048.576 "
-            "filas; incómodo por encima de ~5 millones de celdas)."
         ),
     ),
 ]

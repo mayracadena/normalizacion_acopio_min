@@ -24,7 +24,8 @@ Integración: pestaña Observatorio del Centro de Procesos USPL.
 
 Las salidas CSV/Excel se pueden generar con los meses como columnas
 (``2024_enero``, ``2024_febrero``…) o como filas
-(``anio``, ``mes``, ``mes_num``, ``precipitacion_mm``).
+(``anio``, ``mes``, ``nombre_mes``, ``precipitacion_mm``, ``unidad``),
+con los mismos nombres de columna que temperatura y radiación solar.
 """
 
 from __future__ import annotations
@@ -63,6 +64,8 @@ except ImportError as exc:  # pragma: no cover
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
+
+from observatorio_rutas import rutas_de_base
 
 # ---------------------------------------------------------------------------
 # Paleta institucional (Gov.co / USPL)
@@ -150,13 +153,19 @@ ALIAS_CLAVE_MUNICIPIO: dict[str, str] = {
     "SAN ANDRES|SAN ANDRES": "ARCHIPIELAGO DE SAN ANDRES PROVIDENCIA Y SANTA CATALINA|SAN ANDRES",
 }
 
-# Shapefile municipal DANE empaquetado con la app (fallback del modo híbrido)
-RUTA_MPIO_DEFAULT = (
-    Path(__file__).resolve().parent
-    / "config"
-    / "shapefile"
-    / "MGN_ADM_MPIO_GRAFICO.shp"
-)
+# Capas DANE empaquetadas con la app: fallback del híbrido y análisis por nivel
+DIRECTORIO_SHAPEFILES = Path(__file__).resolve().parent / "config" / "shapefile"
+RUTA_MPIO_DEFAULT = DIRECTORIO_SHAPEFILES / "MGN_ADM_MPIO_GRAFICO.shp"
+RUTA_DPTO_DEFAULT = DIRECTORIO_SHAPEFILES / "MGN_ADM_DPTO_POLITICO.shp"
+
+
+def ruta_capa_nivel(nivel: str) -> Path:
+    """Capa incluida que corresponde al nivel elegido en la ventana."""
+    return (
+        RUTA_DPTO_DEFAULT
+        if str(nivel).strip().lower().startswith("departa")
+        else RUTA_MPIO_DEFAULT
+    )
 
 # Resultado municipal ya calculado (1991-01 … 2024-12) para el fallback rápido
 RUTA_MUNICIPAL_PRECALC_DEFAULT = Path(
@@ -411,8 +420,9 @@ def convertir_meses_a_filas(
 ) -> pd.DataFrame:
     """Convierte la tabla de salida de meses-columnas a meses-filas.
 
-    Conserva los atributos de cada punto o polígono y agrega:
-    ``anio``, ``mes``, ``mes_num`` y ``precipitacion_mm``.
+    Conserva los atributos de cada punto o polígono y agrega ``anio``,
+    ``mes`` (número), ``nombre_mes``, ``precipitacion_mm`` y ``unidad``, con
+    los mismos nombres que usan temperatura y radiación solar.
     ``prec_acum`` no se repite por cada mes; permanece disponible en el
     Parquet y el GeoPackage anchos.
     """
@@ -444,11 +454,16 @@ def convertir_meses_a_filas(
     periodo = largo.pop("_periodo").astype(str)
     partes = periodo.str.extract(PATRON_COL_MES)
     largo["anio"] = pd.to_numeric(partes[0], errors="coerce").astype("Int16")
-    largo["mes"] = partes[1].str.lower()
-    largo["mes_num"] = (
-        largo["mes"].map({nombre: int(numero) for numero, nombre in MESES_NOMBRE.items()})
+    # mes = número y nombre_mes = nombre, igual que temperatura y radiación
+    largo["nombre_mes"] = partes[1].str.lower()
+    largo["mes"] = (
+        largo["nombre_mes"]
+        .map({nombre: int(numero) for numero, nombre in MESES_NOMBRE.items()})
         .astype("Int8")
     )
+    largo["unidad"] = "mm"
+    if "variable" not in largo.columns:  # puntos y predios: no pasan por admin
+        largo["variable"] = "precipitacion"
 
     antes = len(largo)
     largo = largo[largo["precipitacion_mm"].notna()].reset_index(drop=True)
@@ -466,13 +481,15 @@ def convertir_meses_a_filas(
     if renombres:
         largo = largo.rename(columns=renombres)
     atributos_salida = [renombres.get(c, c) for c in atributos]
-    atributos_salida = (
-        [c for c in ("departamento", "municipio") if c in atributos_salida]
-        + [c for c in atributos_salida if c not in {"departamento", "municipio"}]
-    )
+    if "variable" not in atributos_salida:
+        atributos_salida.append("variable")
+    # Identificadores comunes primero; el resto conserva su orden original.
+    comunes = [c for c in COLUMNAS_ADMIN if c in atributos_salida]
+    atributos_salida = comunes + [c for c in atributos_salida if c not in comunes]
 
     return largo[
-        atributos_salida + ["anio", "mes", "mes_num", "precipitacion_mm"]
+        atributos_salida
+        + ["anio", "mes", "nombre_mes", "precipitacion_mm", "unidad"]
     ]
 
 
@@ -1474,6 +1491,54 @@ def extraer_media_poligonos(
     return gdf
 
 
+#: Identificadores comunes a temperatura, precipitación y radiación solar.
+COLUMNAS_ADMIN = [
+    "nivel",
+    "codigo_departamento",
+    "departamento",
+    "codigo_municipio",
+    "municipio",
+    "variable",
+]
+
+
+def ordenar_columnas_admin(df):
+    """Deja los identificadores comunes al frente y en el orden acordado."""
+    presentes = [c for c in COLUMNAS_ADMIN if c in df.columns]
+    resto = [c for c in df.columns if c not in presentes]
+    return df[presentes + resto]
+
+
+def normalizar_identificadores_admin(
+    gdf: gpd.GeoDataFrame,
+    nivel: str,
+) -> tuple[gpd.GeoDataFrame, list[str]]:
+    """Renombra los campos DANE al esquema común del Observatorio.
+
+    Las tres herramientas entregan los mismos identificadores para que las
+    salidas se puedan comparar y, más adelante, apilar.
+    """
+    salida = gdf.copy()
+    es_municipio = str(nivel).strip().lower().startswith("munici")
+    salida["nivel"] = "municipio" if es_municipio else "departamento"
+    salida["codigo_departamento"] = salida["dpto_ccdgo"].fillna("").astype(str)
+    salida["departamento"] = salida["dpto_cnmbr"].fillna("").astype(str)
+    if es_municipio:
+        salida["codigo_municipio"] = salida["mpio_cdpmp"].fillna("").astype(str)
+        salida["municipio"] = salida["mpio_cnmbr"].fillna("").astype(str)
+    else:
+        salida["codigo_municipio"] = ""
+        salida["municipio"] = ""
+    salida["variable"] = "precipitacion"
+    sobrantes = [
+        columna
+        for columna in ("dpto_ccdgo", "dpto_cnmbr", "mpio_cdpmp", "mpio_cnmbr")
+        if columna in salida.columns
+    ]
+    salida = salida.drop(columns=sobrantes)
+    return ordenar_columnas_admin(salida), list(COLUMNAS_ADMIN)
+
+
 def preparar_nivel_admin(
     gdf: gpd.GeoDataFrame,
     nivel: str,
@@ -1507,7 +1572,7 @@ def preparar_nivel_admin(
                 f"Faltan: {faltan}\n"
                 f"Columnas del archivo: {list(gdf.columns)}"
             )
-        return gdf, requeridas
+        return normalizar_identificadores_admin(gdf, "Municipio")
 
     # Departamento
     if "dpto_cnmbr" not in gdf.columns:
@@ -1529,7 +1594,7 @@ def preparar_nivel_admin(
         log("   Shapefile municipal detectado → dissolve por departamento…")
         gdf = gdf.dissolve(by=["dpto_ccdgo", "dpto_cnmbr"]).reset_index()
 
-    return gdf, ["dpto_ccdgo", "dpto_cnmbr"]
+    return normalizar_identificadores_admin(gdf, "Departamento")
 
 
 def _escribir_gpkg(gdf: gpd.GeoDataFrame, gpkg_path: str, log: Callable[[str], None]) -> None:
@@ -1546,11 +1611,74 @@ def _escribir_gpkg(gdf: gpd.GeoDataFrame, gpkg_path: str, log: Callable[[str], N
     log("     Capa: precipitacion")
 
 
+def descargar_meses_faltantes(
+    carpeta_base: str | Path,
+    anio_desde: int,
+    anio_hasta: int,
+    meses: set[str] | None,
+    cancelado: Callable[[], bool] = lambda: False,
+    log: Callable[[str], None] = _log_print,
+    progreso: Callable[[int, str], None] | None = None,
+) -> int:
+    """Baja de CHIRPS los meses pedidos que no estén ya en rasters_colombia."""
+    from descargar_chirps import (
+        descargar_y_descomprimir,
+        nombre_archivo_gz,
+        nombre_archivo_tif,
+        url_descarga,
+    )
+    from recorte_colombia import bbox_colombia, ruta_shapefile_colombia
+
+    from observatorio_rutas import CARPETA_RASTERS
+
+    carpeta_base = Path(carpeta_base)
+    destino = carpeta_base / CARPETA_RASTERS
+    pedidos = meses or set(MESES_NOMBRE)
+    faltantes = [
+        (anio, mes)
+        for anio in range(anio_desde, anio_hasta + 1)
+        for mes in sorted(pedidos)
+        if not (destino / nombre_archivo_tif(anio, mes)).is_file()
+    ]
+    if not faltantes:
+        log("   Están todos los meses pedidos; no hay nada que descargar.")
+        return 0
+    if not Path(ruta_shapefile_colombia()).exists():
+        raise FileNotFoundError(
+            "Faltan meses por descargar y no se encontró la capa de recorte:\n"
+            f"{ruta_shapefile_colombia()}"
+        )
+    log(f"   Faltan {len(faltantes)} mes(es); se descargarán de CHIRPS 2.0.")
+    destino.mkdir(parents=True, exist_ok=True)
+    bbox = bbox_colombia()
+    total = len(faltantes)
+    for indice, (anio, mes) in enumerate(faltantes, start=1):
+        if cancelado():
+            raise InterruptedError("Descarga cancelada.")
+        if progreso:
+            progreso(
+                int(2 * indice / total),
+                f"Descargando {indice}/{total}: CHIRPS {anio}-{mes}",
+            )
+        log(f"   [descarga {indice}/{total}] CHIRPS {anio}-{mes}")
+        descargar_y_descomprimir(
+            url_descarga(anio, mes),
+            str(destino / nombre_archivo_gz(anio, mes)),
+            str(destino / nombre_archivo_tif(anio, mes)),
+            True,
+            bbox,
+        )
+    log(f"   Descarga terminada: {total} GeoTIFF nuevo(s).")
+    return total
+
+
 def procesar_precipitacion(
     carpeta_raster: str | Path,
     ruta_vector: str | Path,
     ruta_salida: str | Path,
     *,
+    descargar_faltantes: bool = False,
+    carpeta_base: str | Path | None = None,
     modo: str = "auto",
     nivel_admin: str = "Municipio",
     anio_desde: int | None = None,
@@ -1611,6 +1739,20 @@ def procesar_precipitacion(
     log("=" * 70)
     log(f"Carpeta de rasters: {carpeta_raster}")
     log(f"CPU detectadas: {os.cpu_count() or '?'} · workers solicitados: {n_workers or 'auto'}")
+    if descargar_faltantes:
+        if anio_desde is None or anio_hasta is None:
+            log(
+                "   ⚠ Descarga automática omitida: indique año desde y año hasta."
+            )
+        else:
+            descargar_meses_faltantes(
+                carpeta_base or Path(carpeta_raster).parent,
+                anio_desde,
+                anio_hasta,
+                meses,
+                log=log,
+                progreso=progreso,
+            )
     archivos = listar_archivos_chirps(
         carpeta_raster,
         anio_desde=anio_desde,
@@ -1649,6 +1791,16 @@ def procesar_precipitacion(
     columnas_precip: list[str] = []
     matriz: np.ndarray | None = None
     df_sin_match: pd.DataFrame | None = None
+    if not str(ruta_vector or "").strip():
+        # Sin capa propia: se analiza sobre la capa DANE incluida en config,
+        # igual que en la herramienta de temperatura.
+        ruta_vector = ruta_capa_nivel(nivel_admin)
+        if not ruta_vector.exists():
+            raise FileNotFoundError(
+                f"No se encontró la capa incluida para {nivel_admin}:\n"
+                f"{ruta_vector}"
+            )
+        log(f"Capa de análisis incluida ({nivel_admin}): {ruta_vector.name}")
     ruta_vector = Path(ruta_vector)
     ext_vector = ruta_vector.suffix.lower()
     es_tabla = ext_vector in {".xlsx", ".xlsm", ".xls", ".csv"}
@@ -1930,7 +2082,7 @@ def procesar_precipitacion(
             )
             log(
                 "   Formato tabular: meses en FILAS "
-                "(anio, mes, mes_num, precipitacion_mm)."
+                "(anio, mes, nombre_mes, precipitacion_mm)."
             )
         else:
             df_tabla = None
@@ -2068,7 +2220,7 @@ class VentanaPrecipitacionChirps:
         self.var_raster = tk.StringVar()
         self.var_vector = tk.StringVar()
         self.var_salida = tk.StringVar()
-        self.var_municipios = tk.StringVar()
+        self.var_descargar = tk.BooleanVar(value=True)
         self.var_municipal_precalc = tk.StringVar()
         self.var_modo = tk.StringVar(value="auto")
         self.var_nivel = tk.StringVar(value="Municipio")
@@ -2086,8 +2238,6 @@ class VentanaPrecipitacionChirps:
         raster_hint = Path(r"D:\min noviembre\codigo chips raster")
         if raster_hint.is_dir():
             self.var_raster.set(str(raster_hint))
-        if RUTA_MPIO_DEFAULT.exists():
-            self.var_municipios.set(str(RUTA_MPIO_DEFAULT))
         if RUTA_MUNICIPAL_PRECALC_DEFAULT.exists():
             self.var_municipal_precalc.set(str(RUTA_MUNICIPAL_PRECALC_DEFAULT))
         predios_hint = Path(
@@ -2207,21 +2357,33 @@ class VentanaPrecipitacionChirps:
         card_rutas = ttk.LabelFrame(cuerpo, text="  Rutas de trabajo  ", padding=12)
         card_rutas.pack(fill=tk.X, pady=(0, 10))
         self._fila_ruta(
-            card_rutas, "Carpeta de rasters TIF:", self.var_raster,
+            card_rutas, "Carpeta base de precipitación:", self.var_raster,
             self._elegir_carpeta_raster, 0,
         )
         self._fila_ruta(
             card_rutas, "Puntos / polígonos / Excel predios:", self.var_vector,
             self._elegir_vector, 1,
         )
+        ttk.Label(
+            card_rutas,
+            text=(
+                "Opcional: déjelo vacío para analizar por departamento o "
+                "municipio con las capas DANE incluidas en config/shapefile."
+            ),
+            style="Sub.TLabel",
+        ).grid(row=2, column=1, columnspan=2, sticky="w", pady=(0, 4))
         self._fila_ruta(
             card_rutas, "Municipal YA calculado (híbrido):", self.var_municipal_precalc,
-            self._elegir_municipal_precalc, 2,
+            self._elegir_municipal_precalc, 3,
         )
-        self._fila_ruta(
-            card_rutas, "Shapefile municipios (si no hay el anterior):", self.var_municipios,
-            self._elegir_municipios, 3,
-        )
+        ttk.Checkbutton(
+            card_rutas,
+            text=(
+                "Descargar automáticamente los meses que falten (CHIRPS 2.0) "
+                "en rasters_colombia"
+            ),
+            variable=self.var_descargar,
+        ).grid(row=5, column=0, columnspan=3, sticky="w", pady=(6, 0))
         self._fila_ruta(
             card_rutas, "Carpeta o archivo base de salida:", self.var_salida,
             self._elegir_salida, 4,
@@ -2258,11 +2420,23 @@ class VentanaPrecipitacionChirps:
         self.frame_nivel.pack(fill=tk.X, pady=(8, 0))
         ttk.Label(self.frame_nivel, text="Nivel admin (solo polígonos):").pack(side=tk.LEFT)
         ttk.Radiobutton(
-            self.frame_nivel, text="Municipio", variable=self.var_nivel, value="Municipio",
+            self.frame_nivel, text="Municipio (1.121)", variable=self.var_nivel,
+            value="Municipio",
         ).pack(side=tk.LEFT, padx=(12, 8))
         ttk.Radiobutton(
-            self.frame_nivel, text="Departamento", variable=self.var_nivel, value="Departamento",
+            self.frame_nivel, text="Departamento (33)", variable=self.var_nivel,
+            value="Departamento",
         ).pack(side=tk.LEFT)
+        ttk.Label(
+            card_modo,
+            text=(
+                "Sin archivo de puntos/polígonos se usa la capa DANE incluida "
+                "del nivel elegido; el shapefile municipal del respaldo híbrido "
+                "también sale de config/shapefile."
+            ),
+            style="Sub.TLabel",
+            wraplength=880,
+        ).pack(anchor="w", pady=(6, 0))
         ttk.Checkbutton(
             card_modo,
             text="Agregar columna de precipitación acumulada (suma de los meses procesados)",
@@ -2280,7 +2454,7 @@ class VentanaPrecipitacionChirps:
         ).pack(side=tk.LEFT, padx=(12, 10))
         ttk.Radiobutton(
             fila_formato,
-            text="Filas (anio, mes, mes_num, precipitacion_mm)",
+            text="Filas (anio, mes, nombre_mes, precipitacion_mm)",
             variable=self.var_formato_meses,
             value="filas",
         ).pack(side=tk.LEFT)
@@ -2406,9 +2580,13 @@ class VentanaPrecipitacionChirps:
                 var.set(True)
 
     def _elegir_carpeta_raster(self) -> None:
-        ruta = filedialog.askdirectory(title="Carpeta con rasters CHIRPS (.tif)")
+        ruta = filedialog.askdirectory(
+            title="Carpeta base de precipitación (contiene rasters_colombia)"
+        )
         if ruta:
             self.var_raster.set(ruta)
+            _, estadisticas = rutas_de_base(ruta)
+            self.var_salida.set(str(estadisticas))
 
     def _elegir_vector(self) -> None:
         ruta = filedialog.askopenfilename(
@@ -2445,18 +2623,6 @@ class VentanaPrecipitacionChirps:
         )
         if ruta:
             self.var_municipal_precalc.set(ruta)
-
-    def _elegir_municipios(self) -> None:
-        ruta = filedialog.askopenfilename(
-            title="Shapefile de municipios DANE (MGN_ADM_MPIO_GRAFICO.shp)",
-            filetypes=[
-                ("Shapefile", "*.shp"),
-                ("GeoPackage", "*.gpkg"),
-                ("Todos", "*.*"),
-            ],
-        )
-        if ruta:
-            self.var_municipios.set(ruta)
 
     def _elegir_salida(self) -> None:
         ruta = filedialog.askdirectory(title="Carpeta de salida de resultados")
@@ -2548,8 +2714,16 @@ class VentanaPrecipitacionChirps:
         if not raster or not Path(raster).is_dir():
             messagebox.showerror("Ruta", "Seleccione una carpeta válida de rasters CHIRPS.")
             return
-        if not vector or not Path(vector).is_file():
-            messagebox.showerror("Ruta", "Seleccione el shapefile, GPKG, Excel o CSV.")
+        if vector and not Path(vector).is_file():
+            messagebox.showerror("Ruta", "No existe el archivo de puntos/polígonos indicado.")
+            return
+        if not vector and self.var_modo.get() in {"puntos", "hibrido"}:
+            messagebox.showerror(
+                "Ruta",
+                "Los modos «Puntos» e «Híbrido predios» necesitan un "
+                "shapefile, GPKG, Excel o CSV.\n\nDéjelo vacío solo para "
+                "analizar por departamento o municipio con las capas incluidas.",
+            )
             return
         if not salida:
             messagebox.showerror("Ruta", "Indique la carpeta o ruta base de salida.")
@@ -2586,10 +2760,8 @@ class VentanaPrecipitacionChirps:
             self.btn_ejecutar.configure(state=tk.NORMAL)
             return
 
-        ruta_mpio = self.var_municipios.get().strip() or None
-        if self.var_modo.get() in {"hibrido", "auto"} and not ruta_mpio:
-            if RUTA_MPIO_DEFAULT.exists():
-                ruta_mpio = str(RUTA_MPIO_DEFAULT)
+        # El shapefile municipal del respaldo híbrido siempre sale de config.
+        ruta_mpio = str(RUTA_MPIO_DEFAULT) if RUTA_MPIO_DEFAULT.exists() else None
 
         ruta_precalc = self.var_municipal_precalc.get().strip() or None
         if ruta_precalc and not Path(ruta_precalc).is_file():
@@ -2605,6 +2777,8 @@ class VentanaPrecipitacionChirps:
             carpeta_raster=raster,
             ruta_vector=vector,
             ruta_salida=salida,
+            descargar_faltantes=self.var_descargar.get(),
+            carpeta_base=raster,
             modo=self.var_modo.get(),
             nivel_admin=self.var_nivel.get(),
             anio_desde=anio_desde,

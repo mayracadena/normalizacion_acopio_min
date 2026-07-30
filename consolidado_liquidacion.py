@@ -23,6 +23,7 @@ import numpy as np
 import unicodedata
 import re
 import shutil
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from datetime import datetime, timedelta
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import List, Dict, Tuple, Optional
@@ -400,6 +401,55 @@ class NormalizadorTexto:
             return texto.upper()
         except Exception:
             return str(texto).upper()
+
+
+# ============================================================================
+# NORMALIZADOR DE IDENTIFICACIONES (NIT / CÉDULA)
+# ============================================================================
+# Patrón de número "limpio" (entero, decimal o notación científica)
+PATRON_NUMERO_TEXTO = re.compile(r'[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$')
+
+
+def normalizar_identificacion_numerica(valor) -> str:
+    """
+    Devuelve un NIT/cédula como texto de dígitos, sin notación científica.
+
+    Excel entrega los NITs largos como flotantes ('8.078507933186771e+18'), así que
+    quitar los caracteres no numéricos con regex los mutilaba ('807850793318677118')
+    y en las llaves de identificación salía la notación científica cruda. Aquí el
+    valor se expande con Decimal para conservar la magnitud completa; los valores
+    que no son numéricos siguen limpiándose dígito a dígito.
+    """
+    if valor is None:
+        return ""
+
+    try:
+        if pd.isna(valor):
+            return ""
+    except (TypeError, ValueError):
+        pass
+
+    texto = str(valor).strip()
+    if texto == "" or texto.lower() in ("nan", "none", "nat", "<na>"):
+        return ""
+
+    if PATRON_NUMERO_TEXTO.match(texto):
+        try:
+            entero = Decimal(texto).to_integral_value(rounding=ROUND_DOWN)
+            return format(abs(entero), 'f')
+        except (InvalidOperation, ValueError, OverflowError):
+            pass
+
+    return re.sub(r'\D', '', texto)
+
+
+def expr_identificacion_digitos(columna: str) -> pl.Expr:
+    """Expresión Polars que deja un NIT/cédula como texto de dígitos (sin notación científica)."""
+    return (
+        pl.col(columna)
+        .cast(pl.Utf8)
+        .map_elements(normalizar_identificacion_numerica, return_dtype=pl.Utf8)
+    )
 
 
 # ============================================================================
@@ -914,7 +964,7 @@ class ValidadorNumerico:
             if valor_str.upper() == "ND":
                 valor_str = "0"
 
-            valor_limpio = re.sub(r'[^\d]', '', valor_str)
+            valor_limpio = normalizar_identificacion_numerica(valor_str)
             if valor_limpio:
                 try:
                     valor_numerico = float(valor_limpio)
@@ -1399,10 +1449,8 @@ class ProcesadorArchivos:
         col_completo = "_NIT_PROVEEDOR_COMPLETO_CONFIG"
 
         df = df.with_columns([
-            pl.col(col_nit_proveedor)
+            expr_identificacion_digitos(col_nit_proveedor)
             .fill_null("")
-            .cast(pl.Utf8)
-            .str.replace_all(r'[^\d]', '')
             .alias(col_limpio)
         ])
 
@@ -1728,15 +1776,14 @@ class ProcesadorArchivos:
                 except:
                     pass
 
-        # Limpiar columnas numéricas restantes (NITs principalmente)
+        # Limpiar columnas numéricas restantes (NITs principalmente).
+        # Se expande la notación científica antes de descartar los no dígitos: si no,
+        # '8.07e+18' quedaría como '807e18' → '80718' y el NIT cambiaría de magnitud.
         for col in self.config.COLUMNAS_NIT_CEDULA:
             if col in df.columns:
                 try:
                     df = df.with_columns(
-                        pl.col(col)
-                        .cast(pl.Utf8)
-                        .str.replace_all(r'[^\d]', '')
-                        .alias(col)
+                        expr_identificacion_digitos(col).alias(col)
                     )
                     self.gestor_logs.incrementar_contador('conversiones_numericas', len(df))
                 except:
@@ -2152,9 +2199,7 @@ class ProcesadorArchivos:
 
         # Limpiar NIT proveedor (solo dígitos)
         df = df.with_columns([
-            pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA")
-            .cast(pl.Utf8)
-            .str.replace_all(r'[^\d]', '')
+            expr_identificacion_digitos("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA")
             .alias("NIT_PROVEEDOR_LIMPIO")
         ])
 
@@ -2348,19 +2393,20 @@ class Consolidador:
         """
         self.gestor_logs.logger.info("🔧 Agregando columnas derivadas...")
         
+        # Los NITs en dígitos se materializan una sola vez: la limpieza expande la
+        # notación científica en Python y se reutiliza en varias expresiones.
+        df_consolidado = df_consolidado.with_columns([
+            expr_identificacion_digitos("NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA")
+            .alias("_NIT_COMPRADOR_DIGITOS"),
+            expr_identificacion_digitos("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA")
+            .alias("_NIT_PROVEEDOR_DIGITOS"),
+        ])
+
         # 1. COLUMNA: agente_provedor_comprador
         # Un proveedor solo es agente comprador si su NIT aparece como comprador
         # y ese comprador reporto compras reales (litros > 0) en el consolidado.
-        nit_comprador_limpio = (
-            pl.col("NIT Ó CÉDULA DEL AGENTE COMPRADOR DE LECHE CRUDA")
-            .cast(pl.Utf8)
-            .str.replace_all(r'[^\d]', '')
-        )
-        nit_proveedor_limpio = (
-            pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA")
-            .cast(pl.Utf8)
-            .str.replace_all(r'[^\d]', '')
-        )
+        nit_comprador_limpio = pl.col("_NIT_COMPRADOR_DIGITOS")
+        nit_proveedor_limpio = pl.col("_NIT_PROVEEDOR_DIGITOS")
         litros_comprados = pl.col("NÚMERO TOTAL DE LITROS COMPRADOS").cast(pl.Float64, strict=False).fill_null(0)
 
         compradores_con_litros = (
@@ -2510,11 +2556,10 @@ class Consolidador:
                 pl.col("Extracted_divipola").fill_null("").cast(pl.Utf8) + pl.lit("-") +
                 pl.col("Extracted_usp_codigo").fill_null("").cast(pl.Utf8) +
                 pl.lit("|") +
-                pl.when(
-                    pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA").cast(pl.Float64, strict=False).is_not_null() &
-                    (pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA").fill_null("").cast(pl.Utf8) != "")
-                )
-                .then(pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA").cast(pl.Float64, strict=False).cast(pl.Int64).cast(pl.Utf8))
+                # El NIT va como texto de dígitos: pasar por Float64 perdía precisión
+                # arriba de 15 cifras y dejaba notación científica en la llave.
+                pl.when(pl.col("_NIT_PROVEEDOR_DIGITOS").fill_null("") != "")
+                .then(pl.col("_NIT_PROVEEDOR_DIGITOS"))
                 .otherwise(pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA").fill_null("").cast(pl.Utf8)) +
                 pl.lit("|") +
                 pl.col("Extracted_periodo_liquidacion_archivo").fill_null("").cast(pl.Utf8)
@@ -2553,6 +2598,10 @@ class Consolidador:
         # Si el fallback tampoco pasa validación, deja el valor del Extracted convertido tal cual.
         df_consolidado = self._agregar_fechas_periodo_validadas(df_consolidado)
         self.gestor_logs.logger.info("   ✅ Fecha Inicio Periodo Validada / Fecha Fin Periodo Validada creadas")
+
+        df_consolidado = df_consolidado.drop(
+            ["_NIT_COMPRADOR_DIGITOS", "_NIT_PROVEEDOR_DIGITOS"], strict=False
+        )
 
         return df_consolidado
 
@@ -2810,10 +2859,20 @@ class GeneradorReportes:
             if columnas_antes_final > columnas_despues_final:
                 self.gestor_logs.logger.info(f"   ✅ Columnas sin nombre eliminadas del consolidado: {columnas_antes_final - columnas_despues_final}")
 
+            # Los NITs/cédulas se quedan como TEXTO de dígitos: como float64 no caben
+            # los NITs de más de 15 cifras y el consolidado salía en notación
+            # científica (8.078507933186771e+18) tanto en la columna como en las llaves.
+            self.gestor_logs.logger.info("Normalizando NITs/cédulas como texto de dígitos...")
+            for col in ConfiguracionConsolidacion.COLUMNAS_NIT_CEDULA:
+                if col in df_pandas.columns:
+                    df_pandas[col] = df_pandas[col].map(normalizar_identificacion_numerica)
+
             # ⭐ AGREGAR ESTE BLOQUE AQUÍ ⭐
             # Convertir columnas numéricas explícitamente a float
             self.gestor_logs.logger.info("Convirtiendo columnas numéricas a tipo numérico...")
             for col in ConfiguracionConsolidacion.COLUMNAS_NUMERICAS:
+                if col in ConfiguracionConsolidacion.COLUMNAS_NIT_CEDULA:
+                    continue  # ya quedaron como texto de dígitos
                 if col in df_pandas.columns:
                     # DEBUG: Guardar valores antes de la conversión
                     valores_antes = df_pandas[col].copy()
@@ -2879,7 +2938,7 @@ class GeneradorReportes:
             df_pandas['Identificacion Acopio'] = (
                 df_pandas['COMPROBANTE DE PAGO'].apply(lambda x: 'nan' if (x == '' or x != x or x is None or str(x).strip() == '') else str(x)) + '|' +
                 segundo_segmento + '|' +
-                df_pandas['NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA'].fillna('').apply(lambda x: str(int(float(x))) if x != '' and str(x).replace('.','',1).isdigit() else str(x)) + '|' +
+                df_pandas['NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA'].map(normalizar_identificacion_numerica) + '|' +
                 df_pandas['Extracted_periodo_liquidacion_archivo'].fillna('').astype(str) + '|' +
                 df_pandas['NÚMERO TOTAL DE LITROS COMPRADOS'].fillna('').apply(lambda x: str(int(float(x))) if x != '' else '')
             )

@@ -1,4 +1,4 @@
-"""Pestaña Observatorio: CHIRPS (descarga y precipitación) y herramientas geo."""
+"""Pestaña Observatorio: clima, rasters y herramientas geoespaciales."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from app.ui.widgets import TarjetaProceso, titulo_seccion
 
 
 class PanelObservatorio(QWidget):
-    """Sección institucional del Observatorio (precipitación y rasters)."""
+    """Sección institucional del Observatorio (clima y territorio)."""
 
     def __init__(self, gestor: GestorEjecuciones, parent=None):
         super().__init__(parent)
@@ -24,10 +24,12 @@ class PanelObservatorio(QWidget):
         capa_raiz.addWidget(
             titulo_seccion(
                 "Observatorio",
-                "Herramientas de clima y territorio: descarga de rasters CHIRPS "
-                "y extracción de precipitación mensual o acumulada sobre "
-                "municipios, departamentos, predios (puntos) o Excel. "
-                "Modo híbrido: punto si hay coords; si no, media municipal.",
+                "Las tres variables climáticas: temperatura CHIRTS-ERA5, "
+                "precipitación CHIRPS y radiación solar TerraClimate. Cada "
+                "herramienta trabaja sobre una carpeta base (rasters_colombia "
+                "para los GeoTIFF, estadisticas para los resultados), descarga "
+                "sola los meses que falten y analiza municipios, departamentos, "
+                "puntos, polígonos o bases híbridas de predios.",
             )
         )
 
