@@ -23,6 +23,7 @@ import pandas as pd
 import tkinter as tk
 from tkinter import filedialog, messagebox
 from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
+from openpyxl.utils import get_column_letter
 
 try:
     import customtkinter as ctk
@@ -46,6 +47,23 @@ PATRON_CODIGO_PERIODO = re.compile(
     r'^(?P<codigo>.+?)-(?:LIQUID|VOL)-(?P<periodo>\d{4}-\d{2}-\d{2}-\d{4}-\d{2}-\d{2})'
 )
 
+# Formato de la hoja de salida, por nombre de columna (ver construir_reporte).
+COLUMNAS_NUMERICAS = {
+    'LITROS LIQUID', 'LITROS VOL', 'DIFERENCIA LITROS VOL-LIQUID',
+    'LITROS LIQUID (CRUCE)', 'LITROS ACOPIO (CRUCE)', 'DIFERENCIA CRUCE (LIQUID-ACOPIO)',
+}
+ANCHOS_COLUMNAS = {
+    'NOMBRE EMPRESA': 35, 'CODIGO PLANTA': 25, 'SITUACIÓN': 40,
+    'PERSONA RESPONSABLE': 30, 'CORREO RESPONSABLE': 30, 'TELEFONO RESPONSABLE': 18,
+    'NOMBRES DE ARCHIVO': 40,
+    'archivo liquidacion': 55, 'ARCHIVO LIQUIDACION EN KOBO': 55,
+    'archivo volumen': 55, 'ARCHIVO VOLUMEN EN KOBO': 55,
+    'LITROS LIQUID': 15, 'LITROS VOL': 15, 'DIFERENCIA LITROS VOL-LIQUID': 18,
+    'LITROS LIQUID (CRUCE)': 18, 'LITROS ACOPIO (CRUCE)': 18,
+    'DIFERENCIA CRUCE (LIQUID-ACOPIO)': 22,
+    'COMPROBANTES DIFERENTES': 45, 'NIT PROVEEDOR DIFERENTES': 40,
+}
+
 
 def _normalizar_encabezado(texto) -> str:
     sin_tildes = unicodedata.normalize('NFD', str(texto)).encode('ascii', 'ignore').decode('ascii')
@@ -67,6 +85,43 @@ def buscar_columna_exacta(columnas, nombre):
     for col in columnas:
         if _normalizar_encabezado(col) == objetivo:
             return col
+    return None
+
+
+def _columnas_de_lado(columnas, prefijo, excluir=(), maximo=8):
+    """Columnas del archivo de cruce que provienen de un solo lado: '(A)' acopio, '(L)' liquidación.
+
+    Sirven para saber si una fila trae datos de ese lado. Se excluye CLAVE_MERGE porque, aunque
+    se llama '(A)CLAVE_MERGE', viene llena en TODAS las filas (es la llave del merge). Se limita
+    la cantidad de columnas revisadas porque el archivo de cruce puede tener cientos de miles de filas.
+    """
+    fuera = {_normalizar_encabezado(c) for c in excluir}
+    pref = _normalizar_encabezado(prefijo)
+    encontradas = [c for c in columnas
+                   if _normalizar_encabezado(c).startswith(pref) and _normalizar_encabezado(c) not in fuera]
+    return encontradas[:maximo]
+
+
+def _tiene_dato(df, columnas):
+    """Serie booleana: True en las filas con al menos un valor no vacío en esas columnas."""
+    presente = pd.Series(False, index=df.index)
+    for col in columnas:
+        valores = df[col]
+        presente |= valores.notna() & (valores.astype(str).str.strip() != '')
+    return presente
+
+
+def _clasificar_hoja(nombre):
+    """'solo_acopio' / 'solo_liquidacion' según el nombre de hoja del RESULTADO_CRUCE, o None.
+
+    RESULTADO_CRUCE trae 3 hojas (Coincidencias / No_Match_Acopio / No_Match_Liquidacion); el
+    CONSOLIDADO trae una sola con coincidencias + liquidación sin match, y ahí se decide por fila.
+    """
+    norm = re.sub(r'[\s_]+', ' ', _normalizar_encabezado(nombre))
+    if 'NO MATCH ACOPIO' in norm:
+        return 'solo_acopio'
+    if 'NO MATCH LIQUIDACION' in norm:
+        return 'solo_liquidacion'
     return None
 
 
@@ -426,11 +481,20 @@ def cargar_acopio(ruta):
 
 
 def cargar_cruce(ruta):
-    """Devuelve (sumas, sin_cruce_liq) desde el archivo de cruce (CONSOLIDADO o RESULTADO).
+    """Devuelve (sumas, sin_cruce_liq) desde el archivo de cruce.
 
-    sumas: litros de acopio (A) y liquidación (L) por planta+período.
-    sin_cruce_liq: DataFrame con los registros de liquidación que NO cruzaron (tienen (L) pero
-    no (A)); son exactamente los que generan la diferencia porque el cruce conserva liquidación.
+    Sirve tanto para el RESULTADO_CRUCE (hojas Coincidencias / No_Match_Acopio /
+    No_Match_Liquidacion) como para el CONSOLIDADO (una sola hoja).
+
+    sumas, por planta+período:
+      LITROS_ACOPIO_CRUCE -> litros de acopio que SÍ cruzaron, es decir SOLO las filas que traen
+        lado de acopio Y lado de liquidación. Sumar también las filas de No_Match_Acopio devolvía
+        el total del archivo original y hacía que el reporte marcara "sin diferencia" aunque en
+        realidad esos litros no hubieran cruzado.
+      LITROS_LIQUID_CRUCE -> litros de liquidación presentes en el cruce (hayan cruzado o no),
+        porque el cruce siempre conserva la liquidación.
+    sin_cruce_liq: registros de liquidación sin contraparte de acopio (comprobante, NIT, litros).
+
     El código de planta y el período se leen de CLAVE_MERGE:
     comprobante|codigo_planta|nit_proveedor|periodo|litros.
     """
@@ -444,9 +508,11 @@ def cargar_cruce(ruta):
         try:
             # keep_default_na=False: conservar 'N/A', 'nan', 'NA', etc. como TEXTO literal en el
             # comprobante y el NIT (si no, pandas los convierte a nulo y se perdería el valor real).
-            frames.append(pd.read_excel(ruta, sheet_name=hoja, keep_default_na=False))
+            frame = pd.read_excel(ruta, sheet_name=hoja, keep_default_na=False)
         except Exception:
             continue
+        frame['_HOJA'] = hoja
+        frames.append(frame)
     if not frames:
         return None, None
     df = pd.concat(frames, ignore_index=True)
@@ -468,13 +534,33 @@ def cargar_cruce(ruta):
     df['_PERIODO'] = partes.apply(lambda p: p[3] if len(p) > 3 else None)
     df = df.dropna(subset=['_CODIGO_PLANTA', '_PERIODO'])
 
+    # ¿Qué lados trae cada fila? Se mira si hay dato en las columnas propias de acopio '(A)' y de
+    # liquidación '(L)'; en el RESULTADO_CRUCE el nombre de la hoja manda sobre esa detección.
+    cols_acopio = _columnas_de_lado(df.columns, '(A)', excluir=[col_clave])
+    cols_liquid = _columnas_de_lado(df.columns, '(L)')
+    tiene_acopio = _tiene_dato(df, cols_acopio) if cols_acopio else df['_LITROS_A'].notna()
+    tiene_liquid = _tiene_dato(df, cols_liquid) if cols_liquid else df['_LITROS_L'].notna()
+
+    tipo_hoja = df['_HOJA'].map(_clasificar_hoja)
+    solo_hoja_acopio = tipo_hoja == 'solo_acopio'
+    solo_hoja_liquid = tipo_hoja == 'solo_liquidacion'
+    hoja_decide = solo_hoja_acopio | solo_hoja_liquid
+    tiene_acopio = tiene_acopio.where(~hoja_decide, solo_hoja_acopio)
+    tiene_liquid = tiene_liquid.where(~hoja_decide, solo_hoja_liquid)
+
+    cruzo = tiene_acopio & tiene_liquid
+    solo_liquid = tiene_liquid & ~tiene_acopio
+
+    df['_A_CRUZADO'] = df['_LITROS_A'].where(cruzo)
+    df['_L_EN_CRUCE'] = df['_LITROS_L'].where(tiene_liquid)
+
     sumas = df.groupby(['_CODIGO_PLANTA', '_PERIODO']).agg(
-        LITROS_ACOPIO_CRUCE=('_LITROS_A', 'sum'),
-        LITROS_LIQUID_CRUCE=('_LITROS_L', 'sum'),
+        LITROS_ACOPIO_CRUCE=('_A_CRUZADO', 'sum'),
+        LITROS_LIQUID_CRUCE=('_L_EN_CRUCE', 'sum'),
     ).reset_index()
 
-    # Registros de liquidación que quedaron sin contraparte de acopio (A vacío, L con dato).
-    sin_cruce = df[df['_LITROS_A'].isna() & df['_LITROS_L'].notna()].copy()
+    # Registros de liquidación que quedaron sin contraparte de acopio.
+    sin_cruce = df[solo_liquid]
     sin_cruce_liq = pd.DataFrame({
         '_CODIGO_PLANTA': sin_cruce['_CODIGO_PLANTA'].values,
         '_PERIODO': sin_cruce['_PERIODO'].values,
@@ -591,7 +677,7 @@ def construir_reporte(ruta_liquidacion, ruta_acopio, ruta_cruce=None, periodo_re
 
     reporte['DIFERENCIA LITROS VOL-LIQUID'] = reporte['LITROS_VOL'] - reporte['LITROS_LIQUID']
 
-    # Sumas del cruce y registros de liquidación que no cruzaron (fuente de la diferencia).
+    # Sumas del cruce y registros (de un lado y del otro) que no cruzaron.
     cruce_sumas, sin_cruce_liq = cargar_cruce(ruta_cruce) if ruta_cruce else (None, None)
 
     if cruce_sumas is not None and not cruce_sumas.empty:
@@ -634,7 +720,7 @@ def construir_reporte(ruta_liquidacion, ruta_acopio, ruta_cruce=None, periodo_re
     reporte['ARCHIVO LIQUIDACION EN KOBO'] = reporte.apply(lambda r: nombre_kobo(r, kobo_liq), axis=1)
     reporte['ARCHIVO VOLUMEN EN KOBO'] = reporte.apply(lambda r: nombre_kobo(r, kobo_vol), axis=1)
 
-    # Resta del cruce: liquidación menos acopio.
+    # Resta del cruce: liquidación menos el acopio que efectivamente cruzó.
     litros_liq_cruce = pd.to_numeric(reporte['LITROS_LIQUID_CRUCE'], errors='coerce')
     litros_acp_cruce = pd.to_numeric(reporte['LITROS_ACOPIO_CRUCE'], errors='coerce')
     reporte['DIFERENCIA CRUCE (LIQUID-ACOPIO)'] = litros_liq_cruce - litros_acp_cruce
@@ -759,25 +845,19 @@ def dar_formato_institucional(df, ruta_salida):
             cell.alignment = align_center
             cell.border = border_thin
 
-        columnas_numericas = {12, 13, 14, 15, 16, 17}  # bloques de LITROS y CRUCE
+        # Se resuelven por NOMBRE de columna (no por letra) para no descuadrarse al agregar columnas.
+        indices_numericos = {i for i, col in enumerate(df.columns, start=1)
+                             if col in COLUMNAS_NUMERICAS}
         for row in worksheet.iter_rows(min_row=2):
             for cell in row:
                 cell.border = border_thin
-                cell.alignment = align_center if cell.column in columnas_numericas else align_left
+                cell.alignment = align_center if cell.column in indices_numericos else align_left
 
-        anchos = {
-            'A': 35, 'B': 25, 'C': 40,
-            'D': 30, 'E': 30, 'F': 18,
-            'G': 40,
-            'H': 55, 'I': 55, 'J': 55, 'K': 55,
-            'L': 15, 'M': 15, 'N': 18,
-            'O': 18, 'P': 18, 'Q': 22,
-            'R': 45, 'S': 40,
-        }
-        for col_letra, ancho in anchos.items():
-            worksheet.column_dimensions[col_letra].width = ancho
+        for i, col in enumerate(df.columns, start=1):
+            worksheet.column_dimensions[get_column_letter(i)].width = ANCHOS_COLUMNAS.get(col, 25)
 
-        worksheet.auto_filter.ref = f"A1:S{len(df) + 1}"
+        ultima_columna = get_column_letter(len(df.columns))
+        worksheet.auto_filter.ref = f"A1:{ultima_columna}{len(df) + 1}"
         worksheet.freeze_panes = "A2"
 
 

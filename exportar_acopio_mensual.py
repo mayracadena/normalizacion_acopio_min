@@ -4,6 +4,9 @@ Lee el consolidado Excel con la hoja IDENTIFICADOR LIQUIDACION y su tabla
 dinámica, filtra por PERIODO REPORTE (año/mes) y genera un archivo
 acopio_<mes>_<año>.xlsx por cada periodo con datos.
 
+Al exportar se restauran los nombres de columna anteriores (ver
+RENOMBRAR_ENCABEZADOS) porque los procesos siguientes los siguen usando.
+
 Uso (desde la app o línea de comandos):
   python exportar_acopio_mensual.py --source "consolidado.xlsx" --out-dir "C:\\salida" --years 2026 --months junio
   python exportar_acopio_mensual.py --source "..." --out-dir "..." --years 2026 --months mayo,junio -y
@@ -17,6 +20,7 @@ import re
 import sys
 import time
 import traceback
+import unicodedata
 from pathlib import Path
 
 MONTHS = [
@@ -89,6 +93,64 @@ YEAR_ITEM = "[REGISTRO HISTORICO DE REPORTES].[PERIODO REPORTE (Año)].&[{}]"
 MES_ITEM = "[REGISTRO HISTORICO DE REPORTES].[PERIODO REPORTE (mes)].&[{}]"
 
 
+# La tabla dinámica del consolidado cambió el nombre de algunas columnas, pero
+# los procesos que consumen acopio_<mes>_<año>.xlsx (cargar_acopio.py,
+# cruce_liquidacion_acopio.py) siguen esperando los nombres anteriores. Se
+# renombra el encabezado del archivo exportado, sin tocar el consolidado.
+RENOMBRAR_ENCABEZADOS = {
+    "CODIGO_FINAL_PREDIO": "CÓDIGO DE PREDIO NormalizarIdentificador",
+    "DEPARTAMENTO_FINAL_PREDIO": "DEPARTAMENTO_predio_norm NormalizarIdentificador",
+    "MUNICIPIO_FINAL_PREDIO": "MUNICIPIO_predio_norm NormalizarIdentificador",
+}
+
+
+def _clave_encabezado(nombre) -> str:
+    """Clave de comparación: sin tildes, sin distinguir mayúsculas, ' ' == '_'."""
+    txt = unicodedata.normalize("NFKD", str(nombre))
+    txt = "".join(ch for ch in txt if not unicodedata.combining(ch))
+    return re.sub(r"[\s_]+", " ", txt).strip().upper()
+
+
+# Se aceptan variantes del nombre nuevo (tildes, guiones bajos, mayúsculas).
+_RENOMBRAR_POR_CLAVE = {
+    _clave_encabezado(k): v for k, v in RENOMBRAR_ENCABEZADOS.items()
+}
+_NOMBRES_ESPERADOS = {
+    _clave_encabezado(v): v for v in RENOMBRAR_ENCABEZADOS.values()
+}
+
+
+def renombrar_encabezados(ws, n_cols: int, log=None) -> list[tuple[str, str]]:
+    """Devuelve los nombres viejos en la fila 1 de la hoja exportada."""
+    cambios: list[tuple[str, str]] = []
+    presentes: set[str] = set()
+
+    for c in range(1, n_cols + 1):
+        actual = ws.Cells(1, c).Value
+        if actual is None:
+            continue
+        clave = _clave_encabezado(actual)
+        nuevo = _RENOMBRAR_POR_CLAVE.get(clave)
+        if nuevo is not None:
+            if str(actual) != nuevo:
+                ws.Cells(1, c).Value = nuevo
+                cambios.append((str(actual), nuevo))
+            presentes.add(_clave_encabezado(nuevo))
+        elif clave in _NOMBRES_ESPERADOS:
+            presentes.add(clave)  # ya venía con el nombre anterior
+
+    if log is not None:
+        for viejo, nuevo in cambios:
+            log(f"    renombrado: '{viejo}' -> '{nuevo}'")
+        faltantes = [v for k, v in _NOMBRES_ESPERADOS.items() if k not in presentes]
+        if faltantes:
+            log(
+                "    AVISO: no se encontraron estas columnas (ni con el nombre "
+                "nuevo ni con el anterior): " + ", ".join(faltantes)
+            )
+    return cambios
+
+
 def _split_tokens(raw: str) -> list[str]:
     return [t for t in re.split(r"[\s,;|]+", raw.strip()) if t]
 
@@ -131,7 +193,7 @@ def row_count(pt) -> int:
     return int(pt.TableRange1.Rows.Count)
 
 
-def export_current(excel, pt, out_path: Path) -> int:
+def export_current(excel, pt, out_path: Path, log=None) -> int:
     """Copia valores de la pivot a un xlsx nuevo. Devuelve filas de datos (sin encabezado)."""
     rng = pt.TableRange1
     n_rows = int(rng.Rows.Count)
@@ -147,6 +209,8 @@ def export_current(excel, pt, out_path: Path) -> int:
         excel.CutCopyMode = False
     except Exception:
         pass
+
+    renombrar_encabezados(ws, n_cols, log=log)
 
     header = ws.Range(ws.Cells(1, 1), ws.Cells(1, n_cols))
     header.Font.Bold = True
@@ -288,7 +352,7 @@ def run_export(
             try:
                 t0 = time.time()
                 set_period(pt, year, month)
-                n = export_current(excel, pt, out_path)
+                n = export_current(excel, pt, out_path, log=_log)
                 elapsed = time.time() - t0
                 size_mb = out_path.stat().st_size / (1024 * 1024)
                 msg = (
