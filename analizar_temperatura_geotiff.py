@@ -19,11 +19,15 @@ independiente:
 * temperatura por CODIGO SIT en una base Excel/CSV, usando el píxel cuando
   hay coordenadas válidas y la media municipal cuando faltan.
 
-Hay dos tipos de resultado:
+Hay tres tipos de resultado (uno por corrida):
 
 * periodos individuales: conserva cada año/mes seleccionado;
 * media climatológica mensual: para cada mes promedia todos los años
-  seleccionados (por ejemplo, enero 1991–2020).
+  seleccionados (por ejemplo, enero 1991–2020). Las medias se calculan en
+  GeoTIFF temporales (píxel a píxel) y no se guardan, salvo que se marque la
+  casilla;
+* mediana climatológica mensual: mediana de los valores ya extraídos por
+  unidad/punto (``mediana_AAAA_AAAA_enero``), sin GeoTIFF nuevos.
 
 Integración: pestaña Observatorio del Centro de Procesos USPL.
 """
@@ -34,6 +38,7 @@ import importlib.util
 import os
 import queue
 import re
+import tempfile
 import threading
 import traceback
 from dataclasses import dataclass
@@ -43,6 +48,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
+import climatologia
 from observatorio_rutas import rutas_de_base
 
 
@@ -137,9 +143,9 @@ class RasterAnalisis:
 
     @property
     def periodo(self) -> str:
-        if self.tipo == "media":
+        if self.tipo in climatologia.TIPOS_AGREGADOS:
             return (
-                f"media_{min(self.anios_fuente)}_"
+                f"{self.tipo}_{min(self.anios_fuente)}_"
                 f"{max(self.anios_fuente)}_{NOMBRE_MES[self.mes]}"
             )
         return f"{self.anio}_{NOMBRE_MES[self.mes]}"
@@ -154,10 +160,10 @@ class RasterAnalisis:
 
     @property
     def etiqueta(self) -> str:
-        if self.tipo == "media":
+        if self.tipo in climatologia.TIPOS_AGREGADOS:
             return (
                 f"{self.variable_mayuscula} · {NOMBRE_MES[self.mes]} · "
-                f"media {min(self.anios_fuente)}–{max(self.anios_fuente)} "
+                f"{self.tipo} {min(self.anios_fuente)}–{max(self.anios_fuente)} "
                 f"({len(self.anios_fuente)} años)"
             )
         return (
@@ -376,8 +382,17 @@ def preparar_productos(
     anio_hasta: int,
     log,
     progreso,
+    carpeta_medias: Path | None = None,
 ) -> list[RasterAnalisis]:
-    if tipo_resultado == "individual":
+    """Prepara rasters a muestrear.
+
+    * individual / mediana: un producto por año-mes (la mediana se colapsa
+      después sobre los valores extraídos).
+    * media: un GeoTIFF climatológico por mes (``carpeta_medias``; si es
+      temporal, no queda en la carpeta de resultados).
+    """
+    tipo = climatologia.normalizar_tipo_resultado(tipo_resultado)
+    if tipo in {climatologia.TIPO_INDIVIDUAL, climatologia.TIPO_MEDIANA}:
         return [
             RasterAnalisis(
                 variable=fuente.variable,
@@ -405,7 +420,12 @@ def preparar_productos(
             f"CHIRTS-ERA5.climatologia_{variable.capitalize()}."
             f"{anio_desde}-{anio_hasta}.{mes}.tif"
         )
-        salida = destino / "medias_climatologicas" / variable / nombre
+        salida = (
+            Path(carpeta_medias or destino)
+            / "medias_climatologicas"
+            / variable
+            / nombre
+        )
         log(
             f"[{indice}/{total}] Media {variable.upper()} "
             f"{NOMBRE_MES[mes]} con {len(grupo)} año(s): "
@@ -424,6 +444,84 @@ def preparar_productos(
                 tipo="media",
                 anio=None,
                 anios_fuente=anios,
+            )
+        )
+    return productos
+
+
+def agregar_climatologia_administrativa_temp(largo, estadistico: str):
+    """Media o mediana de la tabla larga administrativa de temperatura."""
+    import pandas as pd
+
+    estadistico = climatologia.normalizar_tipo_resultado(estadistico)
+    if estadistico not in climatologia.TIPOS_AGREGADOS:
+        raise ValueError(
+            "estadistico debe ser 'media' o 'mediana'. "
+            f"Recibido: {estadistico!r}"
+        )
+    funcion = "median" if estadistico == climatologia.TIPO_MEDIANA else "mean"
+    claves = [
+        "nivel",
+        "codigo_departamento",
+        "departamento",
+        "codigo_municipio",
+        "municipio",
+        "variable",
+        "mes",
+        "nombre_mes",
+    ]
+    agrupado = (
+        largo.groupby(claves, as_index=False, dropna=False)
+        .agg(
+            temperatura_c=("temperatura_c", funcion),
+            anio_desde=("anio", "min"),
+            anio_hasta=("anio", "max"),
+            n_anios=("anio", "nunique"),
+        )
+        .sort_values(claves)
+        .reset_index(drop=True)
+    )
+    agrupado["tipo_resultado"] = estadistico
+    agrupado["anio"] = pd.Series([pd.NA] * len(agrupado), dtype="Int16")
+    agrupado["anios_incluidos"] = (
+        agrupado["anio_desde"].astype(str)
+        + "–"
+        + agrupado["anio_hasta"].astype(str)
+    )
+    agrupado["columna_periodo"] = (
+        estadistico
+        + "_"
+        + agrupado["anio_desde"].astype(str)
+        + "_"
+        + agrupado["anio_hasta"].astype(str)
+        + "_"
+        + agrupado["nombre_mes"]
+    )
+    agrupado["unidad"] = "°C"
+    agrupado["raster"] = (
+        f"{estadistico} de " + agrupado["n_anios"].astype(str) + " periodo(s)"
+    )
+    return agrupado
+
+
+def productos_desde_plan_agregado(
+    plan: list[climatologia.ColumnaAgregada],
+) -> list[RasterAnalisis]:
+    """Reconstruye metadatos de productos a partir del plan de colapso."""
+    productos: list[RasterAnalisis] = []
+    for medida in plan:
+        prefijo = (medida.prefijo or "").lower()
+        if prefijo not in {"tmax", "tmin"}:
+            # Columnas admin sin prefijo no usan este camino (SIT sí).
+            continue
+        productos.append(
+            RasterAnalisis(
+                variable=prefijo,
+                mes=f"{medida.mes:02d}",
+                ruta=Path(f"{medida.estadistico}_valores_extraidos"),
+                tipo=medida.estadistico,
+                anio=None,
+                anios_fuente=medida.anios,
             )
         )
     return productos
@@ -918,6 +1016,7 @@ def procesar_codigo_sit(
     progreso,
     col_depto: str | None = None,
     col_mpio: str | None = None,
+    tipo_resultado: str = "individual",
 ) -> dict[str, Path]:
     import numpy as np
 
@@ -955,6 +1054,22 @@ def procesar_codigo_sit(
         valores[con_match] = medias_municipales[posiciones[con_match]]
         gdf[producto.columna_sit] = np.asarray(valores, dtype="float32")
 
+    tipo = climatologia.normalizar_tipo_resultado(tipo_resultado)
+    if tipo == climatologia.TIPO_MEDIANA:
+        log("Mediana climatológica mensual sobre los valores extraídos…")
+        columnas_valor = [producto.columna_sit for producto in productos]
+        _nuevas, plan = climatologia.colapsar_dataframe(
+            gdf,
+            columnas_valor,
+            tipo_resultado=tipo,
+            log=log,
+        )
+        productos = productos_desde_plan_agregado(plan)
+        if not productos:
+            raise RuntimeError(
+                "No se pudo construir el plan de medianas para CODIGO SIT."
+            )
+
     temporales = [
         columna
         for columna in (
@@ -987,6 +1102,7 @@ def procesar_temperatura_existente(
     modo: str,
     formato: str,
     descargar_faltantes: bool = True,
+    guardar_medias_geotiff: bool = False,
     ruta_codigo_sit: str | Path | None = None,
     col_depto: str | None = None,
     col_mpio: str | None = None,
@@ -1032,14 +1148,33 @@ def procesar_temperatura_existente(
         f"años {anio_desde}–{anio_hasta} · meses "
         f"{', '.join(sorted(meses))}"
     )
+    tipo = climatologia.normalizar_tipo_resultado(tipo_resultado)
+    # Las medias mensuales (GeoTIFF) necesitan un raster para muestrear; salvo
+    # que se pidan explícitamente, van a una carpeta temporal. La mediana no
+    # genera rasters: se colapsa sobre los valores ya extraídos (opción A).
+    temporal_medias = None
+    carpeta_medias = destino
+    if tipo == climatologia.TIPO_MEDIA and not guardar_medias_geotiff:
+        temporal_medias = tempfile.TemporaryDirectory(prefix="medias_climatologicas_")
+        carpeta_medias = Path(temporal_medias.name)
+        log(
+            "Medias climatológicas en carpeta temporal: no se guardan GeoTIFF "
+            "nuevos (marque la casilla si los necesita)."
+        )
+    if tipo == climatologia.TIPO_MEDIANA:
+        log(
+            "Mediana climatológica: se muestrean todos los años/meses y luego "
+            "se colapsa a mediana_AAAA_AAAA_mes (sin GeoTIFF nuevos)."
+        )
     productos = preparar_productos(
         seleccionados,
-        tipo_resultado,
+        tipo,
         destino,
         anio_desde,
         anio_hasta,
         log,
         progreso,
+        carpeta_medias,
     )
     if not productos:
         raise RuntimeError("No se pudo preparar ningún raster para el análisis.")
@@ -1060,6 +1195,16 @@ def procesar_temperatura_existente(
             tablas.append(
                 tabla_administrativa(unidades, modo, producto)
             )
+        if tipo == climatologia.TIPO_MEDIANA:
+            import pandas as pd
+
+            log("Calculando mediana climatológica por unidad y mes…")
+            tablas = [
+                agregar_climatologia_administrativa_temp(
+                    pd.concat(tablas, ignore_index=True),
+                    climatologia.TIPO_MEDIANA,
+                )
+            ]
         salidas = guardar_administrativo(
             tablas,
             destino,
@@ -1068,6 +1213,11 @@ def procesar_temperatura_existente(
             formato,
         )
         registros = len(unidades)
+        n_productos = (
+            len(tablas[0]["columna_periodo"].unique())
+            if tipo == climatologia.TIPO_MEDIANA and "columna_periodo" in tablas[0].columns
+            else len(productos)
+        )
     else:
         if ruta_codigo_sit is None:
             raise ValueError("Seleccione la base Excel/CSV de CODIGO SIT.")
@@ -1082,8 +1232,23 @@ def procesar_temperatura_existente(
             progreso,
             col_depto,
             col_mpio,
+            tipo_resultado=tipo,
         )
         registros = None
+        n_productos = len(productos)
+
+    if temporal_medias is not None:
+        temporal_medias.cleanup()
+        log("Carpeta temporal de medias eliminada.")
+
+    if tipo == climatologia.TIPO_MEDIA and guardar_medias_geotiff:
+        detalle_rasters = (
+            "guardados en medias_climatologicas/tmax y medias_climatologicas/tmin"
+        )
+    elif tipo == climatologia.TIPO_MEDIA:
+        detalle_rasters = "no se guardan (se calculan en una carpeta temporal)"
+    else:
+        detalle_rasters = "no aplica (solo la media usa GeoTIFF climatológicos)"
 
     metadatos = destino / f"LEAME_ANALISIS_TEMPERATURA_{marca}.txt"
     metadatos.write_text(
@@ -1096,15 +1261,15 @@ Descarga automática de meses faltantes: {"sí" if descargar_faltantes else "no"
 Variables: {", ".join(sorted(variables))}
 Años seleccionados: {anio_desde}–{anio_hasta}
 Meses seleccionados: {", ".join(sorted(meses))}
-Tipo de resultado: {tipo_resultado}
+Tipo de resultado: {climatologia.etiqueta_tipo_resultado(tipo)}
 Modo de análisis: {modo}
 Formato tabular: {formato}
-Productos analizados: {len(productos)}
+Productos muestreados: {len(productos)}
 
-Media climatológica mensual:
-Cada mes se promedia píxel a píxel usando exclusivamente los años disponibles
-dentro del rango seleccionado. Los GeoTIFF de estas medias quedan en
-medias_climatologicas/tmax o medias_climatologicas/tmin.
+Agregados climatológicos:
+- Media: se promedia píxel a píxel y luego se muestrea. GeoTIFF: {detalle_rasters}.
+- Mediana: se muestrean todos los periodos individuales y se colapsa a
+  mediana_AAAA_AAAA_mes sobre los valores tabulares (opción A).
 
 CODIGO SIT:
 Las filas con coordenadas válidas usan el píxel del GeoTIFF. Las filas sin
@@ -1117,10 +1282,10 @@ match_municipio documentan el método aplicado a cada fila.
     progreso(100, "Proceso completado")
     return {
         "salidas": salidas,
-        "n_productos": len(productos),
+        "n_productos": n_productos,
         "n_registros": registros,
         "modo": modo,
-        "tipo_resultado": tipo_resultado,
+        "tipo_resultado": tipo,
     }
 
 
@@ -1152,6 +1317,7 @@ class VentanaAnalisisTemperatura:
             numero: tk.BooleanVar(value=True) for numero, _ in MESES
         }
         self.var_tipo = tk.StringVar(value="media")
+        self.var_guardar_medias = tk.BooleanVar(value=False)
         self.var_modo = tk.StringVar(value="departamento")
         self.var_codigo_sit = tk.StringVar()
         self.var_col_depto = tk.StringVar()
@@ -1253,7 +1419,7 @@ class VentanaAnalisisTemperatura:
         enc.pack(fill=tk.X)
         tk.Label(
             enc,
-            text="Analizar GeoTIFF de temperatura ya descargados",
+            text="Temperatura · CHIRTS-ERA5",
             bg=BLANCO,
             fg=AZUL_OSCURO,
             font=("Segoe UI", 14, "bold"),
@@ -1263,7 +1429,7 @@ class VentanaAnalisisTemperatura:
             enc,
             text=(
                 "Departamento · Municipio · CODIGO SIT híbrido · "
-                "CHIRTS-ERA5"
+                "Colombia · Observatorio USPL / MADR"
             ),
             bg=BLANCO,
             fg=TEXTO_SUAVE,
@@ -1429,23 +1595,37 @@ class VentanaAnalisisTemperatura:
         card_tipo.pack(fill=tk.X, pady=(10, 0))
         ttk.Radiobutton(
             card_tipo,
-            text="Media climatológica mensual de los años seleccionados",
+            text="Conservar cada año y mes como un periodo independiente",
+            variable=self.var_tipo,
+            value="individual",
+        ).pack(anchor="w", pady=2)
+        ttk.Radiobutton(
+            card_tipo,
+            text="Media climatológica mensual (media_AAAA_AAAA_enero)",
             variable=self.var_tipo,
             value="media",
         ).pack(anchor="w", pady=2)
         ttk.Radiobutton(
             card_tipo,
-            text="Conservar cada año y mes como un periodo independiente",
+            text="Mediana climatológica mensual (mediana_AAAA_AAAA_enero)",
             variable=self.var_tipo,
-            value="individual",
+            value="mediana",
         ).pack(anchor="w", pady=2)
+        ttk.Checkbutton(
+            card_tipo,
+            text="Guardar además los GeoTIFF de las medias climatológicas",
+            variable=self.var_guardar_medias,
+        ).pack(anchor="w", pady=(6, 0))
         ttk.Label(
             card_tipo,
             text=(
-                "Las medias climatológicas también se guardan como nuevos "
-                "GeoTIFF en la carpeta de salida."
+                "Un solo tipo por corrida. La media usa GeoTIFF temporales "
+                "(opcionalmente se guardan). La mediana se calcula sobre los "
+                "valores ya extraídos, sin GeoTIFF nuevos."
             ),
             style="Sub.TLabel",
+            wraplength=880,
+            justify=tk.LEFT,
         ).pack(anchor="w", pady=(4, 0))
 
         card_modo = ttk.LabelFrame(
@@ -1882,9 +2062,13 @@ class VentanaAnalisisTemperatura:
                 "conexión a internet y puede tardar.\n\n¿Continuar?",
             ):
                 return
+        tipo_ui = climatologia.normalizar_tipo_resultado(self.var_tipo.get())
         productos_estimados = (
             max(len(seleccionados), pedidos if descargar else 0)
-            if self.var_tipo.get() == "individual"
+            if tipo_ui in {
+                climatologia.TIPO_INDIVIDUAL,
+                climatologia.TIPO_MEDIANA,
+            }
             else len(variables) * len(meses)
         )
         if productos_estimados >= 120 and not messagebox.askyesno(
@@ -1910,6 +2094,7 @@ class VentanaAnalisisTemperatura:
             "anio_hasta": hasta,
             "meses": meses,
             "tipo_resultado": self.var_tipo.get(),
+            "guardar_medias_geotiff": self.var_guardar_medias.get(),
             "modo": modo,
             "formato": self.var_formato.get(),
             "ruta_codigo_sit": ruta_sit,

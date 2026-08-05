@@ -14,7 +14,10 @@ del NetCDF y guarda GeoTIFF float32 en EPSG:4326. También puede:
 * usar el modo híbrido de la herramienta CHIRPS: punto cuando hay coordenadas
   y media municipal cuando faltan;
 * entregar meses como columnas o filas en CSV y Parquet;
-* convertir W/m² a energía mensual equivalente en kWh/m².
+* convertir W/m² a energía mensual equivalente en kWh/m²;
+* entregar cada año y mes por separado, la media climatológica mensual
+  (``media_AAAA_AAAA_enero``) o la mediana (``mediana_AAAA_AAAA_enero``),
+  calculadas sobre los valores ya extraídos y sin generar GeoTIFF adicionales.
 
 Integración: pestaña Observatorio del Centro de Procesos USPL.
 Las capas administrativas se toman de ``config/shapefile``.
@@ -38,6 +41,8 @@ from pathlib import Path
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
+
+import climatologia
 
 
 def configurar_entorno_geoespacial() -> None:
@@ -415,6 +420,63 @@ def tabla_administrativa(
     )
 
 
+def agregar_climatologia_administrativa(largo, estadistico: str = "media"):
+    """Colapsa la tabla larga administrativa a media o mediana por mes.
+
+    Cada mes queda con el agregado de todos los años disponibles, calculado
+    sobre las medias zonales ya extraídas.
+    """
+    import pandas as pd
+
+    estadistico = climatologia.normalizar_tipo_resultado(estadistico)
+    if estadistico not in climatologia.TIPOS_AGREGADOS:
+        raise ValueError(
+            "estadistico debe ser 'media' o 'mediana'. "
+            f"Recibido: {estadistico!r}"
+        )
+    funcion = "median" if estadistico == climatologia.TIPO_MEDIANA else "mean"
+    claves = [
+        "nivel",
+        "codigo_departamento",
+        "departamento",
+        "codigo_municipio",
+        "municipio",
+        "variable",
+        "mes",
+        "nombre_mes",
+    ]
+    agrupado = (
+        largo.groupby(claves, as_index=False, dropna=False)
+        .agg(
+            radiacion_w_m2=("radiacion_w_m2", funcion),
+            energia_kwh_m2_mes=("energia_kwh_m2_mes", funcion),
+            anio_desde=("anio", "min"),
+            anio_hasta=("anio", "max"),
+            n_anios=("anio", "nunique"),
+        )
+        .sort_values(claves)
+        .reset_index(drop=True)
+    )
+    agrupado["tipo_resultado"] = estadistico
+    agrupado["anio"] = pd.Series([pd.NA] * len(agrupado), dtype="Int16")
+    agrupado["periodo"] = (
+        f"{estadistico}_"
+        + agrupado["anio_desde"].astype(str)
+        + "_"
+        + agrupado["anio_hasta"].astype(str)
+    )
+    agrupado["columna_mes"] = agrupado["periodo"] + "_" + agrupado["nombre_mes"]
+    agrupado["raster"] = (
+        f"{estadistico} de " + agrupado["n_anios"].astype(str) + " raster(es)"
+    )
+    return agrupado
+
+
+def promediar_climatologia_administrativa(largo):
+    """Compatibilidad: media climatológica administrativa."""
+    return agregar_climatologia_administrativa(largo, climatologia.TIPO_MEDIA)
+
+
 def guardar_resumen_administrativo(
     tablas: list,
     destino: Path,
@@ -422,6 +484,7 @@ def guardar_resumen_administrativo(
     marca: str,
     formato: str,
     metrica: str,
+    tipo_resultado: str = "individual",
 ) -> dict[str, Path]:
     import pandas as pd
 
@@ -431,6 +494,10 @@ def guardar_resumen_administrativo(
     directorio.mkdir(parents=True, exist_ok=True)
     base = directorio / f"terraclimate_srad_{nivel}_{marca}"
     largo = pd.concat(tablas, ignore_index=True)
+    tipo = climatologia.normalizar_tipo_resultado(tipo_resultado)
+    es_agregado = tipo in climatologia.TIPOS_AGREGADOS
+    if es_agregado:
+        largo = agregar_climatologia_administrativa(largo, tipo)
     valor = METRICAS[metrica]["columna"]
     if formato == "columnas":
         ids = [
@@ -450,23 +517,29 @@ def guardar_resumen_administrativo(
         salida.insert(len(ids), "metrica", valor)
         salida.insert(len(ids) + 1, "unidad", METRICAS[metrica]["unidad"])
     else:
-        salida = largo[
-            [
-                "nivel",
-                "codigo_departamento",
-                "departamento",
-                "codigo_municipio",
-                "municipio",
-                "variable",
-                "anio",
-                "mes",
-                "nombre_mes",
-                "periodo",
-                "radiacion_w_m2",
-                "energia_kwh_m2_mes",
-                "raster",
-            ]
-        ].copy()
+        columnas_largas = [
+            "nivel",
+            "codigo_departamento",
+            "departamento",
+            "codigo_municipio",
+            "municipio",
+            "variable",
+            "anio",
+            "mes",
+            "nombre_mes",
+            "periodo",
+            "radiacion_w_m2",
+            "energia_kwh_m2_mes",
+            "raster",
+        ]
+        if es_agregado:
+            # Con el agregado el año concreto no aplica: manda el rango.
+            columnas_largas = (
+                columnas_largas[:7]
+                + ["tipo_resultado", "anio_desde", "anio_hasta", "n_anios"]
+                + columnas_largas[7:]
+            )
+        salida = largo[columnas_largas].copy()
         salida["unidad"] = METRICAS[metrica]["unidad"]
     csv = base.with_suffix(".csv")
     parquet = base.with_suffix(".parquet")
@@ -627,6 +700,7 @@ def guardar_analisis_adicional(
     formato: str,
     metrica: str,
     log,
+    plan_medias: list | None = None,
 ) -> dict[str, Path]:
     import numpy as np
     import pandas as pd
@@ -641,13 +715,25 @@ def guardar_analisis_adicional(
         gdf["energia_acumulada_kwh_m2"] = valores.sum(axis=1, min_count=1)
     else:
         gdf["radiacion_media_periodo_w_m2"] = valores.mean(axis=1)
-        factores = np.asarray(
-            [
-                24.0 * calendar.monthrange(p.anio, int(p.mes))[1] / 1000.0
-                for p in periodos
-            ],
-            dtype="float32",
-        )
+        if plan_medias:
+            # Un mes promediado usa los días medios de los años que promedia.
+            factores = np.asarray(
+                [
+                    24.0
+                    * climatologia.dias_promedio_del_mes(medida.mes, medida.anios)
+                    / 1000.0
+                    for medida in plan_medias
+                ],
+                dtype="float32",
+            )
+        else:
+            factores = np.asarray(
+                [
+                    24.0 * calendar.monthrange(p.anio, int(p.mes))[1] / 1000.0
+                    for p in periodos
+                ],
+                dtype="float32",
+            )
         matriz = valores.to_numpy(dtype="float32", copy=True)
         energia = np.nansum(matriz * factores, axis=1)
         energia[np.all(np.isnan(matriz), axis=1)] = np.nan
@@ -697,12 +783,25 @@ def guardar_analisis_adicional(
             var_name="_periodo",
             value_name=METRICAS[metrica]["columna"],
         )
-        mapa = {periodo.columna: periodo for periodo in periodos}
-        larga["anio"] = larga["_periodo"].map(lambda x: mapa[x].anio)
-        larga["mes"] = larga["_periodo"].map(lambda x: int(mapa[x].mes))
-        larga["nombre_mes"] = larga["_periodo"].map(
-            lambda x: NOMBRE_MES[mapa[x].mes]
+        # Sirve para 2024_enero y para media_1991_2024_enero por igual.
+        mapa = {
+            columna: climatologia.describir_columna(columna)
+            for columna in columnas_mes
+        }
+        larga["tipo_resultado"] = larga["_periodo"].map(
+            lambda x: mapa[x]["tipo_resultado"]
         )
+        larga["anio"] = pd.to_numeric(
+            larga["_periodo"].map(lambda x: mapa[x]["anio"]), errors="coerce"
+        ).astype("Int16")
+        if any(
+            d["tipo_resultado"] in climatologia.TIPOS_AGREGADOS
+            for d in mapa.values()
+        ):
+            larga["anio_desde"] = larga["_periodo"].map(lambda x: mapa[x]["anio_desde"])
+            larga["anio_hasta"] = larga["_periodo"].map(lambda x: mapa[x]["anio_hasta"])
+        larga["mes"] = larga["_periodo"].map(lambda x: mapa[x]["mes"])
+        larga["nombre_mes"] = larga["_periodo"].map(lambda x: mapa[x]["nombre_mes"])
         larga["unidad"] = METRICAS[metrica]["unidad"]
         larga = larga.drop(columns="_periodo")
         tabla_csv = larga[larga[METRICAS[metrica]["columna"]].notna()]
@@ -750,6 +849,7 @@ def procesar_archivo_adicional(
     cancelado,
     log,
     progreso,
+    tipo_resultado: str = "individual",
 ) -> dict[str, Path]:
     import geopandas as gpd
     import numpy as np
@@ -816,6 +916,23 @@ def procesar_archivo_adicional(
 
     if gdf.crs is None:
         gdf = gpd.GeoDataFrame(gdf, geometry="geometry", crs="EPSG:4326")
+
+    plan_medias = None
+    if climatologia.es_tipo_agregado(tipo_resultado):
+        etiqueta = (
+            "Mediana"
+            if climatologia.normalizar_tipo_resultado(tipo_resultado)
+            == climatologia.TIPO_MEDIANA
+            else "Media"
+        )
+        log(f"   {etiqueta} climatológica mensual sobre los valores extraídos…")
+        columnas_mes, plan_medias = climatologia.colapsar_dataframe(
+            gdf,
+            columnas_mes,
+            tipo_resultado=tipo_resultado,
+            log=log,
+        )
+
     return guardar_analisis_adicional(
         gdf,
         columnas_mes,
@@ -825,7 +942,137 @@ def procesar_archivo_adicional(
         formato,
         metrica,
         log,
+        plan_medias=plan_medias,
     )
+
+
+# ---------------------------------------------------------------------------
+# Motor headless (sin interfaz): reutiliza GeoTIFF ya descargados
+# ---------------------------------------------------------------------------
+def listar_rasters_existentes(
+    carpeta_base: str | Path,
+    anio_desde: int,
+    anio_hasta: int,
+    meses: set[str] | None = None,
+) -> list[tuple[Periodo, Path]]:
+    """Lista (periodo, ruta) de GeoTIFF srad presentes en la carpeta base."""
+    carpeta_base = Path(carpeta_base)
+    if meses is None:
+        meses = {numero for numero, _ in MESES}
+    encontrados: list[tuple[Periodo, Path]] = []
+    for anio in range(int(anio_desde), int(anio_hasta) + 1):
+        for mes in sorted(meses):
+            periodo = Periodo(anio, mes)
+            ruta = ruta_raster(carpeta_base, periodo)
+            if ruta.is_file():
+                encontrados.append((periodo, ruta))
+    return encontrados
+
+
+def procesar_radiacion_existente(
+    carpeta_base: str | Path,
+    *,
+    anio_desde: int,
+    anio_hasta: int,
+    meses: set[str] | None = None,
+    tipo_resultado: str = "individual",
+    nivel: str | None = "municipio",
+    formato: str = "columnas",
+    metrica: str = "wm2",
+    resumen_admin: bool = True,
+    ruta_archivo: str | Path | None = None,
+    modo_archivo: str = "hibrido",
+    cancelado=lambda: False,
+    log=print,
+    progreso=lambda _pct, _texto: None,
+) -> dict:
+    """Analiza rasters TerraClimate ya descargados (sin abrir la ventana).
+
+    Si ``resumen_admin`` y ``nivel`` están activos, calcula depto/municipio.
+    Si se entrega ``ruta_archivo``, corre puntos/polígonos/híbrido además.
+    """
+    carpeta_base = Path(carpeta_base)
+    rasters = listar_rasters_existentes(
+        carpeta_base, anio_desde, anio_hasta, meses
+    )
+    if not rasters:
+        raise FileNotFoundError(
+            "No hay GeoTIFF TerraClimate srad en el rango pedido.\n"
+            f"Base: {carpeta_base}\n"
+            f"Años: {anio_desde}–{anio_hasta}"
+        )
+    marca = datetime.now().strftime("%Y%m%d_%H%M%S")
+    tipo = climatologia.normalizar_tipo_resultado(tipo_resultado)
+    log(
+        f"Radiación srad · {len(rasters)} raster(es) · "
+        f"{rasters[0][0].etiqueta} … {rasters[-1][0].etiqueta} · "
+        f"resultado={tipo}"
+    )
+    salidas: dict[str, Path] = {}
+    if resumen_admin and nivel:
+        progreso(5, f"Cargando {nivel}…")
+        unidades = cargar_unidades_administrativas(nivel)
+        tablas = []
+        total = len(rasters)
+        for indice, (periodo, raster) in enumerate(rasters, start=1):
+            if cancelado():
+                raise InterruptedError("Proceso cancelado.")
+            progreso(
+                5 + int(60 * indice / max(total, 1)),
+                f"{nivel} {indice}/{total}: {periodo.etiqueta}",
+            )
+            log(f"[{indice}/{total}] {periodo.etiqueta} → {nivel}")
+            tablas.append(tabla_administrativa(unidades, nivel, raster, periodo))
+        productos = guardar_resumen_administrativo(
+            tablas,
+            carpeta_base,
+            nivel,
+            marca,
+            formato,
+            metrica,
+            tipo,
+        )
+        salidas.update({f"admin_{k}": v for k, v in productos.items()})
+        for nombre, ruta in productos.items():
+            log(f"   ✓ admin {nombre}: {ruta}")
+
+    if ruta_archivo is not None:
+        progreso(70, "Análisis de archivo adicional…")
+        productos = procesar_archivo_adicional(
+            Path(ruta_archivo),
+            modo_archivo,
+            nivel or "municipio",
+            rasters,
+            carpeta_base,
+            marca,
+            formato,
+            metrica,
+            cancelado,
+            log,
+            progreso,
+            tipo,
+        )
+        salidas.update({f"archivo_{k}": v for k, v in productos.items()})
+
+    metadatos = escribir_metadatos(
+        carpeta_base,
+        marca,
+        [p for p, _ in rasters],
+        metrica,
+        nivel or "no aplica",
+        resumen_admin and bool(nivel),
+        formato,
+        str(ruta_archivo) if ruta_archivo else None,
+        tipo,
+    )
+    salidas["metadatos"] = metadatos
+    progreso(100, "Radiación completada")
+    return {
+        "salidas": salidas,
+        "n_rasters": len(rasters),
+        "tipo_resultado": tipo,
+        "marca": marca,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -840,6 +1087,7 @@ def escribir_metadatos(
     resumen_admin: bool,
     formato: str,
     archivo_adicional: str | None,
+    tipo_resultado: str = "individual",
 ) -> Path:
     ruta = destino / f"LEAME_TERRACLIMATE_SRAD_{marca}.txt"
     primero = periodos[0].etiqueta if periodos else "sin periodos"
@@ -864,6 +1112,7 @@ Recorte:
 Resumen administrativo: {"sí" if resumen_admin else "no"}
 Nivel: {nivel if resumen_admin else "no aplica"}
 Formato tabular solicitado: meses en {formato}
+Tipo de resultado: {climatologia.etiqueta_tipo_resultado(tipo_resultado)}
 Métrica de las columnas anchas: {METRICAS[metrica]["etiqueta"]}
 Archivo adicional: {archivo_adicional or "no"}
 
@@ -886,7 +1135,7 @@ class VentanaRadiacionSolarTerraClimate:
         self.root.title(
             "Radiación solar TerraClimate — Observatorio · USPL / MADR"
         )
-        self.root.geometry("1010x910")
+        self.root.geometry("1010x900")
         self.root.minsize(900, 760)
         self.root.configure(bg=FONDO)
 
@@ -905,6 +1154,7 @@ class VentanaRadiacionSolarTerraClimate:
         self.var_admin = tk.BooleanVar(value=True)
         self.var_nivel = tk.StringVar(value="municipio")
         self.var_formato = tk.StringVar(value="columnas")
+        self.var_tipo_resultado = tk.StringVar(value="individual")
         self.var_archivo = tk.BooleanVar(value=False)
         self.var_ruta_archivo = tk.StringVar()
         self.var_modo = tk.StringVar(value="auto")
@@ -1099,6 +1349,40 @@ class VentanaRadiacionSolarTerraClimate:
                 "polígonos e híbrido se usa la métrica elegida para las columnas."
             ),
             style="Sub.TLabel",
+        ).pack(anchor="w", pady=(4, 0))
+
+        card_resultado = ttk.LabelFrame(
+            tab_analisis, text="  Tipo de resultado  ", padding=10
+        )
+        card_resultado.pack(fill=tk.X, pady=(0, 10))
+        ttk.Radiobutton(
+            card_resultado,
+            text="Conservar cada año y mes como un periodo independiente",
+            variable=self.var_tipo_resultado,
+            value="individual",
+        ).pack(anchor="w", pady=2)
+        ttk.Radiobutton(
+            card_resultado,
+            text="Media climatológica mensual (media_AAAA_AAAA_enero)",
+            variable=self.var_tipo_resultado,
+            value="media",
+        ).pack(anchor="w", pady=2)
+        ttk.Radiobutton(
+            card_resultado,
+            text="Mediana climatológica mensual (mediana_AAAA_AAAA_enero)",
+            variable=self.var_tipo_resultado,
+            value="mediana",
+        ).pack(anchor="w", pady=2)
+        ttk.Label(
+            card_resultado,
+            text=(
+                "Media o mediana se calculan sobre los valores ya extraídos "
+                "(todos los eneros del rango → una columna). No generan "
+                "GeoTIFF adicionales. Un solo tipo de resultado por corrida."
+            ),
+            style="Sub.TLabel",
+            wraplength=900,
+            justify=tk.LEFT,
         ).pack(anchor="w", pady=(4, 0))
 
         card_admin = ttk.LabelFrame(
@@ -1449,6 +1733,7 @@ class VentanaRadiacionSolarTerraClimate:
         formato = self.var_formato.get()
         metrica = self.var_metrica.get()
         modo = self.var_modo.get()
+        tipo_resultado = self.var_tipo_resultado.get()
         marca = datetime.now().strftime("%Y%m%d_%H%M%S")
 
         def trabajador() -> None:
@@ -1468,7 +1753,8 @@ class VentanaRadiacionSolarTerraClimate:
                         "log",
                         f"TerraClimate srad · {len(periodos)} periodo(s)\n"
                         f"Ventana Colombia: {bbox}\n"
-                        f"Métrica tabular: {METRICAS[metrica]['etiqueta']}",
+                        f"Métrica tabular: {METRICAS[metrica]['etiqueta']}\n"
+                        f"Tipo de resultado: {tipo_resultado}",
                     )
                 )
                 for indice, periodo in enumerate(periodos, start=1):
@@ -1563,6 +1849,7 @@ class VentanaRadiacionSolarTerraClimate:
                         marca,
                         formato,
                         metrica,
+                        tipo_resultado,
                     )
                     for nombre, ruta in productos_admin.items():
                         self.cola.put(("log", f"{nombre.upper()}: {ruta}"))
@@ -1593,6 +1880,7 @@ class VentanaRadiacionSolarTerraClimate:
                         lambda: self._cancelar,
                         log_archivo,
                         progreso_archivo,
+                        tipo_resultado,
                     )
                     for nombre, ruta in productos_archivo.items():
                         self.cola.put(("log", f"{nombre.upper()}: {ruta}"))
@@ -1606,6 +1894,7 @@ class VentanaRadiacionSolarTerraClimate:
                     resumen_admin,
                     formato,
                     str(ruta_archivo) if ruta_archivo else None,
+                    tipo_resultado,
                 )
                 self.cola.put(
                     (

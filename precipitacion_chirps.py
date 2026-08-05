@@ -26,6 +26,16 @@ Las salidas CSV/Excel se pueden generar con los meses como columnas
 (``2024_enero``, ``2024_febrero``…) o como filas
 (``anio``, ``mes``, ``nombre_mes``, ``precipitacion_mm``, ``unidad``),
 con los mismos nombres de columna que temperatura y radiación solar.
+
+Hay tres tipos de resultado, igual que en temperatura y radiación:
+  * periodos individuales: conserva cada año y mes seleccionado;
+  * media climatológica mensual: promedia todos los eneros del rango en
+    ``media_AAAA_AAAA_enero``, y así con cada mes;
+  * mediana climatológica mensual: mediana de todos los eneros del rango en
+    ``mediana_AAAA_AAAA_enero``, y así con cada mes.
+
+Ambos agregados se calculan sobre los valores ya extraídos (no generan
+GeoTIFF nuevos). Se elige uno u otro, no ambos a la vez.
 """
 
 from __future__ import annotations
@@ -65,6 +75,7 @@ except ImportError as exc:  # pragma: no cover
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
+import climatologia
 from observatorio_rutas import rutas_de_base
 
 # ---------------------------------------------------------------------------
@@ -428,11 +439,12 @@ def convertir_meses_a_filas(
     """
     columnas_mes = [
         c for c in columnas_precip
-        if c in df.columns and PATRON_COL_MES.match(str(c))
+        if c in df.columns and climatologia.es_columna_periodo(str(c))
     ]
     if not columnas_mes:
         raise ValueError(
-            "No hay columnas mensuales con formato AAAA_mes para convertir a filas."
+            "No hay columnas mensuales con formato AAAA_mes ni "
+            "media_AAAA_AAAA_mes para convertir a filas."
         )
 
     atributos = [
@@ -452,15 +464,26 @@ def convertir_meses_a_filas(
     )
 
     periodo = largo.pop("_periodo").astype(str)
-    partes = periodo.str.extract(PATRON_COL_MES)
-    largo["anio"] = pd.to_numeric(partes[0], errors="coerce").astype("Int16")
-    # mes = número y nombre_mes = nombre, igual que temperatura y radiación
-    largo["nombre_mes"] = partes[1].str.lower()
-    largo["mes"] = (
-        largo["nombre_mes"]
-        .map({nombre: int(numero) for numero, nombre in MESES_NOMBRE.items()})
-        .astype("Int8")
+    # Una sola descripción por nombre de columna: sirve para AAAA_mes y para
+    # media_AAAA_AAAA_mes (media climatológica), sin recorrer millones de filas.
+    descripciones = {
+        col: climatologia.describir_columna(col) for col in columnas_mes
+    }
+    largo["tipo_resultado"] = periodo.map(
+        lambda c: descripciones[c]["tipo_resultado"]
     )
+    largo["anio"] = pd.to_numeric(
+        periodo.map(lambda c: descripciones[c]["anio"]), errors="coerce"
+    ).astype("Int16")
+    largo["anio_desde"] = pd.to_numeric(
+        periodo.map(lambda c: descripciones[c]["anio_desde"]), errors="coerce"
+    ).astype("Int16")
+    largo["anio_hasta"] = pd.to_numeric(
+        periodo.map(lambda c: descripciones[c]["anio_hasta"]), errors="coerce"
+    ).astype("Int16")
+    # mes = número y nombre_mes = nombre, igual que temperatura y radiación
+    largo["nombre_mes"] = periodo.map(lambda c: descripciones[c]["nombre_mes"])
+    largo["mes"] = periodo.map(lambda c: descripciones[c]["mes"]).astype("Int8")
     largo["unidad"] = "mm"
     if "variable" not in largo.columns:  # puntos y predios: no pasan por admin
         largo["variable"] = "precipitacion"
@@ -487,9 +510,16 @@ def convertir_meses_a_filas(
     comunes = [c for c in COLUMNAS_ADMIN if c in atributos_salida]
     atributos_salida = comunes + [c for c in atributos_salida if c not in comunes]
 
+    hay_agregados = largo["tipo_resultado"].isin(
+        list(climatologia.TIPOS_AGREGADOS)
+    ).any()
+    columnas_periodo = ["tipo_resultado", "anio"]
+    if hay_agregados:
+        columnas_periodo += ["anio_desde", "anio_hasta"]
     return largo[
         atributos_salida
-        + ["anio", "mes", "nombre_mes", "precipitacion_mm", "unidad"]
+        + columnas_periodo
+        + ["mes", "nombre_mes", "precipitacion_mm", "unidad"]
     ]
 
 
@@ -1686,6 +1716,7 @@ def procesar_precipitacion(
     meses: set[str] | None = None,
     agregar_acumulado: bool = True,
     formato_meses: str = "columnas",
+    tipo_resultado: str = "individual",
     col_lat: str | None = None,
     col_lon: str | None = None,
     col_depto: str | None = None,
@@ -1700,6 +1731,10 @@ def procesar_precipitacion(
 
     modo: 'auto' | 'puntos' | 'poligonos' | 'hibrido'
     formato_meses: 'columnas' | 'filas' para las salidas CSV/Excel.
+    tipo_resultado: 'individual' conserva cada año y mes; 'media' o 'mediana'
+      entrega el agregado climatológico mensual (media_AAAA_AAAA_enero o
+      mediana_AAAA_AAAA_enero). No se generan GeoTIFF nuevos: se calcula sobre
+      los valores ya extraídos.
     n_workers: procesos en paralelo para muestreo de puntos (default ≈ CPU-1).
 
     Híbrido (bases de predios con coords incompletas):
@@ -1718,6 +1753,7 @@ def procesar_precipitacion(
             progreso(max(0, min(100, pct)), texto)
 
     t0 = time.time()
+    tipo_resultado = climatologia.normalizar_tipo_resultado(tipo_resultado)
     formato_meses = (formato_meses or "columnas").strip().lower()
     if formato_meses not in {"columnas", "filas"}:
         raise ValueError(
@@ -1791,7 +1827,18 @@ def procesar_precipitacion(
     columnas_precip: list[str] = []
     matriz: np.ndarray | None = None
     df_sin_match: pd.DataFrame | None = None
-    if not str(ruta_vector or "").strip():
+    ruta_vector_txt = str(ruta_vector or "").strip()
+    if ruta_vector_txt and (modo or "").strip().lower() in {"poligonos", "polígonos"}:
+        # En modo polígonos una tabla de predios nunca sirve: se manda a la capa
+        # DANE del nivel elegido en lugar de abortar la corrida.
+        if Path(ruta_vector_txt).suffix.lower() in {".xlsx", ".xlsm", ".xls", ".csv"}:
+            log(
+                "   ⚠ Modo polígonos con Excel/CSV indicado "
+                f"({Path(ruta_vector_txt).name}): se ignora y se usa la capa DANE "
+                f"de {nivel_admin}."
+            )
+            ruta_vector_txt = ""
+    if not ruta_vector_txt:
         # Sin capa propia: se analiza sobre la capa DANE incluida en config,
         # igual que en la herramienta de temperatura.
         ruta_vector = ruta_capa_nivel(nivel_admin)
@@ -1801,6 +1848,8 @@ def procesar_precipitacion(
                 f"{ruta_vector}"
             )
         log(f"Capa de análisis incluida ({nivel_admin}): {ruta_vector.name}")
+    else:
+        ruta_vector = ruta_vector_txt
     ruta_vector = Path(ruta_vector)
     ext_vector = ruta_vector.suffix.lower()
     es_tabla = ext_vector in {".xlsx", ".xlsm", ".xls", ".csv"}
@@ -1904,10 +1953,18 @@ def procesar_precipitacion(
             modo_efectivo = tipo_detectado
         else:
             if modo_efectivo == "poligonos" and tipo_detectado == "puntos":
-                raise ValueError(
-                    "Seleccionó modo polígonos pero el archivo contiene puntos. "
-                    "Use modo puntos/híbrido o un shapefile de municipios."
+                ruta_admin = ruta_capa_nivel(nivel_admin)
+                if not ruta_admin.exists():
+                    raise ValueError(
+                        "Seleccionó modo polígonos pero el archivo contiene puntos, "
+                        f"y no está la capa DANE incluida:\n{ruta_admin}\n"
+                        "Use modo puntos/híbrido o un shapefile de municipios."
+                    )
+                log(
+                    f"   ⚠ El archivo indicado ({ruta_vector.name}) contiene puntos: "
+                    f"se usa la capa DANE de {nivel_admin} ({ruta_admin.name})."
                 )
+                gdf, tipo_detectado = cargar_vector_o_excel(ruta_admin, log=log)
             if modo_efectivo == "puntos" and tipo_detectado == "poligonos":
                 log("   ⚠ Capa poligonal en modo puntos: se usará el centroide de cada polígono.")
                 gdf = _puntos_simples(gdf)
@@ -1980,6 +2037,32 @@ def procesar_precipitacion(
             # liberar matriz grande cuanto antes
             del matriz
             matriz = None
+
+    # ---- Media o mediana climatológica (opcional, sobre lo ya extraído) ----
+    if climatologia.es_tipo_agregado(tipo_resultado):
+        etiqueta = (
+            "mediana" if tipo_resultado == climatologia.TIPO_MEDIANA else "media"
+        )
+        _prog(86, f"Calculando {etiqueta} de los años de cada mes…")
+        log(f"\nTipo de resultado: {etiqueta} climatológica mensual")
+        if "prec_acum" in gdf.columns:
+            gdf = gdf.drop(columns=["prec_acum"])
+        columnas_precip = [c for c in columnas_precip if c != "prec_acum"]
+        columnas_precip, _plan = climatologia.colapsar_dataframe(
+            gdf,
+            columnas_precip,
+            tipo_resultado=tipo_resultado,
+            log=log,
+        )
+        if agregar_acumulado and columnas_precip:
+            log(
+                f"   Acumulado = suma de los meses con {etiqueta} "
+                "(año típico)."
+            )
+            gdf["prec_acum"] = gdf[columnas_precip].apply(
+                pd.to_numeric, errors="coerce"
+            ).sum(axis=1, min_count=1)
+            columnas_precip = columnas_precip + ["prec_acum"]
 
     # Orden de columnas
     attrs = [c for c in columnas_base if c in gdf.columns and c != "geometry"]
@@ -2067,7 +2150,7 @@ def procesar_precipitacion(
     if formato_meses == "filas":
         columnas_mes_tabla = [
             c for c in columnas_precip
-            if c in df_tabla_ancha.columns and PATRON_COL_MES.match(str(c))
+            if c in df_tabla_ancha.columns and climatologia.es_columna_periodo(str(c))
         ]
         atributos_largos = [
             c for c in df_tabla_ancha.columns
@@ -2181,7 +2264,8 @@ def procesar_precipitacion(
     log("\n" + "=" * 70)
     log(
         f"PROCESO COMPLETADO en {segundos}s ({segundos / 60:.1f} min) · "
-        f"{n_pts:,} registros · {len(columnas_precip)} col. precip · modo={modo_efectivo}"
+        f"{n_pts:,} registros · {len(columnas_precip)} col. precip · "
+        f"modo={modo_efectivo} · resultado={tipo_resultado}"
     )
     log(f"Archivo principal GPKG: {gpkg_path}")
     if "parquet" in productos:
@@ -2199,6 +2283,7 @@ def procesar_precipitacion(
         "gpkg": gpkg_path,
         "n_workers": n_workers,
         "formato_meses": formato_meses,
+        "tipo_resultado": tipo_resultado,
     }
 
 
@@ -2210,8 +2295,8 @@ class VentanaPrecipitacionChirps:
     def __init__(self) -> None:
         self.root = tk.Tk()
         self.root.title("Precipitación CHIRPS — Observatorio · USPL / MADR")
-        self.root.geometry("960x880")
-        self.root.minsize(860, 740)
+        self.root.geometry("1010x900")
+        self.root.minsize(900, 760)
         self.root.configure(bg=FONDO)
 
         self.cola: queue.Queue = queue.Queue()
@@ -2225,6 +2310,7 @@ class VentanaPrecipitacionChirps:
         self.var_modo = tk.StringVar(value="auto")
         self.var_nivel = tk.StringVar(value="Municipio")
         self.var_acumulado = tk.BooleanVar(value=True)
+        self.var_tipo_resultado = tk.StringVar(value="individual")
         self.var_formato_meses = tk.StringVar(value="columnas")
         self.var_anio_desde = tk.StringVar(value="")
         self.var_anio_hasta = tk.StringVar(value="")
@@ -2234,10 +2320,18 @@ class VentanaPrecipitacionChirps:
             num: tk.BooleanVar(value=True) for num in MESES_NOMBRE
         }
 
+        # La salida siempre acompaña a la carpeta base, igual que en
+        # temperatura y radiación solar: <base>/estadisticas.
+        self.var_raster.trace_add("write", self._sincronizar_salida)
+
         # Rutas de ejemplo conocidas del usuario
-        raster_hint = Path(r"D:\min noviembre\codigo chips raster")
-        if raster_hint.is_dir():
-            self.var_raster.set(str(raster_hint))
+        for candidata in (
+            Path(r"D:\min noviembre\codigo chips raster\tif precipitacion"),
+            Path(r"D:\min noviembre\codigo chips raster"),
+        ):
+            if candidata.is_dir():
+                self.var_raster.set(str(candidata))
+                break
         if RUTA_MUNICIPAL_PRECALC_DEFAULT.exists():
             self.var_municipal_precalc.set(str(RUTA_MUNICIPAL_PRECALC_DEFAULT))
         predios_hint = Path(
@@ -2256,8 +2350,7 @@ class VentanaPrecipitacionChirps:
             if puntos_hint.exists():
                 self.var_vector.set(str(puntos_hint))
                 self.var_modo.set("puntos")
-        salida_hint = Path(r"E:\MINISTERIO 2026\JULIO\INUNDACIONES\RESULTADOS_PRECIPITACION")
-        self.var_salida.set(str(salida_hint))
+        self._sincronizar_salida()
 
         self._configurar_estilos()
         self._construir_ui()
@@ -2327,12 +2420,15 @@ class VentanaPrecipitacionChirps:
         enc.pack(fill=tk.X)
         tk.Label(
             enc,
-            text="Precipitación CHIRPS (mensual y acumulada)",
+            text="Precipitación · CHIRPS 2.0",
             bg=BLANCO, fg=AZUL_OSCURO, font=("Segoe UI", 14, "bold"), anchor="w",
         ).pack(fill=tk.X)
         tk.Label(
             enc,
-            text="Observatorio · Unidad de Seguimiento de Precios de la Leche · MADR",
+            text=(
+                "Departamento · Municipio · Puntos y predios híbridos · "
+                "Colombia · Observatorio USPL / MADR"
+            ),
             bg=BLANCO, fg=TEXTO_SUAVE, font=("Segoe UI", 9), anchor="w",
         ).pack(fill=tk.X)
 
@@ -2342,67 +2438,90 @@ class VentanaPrecipitacionChirps:
         ttk.Label(
             cuerpo,
             text=(
-                "Extrae precipitación de rasters CHIRPS mensuales sobre:\n"
-                "• Polígonos municipales/departamentales (promedio por zona), o\n"
-                "• Puntos (shapefile/GPKG o Excel/CSV con latitud y longitud), o\n"
-                "• Híbrido (recomendado para BASE_PREDIOS): punto si hay lat/lon; "
-                "si no, valor del municipio (reutiliza un cálculo municipal previo).\n"
-                "Salida: GeoPackage + Parquet. CSV/Excel solo si caben en límites."
+                "Elija una sola carpeta base: los .tif se leen de "
+                "«rasters_colombia» y las tablas se escriben en «estadisticas». "
+                "Los meses que falten se descargan solos. Puede analizar por "
+                "departamento o municipio con las capas incluidas, o sobre sus "
+                "propios puntos, polígonos o base de predios."
             ),
             style="Sub.TLabel",
+            wraplength=960,
             justify=tk.LEFT,
-        ).pack(anchor="w", pady=(0, 10))
+        ).pack(anchor="w", pady=(0, 9))
+
+        cuaderno = ttk.Notebook(cuerpo)
+        cuaderno.pack(fill=tk.BOTH, expand=True)
+        tab_datos = ttk.Frame(cuaderno, padding=10)
+        tab_analisis = ttk.Frame(cuaderno, padding=10)
+        cuaderno.add(tab_datos, text="  Carpetas, años y meses  ")
+        cuaderno.add(tab_analisis, text="  Nivel y salida  ")
 
         # --- Rutas ---
-        card_rutas = ttk.LabelFrame(cuerpo, text="  Rutas de trabajo  ", padding=12)
-        card_rutas.pack(fill=tk.X, pady=(0, 10))
+        card_rutas = ttk.LabelFrame(
+            tab_datos, text="  Carpeta base de precipitación  ", padding=10,
+        )
+        card_rutas.pack(fill=tk.X)
         self._fila_ruta(
-            card_rutas, "Carpeta base de precipitación:", self.var_raster,
+            card_rutas, "Carpeta base:", self.var_raster,
             self._elegir_carpeta_raster, 0,
         )
-        self._fila_ruta(
-            card_rutas, "Puntos / polígonos / Excel predios:", self.var_vector,
-            self._elegir_vector, 1,
-        )
         ttk.Label(
             card_rutas,
             text=(
-                "Opcional: déjelo vacío para analizar por departamento o "
-                "municipio con las capas DANE incluidas en config/shapefile."
+                "Los GeoTIFF se leen de «rasters_colombia» y los resultados se "
+                "escriben en «estadisticas», dentro de esta misma carpeta."
             ),
             style="Sub.TLabel",
-        ).grid(row=2, column=1, columnspan=2, sticky="w", pady=(0, 4))
-        self._fila_ruta(
-            card_rutas, "Municipal YA calculado (híbrido):", self.var_municipal_precalc,
-            self._elegir_municipal_precalc, 3,
+            wraplength=880,
+        ).grid(row=1, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        self.lbl_carpetas = ttk.Label(
+            card_rutas, text="", style="Sub.TLabel", wraplength=880,
+            justify=tk.LEFT,
         )
+        self.lbl_carpetas.grid(row=2, column=0, columnspan=3, sticky="w")
         ttk.Checkbutton(
             card_rutas,
-            text=(
-                "Descargar automáticamente los meses que falten (CHIRPS 2.0) "
-                "en rasters_colombia"
-            ),
+            text="Descargar automáticamente los meses que falten (CHIRPS 2.0)",
             variable=self.var_descargar,
-        ).grid(row=5, column=0, columnspan=3, sticky="w", pady=(6, 0))
-        self._fila_ruta(
-            card_rutas, "Carpeta o archivo base de salida:", self.var_salida,
-            self._elegir_salida, 4,
+        ).grid(row=3, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+        card_tiempo = ttk.LabelFrame(tab_datos, text="  Años  ", padding=10)
+        card_tiempo.pack(fill=tk.X, pady=(10, 0))
+        fila_a = ttk.Frame(card_tiempo)
+        fila_a.pack(fill=tk.X)
+        ttk.Label(fila_a, text="Desde:").pack(side=tk.LEFT)
+        ttk.Entry(fila_a, textvariable=self.var_anio_desde, width=8).pack(
+            side=tk.LEFT, padx=(5, 12),
+        )
+        ttk.Label(fila_a, text="Hasta:").pack(side=tk.LEFT)
+        ttk.Entry(fila_a, textvariable=self.var_anio_hasta, width=8).pack(
+            side=tk.LEFT, padx=(5, 12),
         )
         ttk.Label(
-            card_rutas,
-            text=(
-                "El «municipal ya calculado» es una salida previa por municipios "
-                "(Excel/Parquet con columnas 2024_marzo, 1991_enero…). Si se indica, "
-                "las filas sin lat/lon toman ese valor sin recalcular estadística zonal."
-            ),
+            fila_a, text="Vacío = todos los años que haya en la carpeta.",
             style="Sub.TLabel",
-            wraplength=760,
-            justify=tk.LEFT,
-        ).grid(row=5, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        ).pack(side=tk.LEFT)
+
+        card_meses = ttk.LabelFrame(tab_datos, text="  Meses  ", padding=10)
+        card_meses.pack(fill=tk.X, pady=(10, 0))
+        ttk.Checkbutton(
+            card_meses,
+            text="Todos los meses",
+            variable=self.var_todos_meses,
+            command=self._toggle_meses,
+        ).pack(anchor="w", pady=(0, 5))
+        rejilla = ttk.Frame(card_meses)
+        rejilla.pack(fill=tk.X)
+        for i, (num, nombre) in enumerate(MESES_NOMBRE.items()):
+            ttk.Checkbutton(
+                rejilla, text=nombre.capitalize(), variable=self.vars_meses[num],
+            ).grid(row=i // 4, column=i % 4, sticky="w", padx=8, pady=2)
 
         # --- Modo ---
-        card_modo = ttk.LabelFrame(cuerpo, text="  Tipo de análisis  ", padding=12)
-        card_modo.pack(fill=tk.X, pady=(0, 10))
+        card_modo = ttk.LabelFrame(
+            tab_analisis, text="  Ejecución independiente  ", padding=10,
+        )
+        card_modo.pack(fill=tk.X)
         fila_m = ttk.Frame(card_modo)
         fila_m.pack(fill=tk.X)
         for texto, valor in (
@@ -2421,34 +2540,102 @@ class VentanaPrecipitacionChirps:
         ttk.Label(self.frame_nivel, text="Nivel admin (solo polígonos):").pack(side=tk.LEFT)
         ttk.Radiobutton(
             self.frame_nivel, text="Municipio (1.121)", variable=self.var_nivel,
-            value="Municipio",
+            value="Municipio", command=self._actualizar_visibilidad_nivel,
         ).pack(side=tk.LEFT, padx=(12, 8))
         ttk.Radiobutton(
             self.frame_nivel, text="Departamento (33)", variable=self.var_nivel,
-            value="Departamento",
+            value="Departamento", command=self._actualizar_visibilidad_nivel,
         ).pack(side=tk.LEFT)
         ttk.Label(
             card_modo,
             text=(
-                "Sin archivo de puntos/polígonos se usa la capa DANE incluida "
-                "del nivel elegido; el shapefile municipal del respaldo híbrido "
-                "también sale de config/shapefile."
+                "En modo polígonos se usa siempre la capa DANE incluida del "
+                "nivel elegido, igual que en temperatura y radiación solar."
             ),
             style="Sub.TLabel",
             wraplength=880,
         ).pack(anchor="w", pady=(6, 0))
-        ttk.Checkbutton(
-            card_modo,
-            text="Agregar columna de precipitación acumulada (suma de los meses procesados)",
-            variable=self.var_acumulado,
-        ).pack(anchor="w", pady=(10, 0))
+        self.lbl_capa_nivel = ttk.Label(
+            card_modo, text="", style="Sub.TLabel", wraplength=880,
+        )
+        self.lbl_capa_nivel.pack(anchor="w")
 
-        fila_formato = ttk.Frame(card_modo)
-        fila_formato.pack(fill=tk.X, pady=(10, 0))
-        ttk.Label(fila_formato, text="Formato de CSV/Excel:").pack(side=tk.LEFT)
+        card_archivo = ttk.LabelFrame(
+            tab_analisis, text="  Archivo propio de puntos, polígonos o predios  ",
+            padding=10,
+        )
+        card_archivo.pack(fill=tk.X, pady=(10, 0))
+        self.entry_vector, self.btn_vector = self._fila_ruta(
+            card_archivo, "Puntos / polígonos / Excel:", self.var_vector,
+            self._elegir_vector, 0,
+        )
+        self._fila_ruta(
+            card_archivo, "Municipal ya calculado:", self.var_municipal_precalc,
+            self._elegir_municipal_precalc, 1,
+        )
+        ttk.Label(
+            card_archivo,
+            text=(
+                "Solo es obligatorio en los modos Puntos e Híbrido. El "
+                "«municipal ya calculado» es una salida previa por municipios "
+                "(columnas 2024_marzo, 1991_enero…): si se indica, las filas sin "
+                "coordenadas toman ese valor sin recalcular la estadística zonal."
+            ),
+            style="Sub.TLabel",
+            wraplength=880,
+            justify=tk.LEFT,
+        ).grid(row=2, column=0, columnspan=3, sticky="w", pady=(6, 0))
+
+        card_resultado = ttk.LabelFrame(
+            tab_analisis, text="  Tipo de resultado  ", padding=10,
+        )
+        card_resultado.pack(fill=tk.X, pady=(10, 0))
+        ttk.Radiobutton(
+            card_resultado,
+            text="Conservar cada año y mes como un periodo independiente",
+            variable=self.var_tipo_resultado,
+            value="individual",
+        ).pack(anchor="w", pady=2)
+        ttk.Radiobutton(
+            card_resultado,
+            text="Media climatológica mensual (media_AAAA_AAAA_enero)",
+            variable=self.var_tipo_resultado,
+            value="media",
+        ).pack(anchor="w", pady=2)
+        ttk.Radiobutton(
+            card_resultado,
+            text="Mediana climatológica mensual (mediana_AAAA_AAAA_enero)",
+            variable=self.var_tipo_resultado,
+            value="mediana",
+        ).pack(anchor="w", pady=2)
+        ttk.Label(
+            card_resultado,
+            text=(
+                "Media o mediana se calculan sobre los valores ya extraídos "
+                "(todos los eneros del rango → una columna, etc.). No generan "
+                "GeoTIFF nuevos. Elija un solo tipo de resultado por corrida."
+            ),
+            style="Sub.TLabel",
+            wraplength=880,
+            justify=tk.LEFT,
+        ).pack(anchor="w", pady=(6, 0))
+
+        card_formato = ttk.LabelFrame(
+            tab_analisis, text="  Formato de las tablas  ", padding=10,
+        )
+        card_formato.pack(fill=tk.X, pady=(10, 0))
+        ttk.Checkbutton(
+            card_formato,
+            text="Agregar columna de precipitación acumulada (suma de los meses)",
+            variable=self.var_acumulado,
+        ).pack(anchor="w")
+
+        fila_formato = ttk.Frame(card_formato)
+        fila_formato.pack(fill=tk.X, pady=(8, 0))
+        ttk.Label(fila_formato, text="CSV/Excel:").pack(side=tk.LEFT)
         ttk.Radiobutton(
             fila_formato,
-            text="Columnas (2024_enero, 2024_febrero…)",
+            text="Columnas (una columna por mes)",
             variable=self.var_formato_meses,
             value="columnas",
         ).pack(side=tk.LEFT, padx=(12, 10))
@@ -2459,70 +2646,31 @@ class VentanaPrecipitacionChirps:
             value="filas",
         ).pack(side=tk.LEFT)
         ttk.Label(
-            card_modo,
+            card_formato,
             text=(
-                "La elección aplica a CSV/Excel. El GeoPackage y el Parquet se "
-                "conservan con meses en columnas para rendimiento y reutilización. "
-                "En formato filas, prec_acum no se repite en cada mes."
+                "Aplica a CSV y Excel. El GeoPackage y el Parquet conservan los "
+                "meses en columnas por rendimiento."
             ),
             style="Sub.TLabel",
+            wraplength=880,
         ).pack(anchor="w", pady=(4, 0))
 
-        ttk.Label(
-            card_modo,
-            text=(
-                "Híbrido: conserva TODAS las filas del Excel. fuente_precip = "
-                "punto | municipio | municipio_rescate | sin_dato · "
-                "match_municipio = exacto | similitud | sin_match.\n"
-                "Las filas sin lat/lon no llevan geometría (sí llevan los valores del "
-                "municipio); los meses que el archivo municipal no cubra quedan vacíos."
-            ),
-            style="Sub.TLabel",
-        ).pack(anchor="w", pady=(6, 0))
-
-        fila_w = ttk.Frame(card_modo)
-        fila_w.pack(fill=tk.X, pady=(10, 0))
-        ttk.Label(fila_w, text="Procesos en paralelo (meses a la vez):").pack(side=tk.LEFT)
-        ttk.Entry(fila_w, textvariable=self.var_workers, width=6).pack(side=tk.LEFT, padx=(8, 8))
+        fila_w = ttk.Frame(card_formato)
+        fila_w.pack(fill=tk.X, pady=(8, 0))
+        ttk.Label(fila_w, text="Procesos en paralelo:").pack(side=tk.LEFT)
+        ttk.Entry(fila_w, textvariable=self.var_workers, width=6).pack(
+            side=tk.LEFT, padx=(8, 8),
+        )
         ttk.Label(
             fila_w,
-            text=f"(recomendado 8–{max(1, (os.cpu_count() or 4) - 1)} en este PC; "
-                 f"CPU detectadas: {os.cpu_count() or '?'})",
+            text=f"Recomendado 8–{max(1, (os.cpu_count() or 4) - 1)} · "
+                 f"CPU detectadas: {os.cpu_count() or '?'}",
             style="Sub.TLabel",
         ).pack(side=tk.LEFT)
-
-        # --- Filtro temporal ---
-        card_tiempo = ttk.LabelFrame(cuerpo, text="  Filtro temporal (opcional)  ", padding=12)
-        card_tiempo.pack(fill=tk.X, pady=(0, 10))
-        fila_a = ttk.Frame(card_tiempo)
-        fila_a.pack(fill=tk.X)
-        ttk.Label(fila_a, text="Año desde:").pack(side=tk.LEFT)
-        ttk.Entry(fila_a, textvariable=self.var_anio_desde, width=8).pack(side=tk.LEFT, padx=(6, 16))
-        ttk.Label(fila_a, text="Año hasta:").pack(side=tk.LEFT)
-        ttk.Entry(fila_a, textvariable=self.var_anio_hasta, width=8).pack(side=tk.LEFT, padx=(6, 16))
-        ttk.Label(
-            fila_a, text="(vacío = todos los años encontrados en la carpeta)",
-            style="Sub.TLabel",
-        ).pack(side=tk.LEFT)
-
-        fila_mes_head = ttk.Frame(card_tiempo)
-        fila_mes_head.pack(fill=tk.X, pady=(8, 4))
-        ttk.Checkbutton(
-            fila_mes_head,
-            text="Todos los meses",
-            variable=self.var_todos_meses,
-            command=self._toggle_meses,
-        ).pack(side=tk.LEFT)
-        rejilla = ttk.Frame(card_tiempo)
-        rejilla.pack(fill=tk.X)
-        for i, (num, nombre) in enumerate(MESES_NOMBRE.items()):
-            ttk.Checkbutton(
-                rejilla, text=nombre.capitalize(), variable=self.vars_meses[num],
-            ).grid(row=i // 6, column=i % 6, sticky="w", padx=6, pady=2)
 
         # --- Acciones ---
         acciones = ttk.Frame(cuerpo)
-        acciones.pack(fill=tk.X, pady=(4, 8))
+        acciones.pack(fill=tk.X, pady=(10, 6))
         self.btn_ejecutar = ttk.Button(
             acciones, text="Iniciar extracción", style="Primary.TButton",
             command=self._iniciar,
@@ -2541,36 +2689,52 @@ class VentanaPrecipitacionChirps:
         self.lbl_estado.pack(anchor="w")
 
         self.log_box = scrolledtext.ScrolledText(
-            cuerpo, height=14, font=("Cascadia Mono", 9),
+            cuerpo, height=9, font=("Cascadia Mono", 9),
             bg="#10212F", fg="#D7E3EC", insertbackground="white",
             relief=tk.FLAT, wrap=tk.WORD,
         )
-        self.log_box.pack(fill=tk.BOTH, expand=True, pady=(8, 0))
+        self.log_box.pack(fill=tk.BOTH, expand=True, pady=(7, 0))
         self._log_ui(
-            "Bienvenido. Seleccione la carpeta de rasters CHIRPS y el archivo de análisis.\n"
-            "Para BASE_PREDIOS_2C (coords incompletas): modo HÍBRIDO — punto si hay "
-            "lat/lon; si no, el valor del municipio.\n"
-            "Columnas esperadas en Excel: CODIGO_SIT, DEPARTAMENTO, MUNICIPIO, "
-            "LATITUD, LONGITUD.\n"
-            "Si indica un resultado municipal ya calculado, el fallback es inmediato "
-            "(no se recalcula la estadística zonal).\n"
+            "Seleccione la carpeta base de precipitación, por ejemplo\n"
+            "D:\\min noviembre\\codigo chips raster\\tif precipitacion\n"
+            "Para una base de predios con coordenadas incompletas use el modo "
+            "Híbrido: punto si hay lat/lon; si no, el valor del municipio."
         )
         self._actualizar_visibilidad_nivel()
+        self._sincronizar_salida()
         self._toggle_meses()
 
-    def _fila_ruta(self, parent, etiqueta, variable, comando, fila: int) -> None:
+    def _fila_ruta(self, parent, etiqueta, variable, comando, fila: int) -> tuple:
         ttk.Label(parent, text=etiqueta).grid(row=fila, column=0, sticky="w", pady=4)
-        ttk.Entry(parent, textvariable=variable, width=72).grid(
-            row=fila, column=1, sticky="ew", padx=8, pady=4,
+        entrada = ttk.Entry(parent, textvariable=variable, width=72)
+        entrada.grid(row=fila, column=1, sticky="ew", padx=8, pady=4)
+        boton = ttk.Button(
+            parent, text="Examinar…", style="Secondary.TButton", command=comando,
         )
-        ttk.Button(parent, text="Examinar…", style="Secondary.TButton", command=comando).grid(
-            row=fila, column=2, pady=4,
-        )
+        boton.grid(row=fila, column=2, pady=4)
         parent.columnconfigure(1, weight=1)
+        return entrada, boton
 
     def _actualizar_visibilidad_nivel(self) -> None:
-        # El nivel admin solo aplica a polígonos; se deja visible como referencia
-        pass
+        # En polígonos el análisis va siempre sobre la capa DANE del nivel
+        # elegido: el archivo propio se bloquea para que no confunda.
+        es_poligonos = self.var_modo.get() == "poligonos"
+        estado = tk.DISABLED if es_poligonos else tk.NORMAL
+        for widget in (
+            getattr(self, "entry_vector", None), getattr(self, "btn_vector", None),
+        ):
+            if widget is not None:
+                widget.configure(state=estado)
+        etiqueta = getattr(self, "lbl_capa_nivel", None)
+        if etiqueta is not None:
+            if es_poligonos:
+                capa = ruta_capa_nivel(self.var_nivel.get())
+                etiqueta.configure(
+                    text=f"Capa que se usará: config/shapefile/{capa.name}"
+                    + ("" if capa.exists() else "  ← ¡no se encontró el archivo!")
+                )
+            else:
+                etiqueta.configure(text="")
 
     def _toggle_meses(self) -> None:
         estado = tk.DISABLED if self.var_todos_meses.get() else tk.NORMAL
@@ -2579,14 +2743,25 @@ class VentanaPrecipitacionChirps:
             if self.var_todos_meses.get():
                 var.set(True)
 
+    def _sincronizar_salida(self, *_args) -> None:
+        """Los resultados van a «estadisticas» dentro de la carpeta base."""
+        base = self.var_raster.get().strip()
+        if not base:
+            return
+        rasters, estadisticas = rutas_de_base(base)
+        self.var_salida.set(str(estadisticas))
+        etiqueta = getattr(self, "lbl_carpetas", None)
+        if etiqueta is not None:
+            etiqueta.configure(
+                text=f"GeoTIFF: {rasters}\nResultados: {estadisticas}"
+            )
+
     def _elegir_carpeta_raster(self) -> None:
         ruta = filedialog.askdirectory(
             title="Carpeta base de precipitación (contiene rasters_colombia)"
         )
         if ruta:
             self.var_raster.set(ruta)
-            _, estadisticas = rutas_de_base(ruta)
-            self.var_salida.set(str(estadisticas))
 
     def _elegir_vector(self) -> None:
         ruta = filedialog.askopenfilename(
@@ -2623,11 +2798,6 @@ class VentanaPrecipitacionChirps:
         )
         if ruta:
             self.var_municipal_precalc.set(ruta)
-
-    def _elegir_salida(self) -> None:
-        ruta = filedialog.askdirectory(title="Carpeta de salida de resultados")
-        if ruta:
-            self.var_salida.set(ruta)
 
     def _abrir_salida(self) -> None:
         ruta = self.var_salida.get().strip()
@@ -2711,9 +2881,32 @@ class VentanaPrecipitacionChirps:
         raster = self.var_raster.get().strip()
         vector = self.var_vector.get().strip()
         salida = self.var_salida.get().strip()
+        if self.var_modo.get() == "poligonos":
+            # El análisis por municipio/departamento va sobre la capa DANE del
+            # nivel elegido; un archivo propio que quedó en el campo se descarta.
+            capa_nivel = ruta_capa_nivel(self.var_nivel.get())
+            if not capa_nivel.exists():
+                messagebox.showerror(
+                    "Capa administrativa",
+                    "No se encontró la capa incluida para "
+                    f"{self.var_nivel.get()}:\n{capa_nivel}",
+                )
+                return
+            if vector:
+                self._log_ui(
+                    f"Modo polígonos: se ignora «{Path(vector).name}» y se usa "
+                    f"{capa_nivel.name}."
+                )
+            vector = ""
         if not raster or not Path(raster).is_dir():
             messagebox.showerror("Ruta", "Seleccione una carpeta válida de rasters CHIRPS.")
             return
+        # Los resultados van siempre a «estadisticas» dentro de la carpeta base,
+        # como en temperatura y radiación solar.
+        carpeta_rasters, carpeta_estadisticas = rutas_de_base(raster)
+        salida = str(carpeta_estadisticas)
+        self.var_salida.set(salida)
+        self._log_ui(f"GeoTIFF: {carpeta_rasters}\nResultados: {salida}")
         if vector and not Path(vector).is_file():
             messagebox.showerror("Ruta", "No existe el archivo de puntos/polígonos indicado.")
             return
@@ -2786,6 +2979,7 @@ class VentanaPrecipitacionChirps:
             meses=meses,
             agregar_acumulado=self.var_acumulado.get(),
             formato_meses=self.var_formato_meses.get(),
+            tipo_resultado=self.var_tipo_resultado.get(),
             ruta_municipios=ruta_mpio,
             ruta_municipal_precalc=ruta_precalc,
             n_workers=n_workers,

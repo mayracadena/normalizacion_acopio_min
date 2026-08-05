@@ -237,6 +237,7 @@ class GestorLogs:
         self.estadisticas = {
             'archivos_totales': 0,
             'archivos_procesados': 0,
+            'archivos_sin_compras': 0,
             'archivos_descartados': 0,
             'archivos_descartados_correccion': 0,
             'registros_totales_leidos': 0,
@@ -1408,8 +1409,9 @@ class ProcesadorArchivos:
     def verificar_hoja_requerida(self, filepath: str) -> Tuple[bool, str]:
         """Verifica si el archivo contiene la hoja requerida"""
         try:
-            xls = pd.ExcelFile(filepath)
-            hojas = xls.sheet_names
+            # Cerrar explícitamente el libro evita que quede bloqueado en Windows.
+            with pd.ExcelFile(filepath) as xls:
+                hojas = list(xls.sheet_names)
 
             def normalizar_nombre_hoja(nombre: str) -> str:
                 nombre = NormalizadorTexto.eliminar_acentos(str(nombre))
@@ -1506,6 +1508,7 @@ class ProcesadorArchivos:
             'errores_nit_comprador': 0,
             'nit_proveedor_completados': 0,
             'dataframe': None,
+            'es_reporte_sin_compras': False,
             'tipo_relacion': tipo_relacion  # Nueva información
         }
         
@@ -1526,6 +1529,14 @@ class ProcesadorArchivos:
                 dtype=str,
                 na_values=[''],
                 keep_default_na=False
+            )
+
+            # Una plantilla sin registros puede ser un reporte válido de cero
+            # compras. Se distingue de un archivo con filas incompletas: aquí no
+            # debe existir ninguna celda con contenido (se ignoran espacios).
+            archivo_sin_registros = df_pandas.empty or not any(
+                not pd.isna(valor) and str(valor).strip()
+                for valor in df_pandas.to_numpy().ravel()
             )
             
             # Eliminar filas completamente vacías
@@ -1549,15 +1560,9 @@ class ProcesadorArchivos:
             if columnas_antes > columnas_despues:
                 self.gestor_logs.logger.info(f"   • Columnas sin nombre eliminadas: {columnas_antes - columnas_despues}")
 
-            if df_pandas.empty:
-                resultado['errores_conversion_numerica'].append({
-                    'tipo': 'ARCHIVO_VACIO',
-                    'mensaje': 'El archivo no contiene datos'
-                })
-                return resultado
-            
-            resultado['registros_leidos'] = len(df_pandas)
-            self.gestor_logs.incrementar_contador('registros_totales_leidos', len(df_pandas))
+            if not archivo_sin_registros:
+                resultado['registros_leidos'] = len(df_pandas)
+                self.gestor_logs.incrementar_contador('registros_totales_leidos', len(df_pandas))
 
             # 2.5 Normalizar nombres de columnas (eliminar espacios al inicio/final)
             df_pandas.columns = df_pandas.columns.str.strip()
@@ -1603,6 +1608,31 @@ class ProcesadorArchivos:
                     f"   ⚠ Columnas duplicadas consolidadas: {detalle_dup}"
                 )
 
+            # Para un reporte realmente vacío se exige la estructura completa.
+            # Solo entonces se crea una fila técnica que permite conservar la
+            # evidencia del reporte sin inventar datos de compra.
+            if archivo_sin_registros:
+                columnas_faltantes_formato = [
+                    col for col in self.config.COLUMNAS_ESPERADAS
+                    if col not in df_pandas.columns
+                ]
+                if columnas_faltantes_formato:
+                    resultado['errores_conversion_numerica'].append({
+                        'tipo': 'COLUMNAS_FORMATO_FALTANTES_ARCHIVO_VACIO',
+                        'mensaje': (
+                            'El archivo está vacío y no tiene todas las columnas del formato: '
+                            + ', '.join(columnas_faltantes_formato)
+                        )
+                    })
+                    return resultado
+
+                fila_control = {col: '' for col in df_pandas.columns}
+                fila_control['COMPROBANTE DE PAGO'] = '0'
+                fila_control['NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA'] = self.config.NIT_SIN_PROVEEDOR
+                fila_control['NÚMERO TOTAL DE LITROS COMPRADOS'] = '0'
+                df_pandas = pd.DataFrame([fila_control], columns=df_pandas.columns)
+                resultado['es_reporte_sin_compras'] = True
+
             # 3. Convertir a Polars
             try:
                 df = pl.from_pandas(df_pandas)
@@ -1636,24 +1666,58 @@ class ProcesadorArchivos:
             df, nit_completados = self._completar_nit_proveedor_desde_tipo_planta(df, filename)
             resultado['nit_proveedor_completados'] = nit_completados
             
-            # 6. Normalizar fechas
-            df, errores_fechas = self._normalizar_fechas(df, filename)
-            resultado['errores_fechas'].extend(errores_fechas)
+            # 6. Normalizar fechas. La fila de control no tiene una fecha de
+            # liquidación real; el período se obtiene del nombre del archivo.
+            if archivo_sin_registros:
+                errores_fechas = []
+            else:
+                df, errores_fechas = self._normalizar_fechas(df, filename)
+                resultado['errores_fechas'].extend(errores_fechas)
             
             if df.is_empty():
                 return resultado
             
-            # 7. Validar columnas críticas NO vacías
-            df = self._validar_columnas_criticas(df, filename)
+            # 7. Validar columnas críticas NO vacías. La fila de control es la
+            # única excepción: sus campos reales permanecen vacíos deliberadamente.
+            if not archivo_sin_registros:
+                df = self._validar_columnas_criticas(df, filename)
             
             if df.is_empty():
                 return resultado
             
             # 8. Agregar columnas EXTRACT del nombre del archivo
             df = self._agregar_columnas_extract(df, filename)
-            
+
+            if archivo_sin_registros and df['Extracted_NIT'][0] is None:
+                resultado['errores_conversion_numerica'].append({
+                    'tipo': 'NOMBRE_ARCHIVO_INVALIDO_REPORTE_VACIO',
+                    'mensaje': (
+                        'No se pudo extraer NIT, DIVIPOLA, código USP y período del nombre; '
+                        'no se genera la fila de control para evitar una llave ambigua'
+                    )
+                })
+                return resultado
+
             # 9. Aplicar normalizaciones de liquidación
-            df, errores_norm = self._aplicar_normalizaciones_liquidacion(df, filename)
+            if archivo_sin_registros:
+                # Los datos de ubicación pertenecen a la planta reportante y se
+                # calculan desde la DIVIPOLA del nombre. No se normalizan campos de
+                # proveedor/predio inexistentes.
+                dept_planta, muni_planta = self.configuraciones.ubicacion_divipola(filename)
+                df = df.with_columns([
+                    pl.lit(dept_planta).cast(pl.Utf8).alias('DEPARTAMENTO'),
+                    pl.lit(muni_planta).cast(pl.Utf8).alias('MUNICIPIO'),
+                    pl.lit('SIN PROVEEDOR').alias('tipo de planta usp'),
+                    pl.lit(None).cast(pl.Utf8).alias('TIPO DE PLANTA')
+                ])
+                errores_norm = {
+                    'dept_mun': 0,
+                    'tipo_proveedor': 0,
+                    'tipo_planta': 0,
+                    'nit_comprador': 0
+                }
+            else:
+                df, errores_norm = self._aplicar_normalizaciones_liquidacion(df, filename)
             resultado['errores_dept_mun'] = errores_norm['dept_mun']
             resultado['errores_tipo_proveedor'] = errores_norm['tipo_proveedor']
             resultado['errores_tipo_planta'] = errores_norm['tipo_planta']
@@ -1668,12 +1732,25 @@ class ProcesadorArchivos:
             resultado['procesado'] = True
             resultado['registros_validos'] = len(df)
             resultado['dataframe'] = df
+
+            if archivo_sin_registros:
+                self.gestor_logs.incrementar_contador('archivos_sin_compras')
+                self.gestor_logs.registrar_evento(
+                    'REPORTE_SIN_COMPRAS_GENERADO',
+                    filename,
+                    'Plantilla vacía con estructura válida: se generó una fila de control con comprobante=0, proveedor=0 y litros=0',
+                    'INFO'
+                )
             
             self.gestor_logs.incrementar_contador('archivos_procesados')
             self.gestor_logs.registrar_evento(
                 "ARCHIVO_PROCESADO",
                 filename,
-                f"Procesado: {len(df)} registros válidos de {resultado['registros_leidos']} leídos",
+                (
+                    "Procesado como reporte sin compras: 1 fila de control"
+                    if archivo_sin_registros
+                    else f"Procesado: {len(df)} registros válidos de {resultado['registros_leidos']} leídos"
+                ),
                 "INFO"
             )
             
@@ -2523,6 +2600,16 @@ class Consolidador:
         # Clave compuesta por columnas específicas separadas por |
         # Formato: COMPROBANTE|NIT_COMPRADOR|NIT_PROVEEDOR|DEPARTAMENTO|MUNICIPIO|PERIODO|LITROS
         # Usa las columnas normalizadas DEPARTAMENTO y MUNICIPIO en lugar de las originales
+        # Si PERIODO LIQUIDADO está vacío (como en una fila de control), usa el
+        # período extraído del nombre para no confundir reportes de meses distintos.
+        periodo_clave = (
+            pl.when(
+                pl.col("PERIODO LIQUIDADO").is_null() |
+                (pl.col("PERIODO LIQUIDADO").cast(pl.Utf8).str.strip_chars() == "")
+            )
+            .then(pl.col("Extracted_periodo_liquidacion_archivo").fill_null("").cast(pl.Utf8))
+            .otherwise(pl.col("PERIODO LIQUIDADO").cast(pl.Utf8))
+        )
         df_consolidado = df_consolidado.with_columns([
             (
                 pl.col("COMPROBANTE DE PAGO").fill_null("").cast(pl.Utf8) + pl.lit("|") +
@@ -2530,7 +2617,7 @@ class Consolidador:
                 pl.col("NIT Ó CÉDULA DEL PROVEEDOR DE LECHE CRUDA").fill_null("").cast(pl.Utf8) + pl.lit("|") +
                 pl.col("DEPARTAMENTO").fill_null("").cast(pl.Utf8) + pl.lit("|") +
                 pl.col("MUNICIPIO").fill_null("").cast(pl.Utf8) + pl.lit("|") +
-                pl.col("PERIODO LIQUIDADO").fill_null("").cast(pl.Utf8) + pl.lit("|") +
+                periodo_clave + pl.lit("|") +
                 pl.col("NÚMERO TOTAL DE LITROS COMPRADOS").fill_null("").cast(pl.Utf8) + pl.lit("|") +
                 pl.col("Extracted_NIT").fill_null("").cast(pl.Utf8) + pl.lit("-") +
                 pl.col("Extracted_divipola").fill_null("").cast(pl.Utf8) + pl.lit("-") +
@@ -3032,6 +3119,7 @@ class GeneradorReportes:
                 resumen_archivos.append({
                     'Archivo': r['filename'],
                     'Procesado': 'Sí' if r['procesado'] else 'No',
+                    'Reporte sin compras': 'Sí' if r.get('es_reporte_sin_compras') else 'No',
                     'Registros Leídos': registros_leidos,
                     'Registros Válidos': registros_validos,
                     'Filas Eliminadas': filas_eliminadas,
@@ -4043,6 +4131,7 @@ class OrquestadorPrincipal:
 
 📊 ESTADÍSTICAS:
   • Archivos procesados: {stats['archivos_procesados']}/{stats['archivos_totales']}
+  • Reportes sin compras: {stats['archivos_sin_compras']}
   • Archivos descartados: {stats['archivos_descartados']}
   • Registros consolidados: {stats['registros_consolidados']:,}
   • Duplicados eliminados: {stats['duplicados_eliminados']:,}

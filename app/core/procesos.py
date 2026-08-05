@@ -354,9 +354,9 @@ REGISTRO: list[Proceso] = [
         descripcion=(
             "Analiza los GeoTIFF Tmax/Tmin de la carpeta y descarga solo los "
             "meses que falten. Permite ejecutar por separado departamento, "
-            "municipio o una base de CODIGO SIT. Puede conservar cada periodo "
-            "o calcular, para cada mes, la media climatológica de los años "
-            "seleccionados."
+            "municipio o una base de CODIGO SIT. Puede conservar cada periodo, "
+            "la media climatológica mensual o la mediana climatológica "
+            "mensual de los años seleccionados (un tipo por corrida)."
         ),
         categoria=CAT_OBSERVATORIO,
         script="analizar_temperatura_geotiff.py",
@@ -372,8 +372,8 @@ REGISTRO: list[Proceso] = [
             "CSV, Parquet y Excel por departamento o municipio, o los mismos "
             "formatos para CODIGO SIT, dentro de estadisticas. En modo híbrido "
             "usa el píxel si hay coordenadas y la media municipal si faltan. "
-            "Las medias climatológicas mensuales también quedan como GeoTIFF "
-            "reutilizables."
+            "Las medias climatológicas no dejan GeoTIFF nuevos, salvo que se "
+            "marque la casilla para guardarlos."
         ),
         notas=(
             "Fuente gratuita: CHIRTS-ERA5, Climate Hazards Center (UCSB), "
@@ -381,10 +381,10 @@ REGISTRO: list[Proceso] = [
             "máximas diarias, no el extremo absoluto del mes. La descarga de "
             "los meses faltantes se activa con una casilla dentro de la "
             "ventana y recorta a Colombia; los meses ya presentes no se "
-            "vuelven a bajar. La media climatológica se calcula píxel a píxel: "
-            "enero con todos los eneros del rango, y así con cada mes. "
-            "fuente_temperatura y match_municipio documentan el método usado "
-            "para cada CODIGO SIT."
+            "vuelven a bajar. La media se calcula píxel a píxel; la mediana, "
+            "sobre los valores ya extraídos (media_AAAA_AAAA_mes / "
+            "mediana_AAAA_AAAA_mes). fuente_temperatura y match_municipio "
+            "documentan el método usado para cada CODIGO SIT."
         ),
     ),
     Proceso(
@@ -395,7 +395,9 @@ REGISTRO: list[Proceso] = [
             "descendente en superficie), conserva GeoTIFF recortados a Colombia "
             "y calcula medias por municipio o departamento. También analiza "
             "puntos, polígonos o bases híbridas de predios: píxel cuando hay "
-            "coordenadas y media municipal cuando faltan."
+            "coordenadas y media municipal cuando faltan. El resultado puede "
+            "ser cada año y mes, la media climatológica o la mediana "
+            "climatológica mensual."
         ),
         categoria=CAT_OBSERVATORIO,
         script="radiacion_solar_terraclimate.py",
@@ -431,7 +433,10 @@ REGISTRO: list[Proceso] = [
             "Modo híbrido: si el predio tiene coords usa el punto; si no, el "
             "valor del municipio (p. ej. BASE_PREDIOS_2C), reutilizando un "
             "resultado municipal ya calculado o el shapefile DANE. Incluye "
-            "columna de acumulado y filtra por años/meses."
+            "columna de acumulado y filtra por años/meses. Permite entregar "
+            "cada año y mes, la media climatológica (media_AAAA_AAAA_enero) o "
+            "la mediana (mediana_AAAA_AAAA_enero), igual que temperatura y "
+            "radiación."
         ),
         categoria=CAT_OBSERVATORIO,
         script="precipitacion_chirps.py",

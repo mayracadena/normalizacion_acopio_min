@@ -10,3 +10,4 @@ build/
 dist/
 ajustes_usuario.json
 backup_db.ps1
+lote_normales_brutos_1991_2026.py

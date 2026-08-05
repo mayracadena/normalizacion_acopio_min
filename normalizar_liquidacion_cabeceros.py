@@ -916,7 +916,16 @@ class NormalizadorCabeceros:
         return None, 0, "Sin coincidencia"
 
     def normalizar_cabeceros(self, cabeceros: List[str], archivo: str) -> Tuple[List[str], List[Dict]]:
-        """Normaliza una lista de cabeceros"""
+        """Normaliza una lista de cabeceros y evita nombres duplicados.
+
+        Dos nombres originales distintos pueden apuntar por configuración o por
+        coincidencia difusa al mismo cabecero oficial. Pandas permite asignar esos
+        nombres duplicados, pero luego ``data[columna]`` devuelve un DataFrame en
+        vez de una Series y provoca el error "truth value of a Series is
+        ambiguous". La columna cuyo nombre original coincide exactamente con el
+        oficial conserva el nombre canónico; las demás se preservan con un nombre
+        único y quedan registradas como advertencia.
+        """
         cabeceros_normalizados = []
         errores = []
         
@@ -948,8 +957,71 @@ class NormalizadorCabeceros:
                     f"Columna {idx+1}: '{cabecero}' no tiene coincidencia",
                     "WARNING"
                 )
+
+        # Resolver colisiones producidas por el propio mapeo. Se hace después de
+        # normalizar toda la lista para poder priorizar el cabecero original que
+        # ya coincide exactamente con el nombre oficial.
+        grupos = {}
+        for idx, normalizado in enumerate(cabeceros_normalizados):
+            grupos.setdefault(normalizado, []).append(idx)
+
+        nombres_unicos = list(cabeceros_normalizados)
+        usados = {
+            nombre for nombre, indices in grupos.items()
+            if len(indices) == 1
+        }
+
+        for nombre_normalizado, indices in grupos.items():
+            if len(indices) == 1:
+                continue
+
+            nombre_oficial_norm = self.normalizador_texto.normalizar_texto_completo(nombre_normalizado)
+            indice_principal = next(
+                (
+                    idx for idx in indices
+                    if self.normalizador_texto.normalizar_texto_completo(cabeceros[idx])
+                    == nombre_oficial_norm
+                ),
+                indices[0]
+            )
+            nombres_unicos[indice_principal] = nombre_normalizado
+            usados.add(nombre_normalizado)
+
+            numero_duplicada = 2
+            for idx in indices:
+                if idx == indice_principal:
+                    continue
+
+                original = str(cabeceros[idx]).strip()
+                candidato = original
+                if not candidato or candidato in usados or candidato == nombre_normalizado:
+                    while True:
+                        candidato = f"{nombre_normalizado}__DUPLICADA_{numero_duplicada}"
+                        numero_duplicada += 1
+                        if candidato not in usados:
+                            break
+
+                nombres_unicos[idx] = candidato
+                usados.add(candidato)
+
+                detalle = (
+                    f"El cabecero '{original}' también se normalizaba como "
+                    f"'{nombre_normalizado}'. Se conservó como '{candidato}' para evitar columnas duplicadas"
+                )
+                errores.append({
+                    'archivo': archivo,
+                    'columna_original': original,
+                    'posicion': idx + 1,
+                    'error': detalle
+                })
+                self.gestor_logs.registrar_evento(
+                    "CABECERO_NORMALIZADO_DUPLICADO",
+                    archivo,
+                    detalle,
+                    "WARNING"
+                )
         
-        return cabeceros_normalizados, errores
+        return nombres_unicos, errores
     
 # ============================================================================
 # GESTOR DE ARCHIVOS (con filtrado CORRECCION)
@@ -1584,11 +1656,16 @@ class ProcesadorArchivos:
                 )
                 return resultado
             data = data.dropna(how='all').reset_index(drop=True)
-            
-            if len(data) == 0:
-                resultado['categoria'] = 'no_compatibles'
-                resultado['error_general'] = "Archivo sin datos válidos"
-                return resultado
+
+            # Un formato sin registros también es un reporte válido: puede indicar
+            # que la empresa no compró leche cruda durante el período. La
+            # compatibilidad se determina por los cabeceros, no por la cantidad de
+            # filas. Se consideran vacías también las filas que solo contienen
+            # celdas en blanco o espacios.
+            archivo_sin_registros = data.empty or not any(
+                not pd.isna(valor) and str(valor).strip()
+                for valor in data.to_numpy().ravel()
+            )
             
             resultado['total_filas'] = len(data)
             resultado['cabeceros_originales'] = data.columns.tolist()
@@ -1626,17 +1703,27 @@ class ProcesadorArchivos:
             resultado['filas_eliminadas'] = filas_elim
             
             if len(data) == 0:
-                resultado['categoria'] = 'no_compatibles'
-                resultado['error_general'] = "Todas las filas fueron eliminadas"
-                return resultado
+                if not archivo_sin_registros:
+                    resultado['categoria'] = 'no_compatibles'
+                    resultado['error_general'] = "Todas las filas fueron eliminadas"
+                    return resultado
+
+                self.gestor_logs.registrar_evento(
+                    "ARCHIVO_SIN_REGISTROS",
+                    file_name,
+                    "Archivo sin registros y con columnas obligatorias válidas; se enviará a Procesamiento",
+                    "INFO"
+                )
             
-            # NUEVA VALIDACIÓN: Verificar calidad de datos
-            es_valido, mensaje_error = self.validar_calidad_datos(data, file_name)
-            if not es_valido:
-                resultado['categoria'] = 'no_compatibles'
-                resultado['error_general'] = f"Datos insuficientes o inválidos: {mensaje_error}"
-                self.gestor_logs.incrementar_contador('archivos_sin_datos_validos')
-                return resultado
+            # La validación de calidad aplica solamente cuando existen registros.
+            # En un formato vacío no hay valores que validar.
+            if len(data) > 0:
+                es_valido, mensaje_error = self.validar_calidad_datos(data, file_name)
+                if not es_valido:
+                    resultado['categoria'] = 'no_compatibles'
+                    resultado['error_general'] = f"Datos insuficientes o inválidos: {mensaje_error}"
+                    self.gestor_logs.incrementar_contador('archivos_sin_datos_validos')
+                    return resultado
             
             # Normalizar fechas
             data, errores_fechas = self.normalizar_fechas_columnas(data, file_name)
