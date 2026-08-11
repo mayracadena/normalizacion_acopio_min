@@ -43,10 +43,19 @@ HOJA = "Hoja1"
 
 def seleccionar_archivo():
     """Abre una ventana emergente para seleccionar el archivo Excel."""
+    # Aviso previo: lanzado desde el Centro de Procesos el diálogo puede quedar
+    # detrás de la ventana de la app y parecer que el proceso está colgado.
+    print("  ⏳ Esperando a que selecciones el archivo Excel...")
+    print("     (si no ves la ventana, búscala en la barra de tareas)")
+    sys.stdout.flush()
+
     root = tk.Tk()
     root.withdraw()  # Ocultar ventana principal
     root.attributes("-topmost", True)
+    root.lift()
+    root.focus_force()
     archivo = filedialog.askopenfilename(
+        parent=root,
         title="Seleccionar archivo Excel",
         filetypes=[("Archivos Excel", "*.xlsx *.xls"), ("Todos los archivos", "*.*")]
     )
@@ -122,6 +131,9 @@ MAPEO_COLUMNAS = {
     "(C)DEPARTAMENTO_USADO":                                                    "c_departamento_usado",
     "(C)MUNICIPIO_USADO":                                                       "c_municipio_usado",
     "(C)REGION_CALCULADA":                                                      "c_region_calculada",
+    # (C)UBICACION_ORIGEN, (C)ANIO_TARIFARIO y (C)CONFIG_TARIFARIA_USADA son
+    # columnas de trazabilidad del RESULTADO_CRUCE y NO se cargan a la BD
+    # (decisión de 2026-08-11). Están excluidas a propósito del mapeo.
     "(C)VOLUMEN_FINAL":                                                         "c_volumen_final",
     "(C)TIPO VEHICULO normalizado adoptado":                                    "c_tipo_vehiculo_normalizado",
     "(C)DISTANCIA_TOTAL_KM":                                                    "c_distancia_total_km",
@@ -132,6 +144,12 @@ MAPEO_COLUMNAS = {
     "(C)COMPARACION_BONIF_UFC":                                                 "c_comparacion_bonif_ufc",
     "(C)diferencia bonif higienica":                                            "c_dif_bonif_higienica",
     "(C)PRECIO PROMEDIO NACIONAL":                                              "c_precio_promedio_nacional",
+    "(C)concepto proteina multiplicacion":                                      "c_concepto_proteina_mult",
+    "(C)precio_gramo_proteína_región":                                          "c_precio_gramo_proteina_region",
+    "(C)concepto grasa multiplicacion":                                         "c_concepto_grasa_mult",
+    "(C)precio_gramo_grasa_región":                                             "c_precio_gramo_grasa_region",
+    "(C)solidos totales multiplicacion":                                        "c_solidos_totales_mult",
+    "(C)precio_gramo_sólidos_región":                                           "c_precio_gramo_solidos_region",
     "(C)PRECIO_CONCEPTO_CALCULADO":                                             "c_precio_concepto_calculado",
     "(C)comparacion precios concepto":                                          "c_comparacion_precios_concepto",
     "(C)% solidos implicito liquidacion":                                       "c_pct_solidos_implicito",
@@ -144,6 +162,14 @@ MAPEO_COLUMNAS = {
     "(C) precio regulado crudo":                                                "c_precio_regulado_crudo",
     "(C) diferencia precio regulado":                                           "c_diferencia_precio_regulado",
     "(C)diagnostico liquidacion":                                               "c_diagnostico_liquidacion",
+}
+
+# Columnas que el cruce puede generar pero que NO se llevan a la BD a propósito.
+# Se listan aquí para que el aviso de "columnas sin mapeo" no las reporte.
+COLUMNAS_IGNORADAS = {
+    "(C)UBICACION_ORIGEN",
+    "(C)ANIO_TARIFARIO",
+    "(C)CONFIG_TARIFARIA_USADA",
 }
 
 
@@ -213,6 +239,19 @@ def cargar_datos():
 
     print(f"       → {len(df)} registros leídos, {len(df.columns)} columnas.\n")
 
+    # Avisar de columnas del Excel que el mapeo no contempla (columnas nuevas
+    # del consolidado que se perderían en silencio). Las de COLUMNAS_IGNORADAS
+    # se omiten por decisión, no por descuido.
+    sin_mapeo = [
+        c for c in df.columns
+        if c not in MAPEO_COLUMNAS and c not in COLUMNAS_IGNORADAS
+    ]
+    if sin_mapeo:
+        print(f"  ⚠ {len(sin_mapeo)} columna(s) del Excel SIN mapeo (no se cargarán):")
+        for c in sin_mapeo:
+            print(f"     - {c}")
+        print()
+
     # Renombrar columnas según mapeo
     df = df.rename(columns=MAPEO_COLUMNAS)
 
@@ -251,6 +290,26 @@ def cargar_datos():
         print(f"  ✓ Conectado a {DB_CONFIG['host']}:{DB_CONFIG['port']}/{DB_CONFIG['dbname']}\n")
     except Exception as e:
         print(f"  ERROR de conexión: {e}")
+        sys.exit(1)
+
+    # El INSERT lleva todas las columnas juntas: si una sola no existe en la
+    # tabla, fallan TODAS las filas. Verificarlo antes de recorrer el Excel.
+    cur.execute("""
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_schema = 'reportes_usp'
+          AND table_name   = 'liquidacion_consolidada';
+    """)
+    columnas_bd = {r[0] for r in cur.fetchall()}
+    faltantes = [c for c in columnas_existentes if c not in columnas_bd]
+    if faltantes:
+        print(f"  ERROR: {len(faltantes)} columna(s) del mapeo no existen en")
+        print(f"         reportes_usp.liquidacion_consolidada:")
+        for c in faltantes:
+            print(f"     - {c}")
+        print("\n  → Agréguelas con ALTER TABLE antes de volver a cargar.")
+        cur.close()
+        conn.close()
         sys.exit(1)
 
     # --------------------------------------------------------

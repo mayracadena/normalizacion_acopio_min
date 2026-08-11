@@ -55,6 +55,10 @@ class Ejecucion(QObject):
         for clave, valor in (
             ("PYTHONIOENCODING", "utf-8"),
             ("PYTHONUTF8", "1"),
+            # Sin esto stdout va con buffer de bloque al estar redirigido y el
+            # log no muestra nada hasta que se llena el búfer: los procesos que
+            # esperan un diálogo parecen colgados.
+            ("PYTHONUNBUFFERED", "1"),
             ("USPL_SUBPROCESO", "1"),
         ):
             env.insert(clave, valor)
