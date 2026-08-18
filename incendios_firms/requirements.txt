@@ -1,0 +1,19 @@
+# Sistema de monitoreo de incendios - puntos de calor NASA FIRMS
+# USPL - Direccion de Cadenas Pecuarias, Pesqueras y Acuicolas - MADR
+#
+# Instalacion recomendada en Windows (evita problemas con GDAL):
+#     conda install -c conda-forge geopandas rasterio
+# o bien, con pip en un entorno limpio:
+#     pip install -r requirements.txt
+
+geopandas>=0.14
+shapely>=2.0
+pandas>=2.0
+numpy>=1.24
+requests>=2.31
+openpyxl>=3.1
+pyproj>=3.6
+fiona>=1.9
+
+# Solo necesario para el metodo C (vectorizar rasteres de area quemada)
+rasterio>=1.3
