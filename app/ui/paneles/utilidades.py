@@ -63,8 +63,9 @@ class PanelUtilidades(QWidget):
             titulo_seccion(
                 "Utilidades",
                 "Herramientas de apoyo: organizar liquidación por periodo, "
-                "exportar acopio por mes, afectaciones por inundación, "
-                "respaldos, verificación de nombres Kobo y acceso a carpetas.",
+                "exportar acopio por mes, afectaciones por inundación e incendio "
+                "forestal, respaldos, verificación de nombres Kobo y acceso a "
+                "carpetas.",
             )
         )
 
@@ -94,6 +95,12 @@ class PanelUtilidades(QWidget):
         tarjeta_inund.solicitada.connect(self._abrir_afectaciones_inundacion)
         capa.addWidget(tarjeta_inund)
 
+        # --- Afectaciones por incendio forestal ----------------------
+        proceso_incendio = reg.obtener("afectaciones_incendio")
+        tarjeta_incendio = TarjetaProceso(proceso_incendio, texto_boton="Abrir…")
+        tarjeta_incendio.solicitada.connect(self._abrir_afectaciones_incendio)
+        capa.addWidget(tarjeta_incendio)
+
         # --- Respaldo de base de datos -------------------------------
         proceso_backup = reg.obtener("backup_db")
         tarjeta_backup = TarjetaProceso(proceso_backup, texto_boton="Iniciar respaldo…")
@@ -117,6 +124,10 @@ class PanelUtilidades(QWidget):
 
     def _abrir_afectaciones_inundacion(self, proceso) -> None:
         """Lanza la ventana de análisis de afectaciones por inundación."""
+        lanzador.lanzar_proceso(self, self.gestor, proceso)
+
+    def _abrir_afectaciones_incendio(self, proceso) -> None:
+        """Lanza la ventana de análisis de afectaciones por incendio forestal."""
         lanzador.lanzar_proceso(self, self.gestor, proceso)
 
     def _exportar_acopio_mensual(self, proceso) -> None:

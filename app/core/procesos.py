@@ -312,16 +312,50 @@ REGISTRO: list[Proceso] = [
         script="analisis_afectaciones_inundacion.py",
         tipo="ventana",
         entrada=(
-            "Shapefile/GeoPackage de inundación, de censo bovino (puntos) y "
-            "de predios catastrales; carpeta de salida."
+            "Shapefile/GeoPackage de inundación, de censo bovino (puntos) y la "
+            "capa catastral; carpeta de salida. Como catastro conviene usar "
+            "RECOPILACION_BASE_CATASTRAL_COLOMBIA.gpkg y marcar sus dos capas."
         ),
         salida=(
             "GeoPackage de predios afectados, puntos bovinos afectados, "
             "intersección inundación–predio y Excel multi-hoja para jefatura."
         ),
         notas=(
-            "Requiere geopandas, shapely y pyogrio. Capas grandes pueden "
-            "tardar varios minutos; la ventana muestra barra de progreso."
+            "Requiere geopandas, shapely y pyogrio. Del geopaquete solo se leen "
+            "los predios que puede tocar la inundación: las dos capas se unen "
+            "por «codigo», se deja un registro por predio (la base lo repite por "
+            "cada derecho) y a los que solo traen código se les completa "
+            "departamento y municipio por DIVIPOLA."
+        ),
+    ),
+    Proceso(
+        id="afectaciones_incendio",
+        titulo="Afectaciones por incendio forestal (censo bovino y catastro)",
+        descripcion=(
+            "Mismo cruce que el de inundación, con áreas incendiadas: cicatrices "
+            "de incendio, predios catastrales y puntos del censo bovino. Calcula "
+            "predios afectados, área quemada por predio, puntos y animales "
+            "posiblemente impactados, y resume la afectación por cicatriz "
+            "(severidad, confianza y fechas)."
+        ),
+        categoria=CAT_UTILIDADES,
+        script="analisis_afectaciones_incendio.py",
+        tipo="ventana",
+        entrada=(
+            "Shapefile/GeoPackage de áreas incendiadas (p. ej. "
+            "incendios_areas_colombia.shp), de censo bovino (puntos) y la capa "
+            "catastral; carpeta de salida."
+        ),
+        salida=(
+            "GeoPackage de predios afectados, puntos bovinos afectados, "
+            "intersección incendio–predio y Excel multi-hoja con hoja de "
+            "afectación por cicatriz."
+        ),
+        notas=(
+            "Requiere geopandas, shapely y pyogrio. Mismas reglas que "
+            "inundación: el punto en un predio afectado cuenta aunque no caiga "
+            "sobre la cicatriz, y el punto sobre la cicatriz sin catastro cuenta "
+            "sin predio vinculado."
         ),
     ),
     Proceso(

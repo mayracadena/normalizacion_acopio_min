@@ -16,6 +16,18 @@ Reglas de negocio
        (zona sin catastro → el punto representa el predio afectado).
 - Productos: capas vectoriales (GeoPackage) + Excel multi-hoja para la jefatura.
 
+Catastro desde el geopaquete de dos capas
+-----------------------------------------
+La capa catastral puede ser un shapefile (lectura completa, como antes) o el
+geopaquete `RECOPILACION_BASE_CATASTRAL_COLOMBIA.gpkg`, que trae dos capas
+complementarias unidas por la columna `codigo`: `igac_gestores` (con todos los
+atributos) y `RECOPILACION_BASE_CATASTRAL_COLOMBIA` (solo codigo/uuid, los
+predios que la base no tenía). Ver `catastro_geopaquete.py`: se leen ambas por
+bloques usando el índice espacial, se colapsan los códigos repetidos —la base
+repite el predio por cada derecho, y sin colapsar el área se contaría varias
+veces— y a los predios sin atributos se les deriva departamento y municipio de
+los 5 primeros dígitos del código (DIVIPOLA).
+
 Integración con el Centro de Procesos USPL
 -----------------------------------------
 Registrado como proceso tipo "ventana" en la pestaña Utilidades.
@@ -52,6 +64,9 @@ except ImportError as exc:  # pragma: no cover
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext, ttk
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import catastro_geopaquete as cat  # noqa: E402  (requiere la ruta de arriba)
+
 # ---------------------------------------------------------------------------
 # Constantes de presentación institucional (alineadas al tema USPL / Gov.co)
 # ---------------------------------------------------------------------------
@@ -74,6 +89,28 @@ CRS_METRIC = "EPSG:9377"  # MAGNA-SIRGAS Origen Nacional (metros → ha)
 
 COL_ANIMALES_TOTAL = "Suma de TO"
 COL_CODIGO_SIT = "CODIGO_SIT"
+
+# Columna del total de animales, según la base de censo que se cargue:
+#   · «Suma de TO»           → bases C3 2024 y anteriores
+#   · «TOTAL_AFTOSA_BOVINOS» → base 2C 2025 con RUV (bovinos del ciclo de aftosa)
+CANDIDATOS_ANIMALES = [
+    COL_ANIMALES_TOTAL,
+    "TOTAL_AFTOSA_BOVINOS",
+    "TOTAL",
+    "total_animales",
+]
+
+# Desglose por especie de la base 2C 2025 (se usa el que exista en la capa).
+# El orden manda en el reporte: primero la cadena láctea.
+ESPECIES = [
+    ("TOTAL_AFTOSA_BOVINOS", "bovinos"),
+    ("TOTAL_AFTOSA_BUFALINOS", "bufalinos"),
+    ("TOTAL_EQUINOS", "equinos"),
+    ("TOTAL_PORCINOS", "porcinos"),
+    ("TOTAL_OVINOS", "ovinos"),
+    ("TOTAL_CAPRINOS", "caprinos"),
+    ("TOTAL_OTROS", "otros"),
+]
 COL_CODIGO_PREDIO = "codigo"
 
 TIPOS_PUNTO = {
@@ -87,7 +124,12 @@ TIPOS_PUNTO = {
 # ===========================================================================
 
 def _log_print(msg: str) -> None:
-    print(msg, flush=True)
+    try:
+        print(msg, flush=True)
+    except UnicodeEncodeError:
+        # Consola heredada de Windows (cp1252): no romper el proceso por el log
+        cod = getattr(sys.stdout, "encoding", None) or "ascii"
+        print(msg.encode(cod, errors="replace").decode(cod), flush=True)
 
 
 def _asegurar_valido(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
@@ -147,6 +189,24 @@ def _col_si_existe(df: pd.DataFrame, candidatos: list[str]) -> str | None:
 def _num_series(s: pd.Series) -> pd.Series:
     return pd.to_numeric(s, errors="coerce").fillna(0)
 
+def _codigo_texto(s: pd.Series) -> pd.Series:
+    """CODIGO_SIT como texto limpio: 1193860.0 → «1193860», vacíos → «»."""
+    num = pd.to_numeric(s, errors="coerce")
+    txt = s.astype("string").str.strip().fillna("")
+    # Los códigos llegan como float en unas bases y como entero en otras;
+    # sin esto el Excel mostraría «1193860.0».
+    entero = num.notna() & (num % 1 == 0)
+    txt = txt.mask(entero, num.where(entero).astype("Int64").astype("string"))
+    return txt.fillna("").replace({"<NA>": "", "nan": "", "None": ""})
+
+
+def _juntar_codigos(serie: pd.Series) -> str:
+    """Lista ordenada y sin repetir de los CODIGO_SIT de un predio."""
+    vistos = {str(x).strip() for x in serie if str(x).strip() not in ("", "<NA>", "nan", "None")}
+    # Orden natural: los códigos son numéricos, así «999» va antes que «1000»
+    return "; ".join(sorted(vistos, key=lambda v: (len(v), v)))
+
+
 
 def _interseccion_strtree(
     predios_lote: gpd.GeoDataFrame,
@@ -190,10 +250,22 @@ def analizar_afectaciones(
     ruta_predios: str | Path,
     carpeta_salida: str | Path,
     *,
+    capas_predios: list[str] | None = None,
+    ruta_mgn: str | Path | None = None,
     log: Callable[[str], None] = _log_print,
     progreso: Callable[[int, str], None] | None = None,
 ) -> dict[str, Any]:
     """Ejecuta el cruce espacial y escribe productos en carpeta_salida.
+
+    Parameters
+    ----------
+    ruta_predios : shapefile catastral o geopaquete de dos capas.
+    capas_predios : capas del geopaquete a usar, en orden de prioridad. Si se
+        omite, se usan todas las capas poligonales que tengan `codigo`, con la
+        de más atributos primero.
+    ruta_mgn : MGN_ADM_MPIO_GRAFICO.shp para completar departamento y municipio
+        de los predios que solo traen código. Si se omite se busca junto al
+        geopaquete.
 
     Returns
     -------
@@ -222,28 +294,63 @@ def analizar_afectaciones(
     pts = _puntos_simples(pts)
     log(f"   → {len(pts):,} puntos · CRS={pts.crs}")
 
-    _prog(22, "Cargando predios catastrales…")
-    log("③ Cargando polígonos catastrales (puede tardar con capas grandes)…")
-    predios = gpd.read_file(ruta_predios, engine="pyogrio")
-    predios = _asegurar_valido(predios)
-    log(f"   → {len(predios):,} predios · CRS={predios.crs}")
-
     # ---- 2. CRS métrico ----
-    _prog(35, "Reproyectando a CRS métrico…")
-    log(f"④ Unificando CRS a {CRS_METRIC} para cálculo de áreas…")
+    _prog(24, "Reproyectando a CRS métrico…")
+    log(f"③ Unificando CRS a {CRS_METRIC} para cálculo de áreas…")
     flood = _a_crs_metrico(flood, "inundación", log)
     pts = _a_crs_metrico(pts, "censo bovino", log)
-    predios = _a_crs_metrico(predios, "predios catastrales", log)
+
+    # ---- 3. Catastro: solo lo que puede tocar la inundación ----
+    _prog(28, "Cargando predios catastrales…")
+    log("④ Cargando polígonos catastrales…")
+
+    def _prog_catastro(i: int, n: int) -> None:
+        _prog(28 + int(12 * i / max(n, 1)), f"Leyendo catastro… bloque {i}/{n}")
+
+    capas_usadas = list(capas_predios) if capas_predios else None
+    if cat.es_geopaquete(ruta_predios):
+        if not capas_usadas:
+            capas_usadas = cat.capas_por_defecto(ruta_predios)
+        log(f"   Geopaquete · capas unidas por «codigo»: {', '.join(capas_usadas)}")
+    predios = cat.cargar_catastro_evento(
+        ruta_predios,
+        flood,
+        capas=capas_usadas,
+        log=log,
+        progreso=_prog_catastro,
+    )
+    if not len(predios):
+        raise ValueError(
+            "No se encontró ningún predio catastral en el área de la inundación. "
+            "Verifique la capa catastral y las capas seleccionadas."
+        )
+
+    _prog(41, "Completando DIVIPOLA…")
+    ruta_mgn_uso = str(ruta_mgn) if ruta_mgn else cat.resolver_ruta_mgn(ruta_predios)
+    predios = cat.completar_divipola(predios, ruta_mgn_uso, log=log)
+    predios = _asegurar_valido(predios)
 
     pts = pts.reset_index(drop=True)
     pts["_ptid"] = np.arange(len(pts), dtype=np.int64)
     predios = predios.reset_index(drop=True)
     predios["_pid"] = np.arange(len(predios), dtype=np.int64)
 
+    conteo_origen = (
+        predios[cat.COL_ORIGEN].value_counts().to_dict()
+        if cat.COL_ORIGEN in predios.columns
+        else {}
+    )
+
     col_codigo = _col_si_existe(predios, ["codigo", "CODIGO", "numero_pre", "numero_predial"])
     col_uuid = _col_si_existe(predios, ["uuid", "UUID"])
     col_sit = _col_si_existe(pts, [COL_CODIGO_SIT, "codigo_sit", "CODIGO"])
-    col_anim = _col_si_existe(pts, [COL_ANIMALES_TOTAL, "Suma de TO", "TOTAL", "total_animales"])
+    col_anim = _col_si_existe(pts, CANDIDATOS_ANIMALES)
+    especies = [(c, etiq) for c, etiq in ESPECIES if c in pts.columns]
+    if especies:
+        log(
+            "   Censo con desglose por especie: "
+            + ", ".join(etiq for _, etiq in especies)
+        )
 
     # ---- 3. Preparar inundación (SIN disolver para el sjoin: es lo que lo volvía ultra lento) ----
     _prog(42, "Preparando inundación…")
@@ -493,32 +600,74 @@ def analizar_afectaciones(
     else:
         animales_totales = 0.0
     log(f"   → Total puntos bovinos afectados: {n_puntos:,}")
-    log(f"   → Animales (columna «{col_anim or 'N/D'}»): {animales_totales:,.0f}")
+    if col_anim:
+        log(f"   → Animales (columna «{col_anim}»): {animales_totales:,.0f}")
+    else:
+        log(
+            "   ⚠ El censo cargado no trae columna de animales (se buscó "
+            + ", ".join(f"«{c}»" for c in CANDIDATOS_ANIMALES)
+            + "). El reporte saldrá sin conteo de animales."
+        )
 
-    # Contar puntos por predio
+    # Totales por especie de los puntos afectados
+    especies_presentes = [(c, etiq) for c, etiq in especies if c in puntos_afectados.columns]
+    totales_especie: dict[str, float] = {}
+    for c, etiq in especies_presentes:
+        totales_especie[etiq] = float(_num_series(puntos_afectados[c]).sum()) if n_puntos else 0.0
+    if totales_especie:
+        log(
+            "   → Por especie: "
+            + " · ".join(f"{etiq} {v:,.0f}" for etiq, v in totales_especie.items())
+        )
+
+    # Contar puntos por predio (+ animales y especies acumuladas en el predio)
+    columnas_suma: dict[str, str] = {}
+    if col_anim and col_anim in puntos_afectados.columns:
+        columnas_suma["animales_en_predio"] = col_anim
+    for c, etiq in especies_presentes:
+        columnas_suma[f"{etiq}_en_predio"] = c
+
     if n_predios and n_puntos and "_pid" in puntos_afectados.columns:
+        base_conteo = puntos_afectados.dropna(subset=["_pid"]).copy()
+        # Coercer a numérico antes de sumar: la capa puede traerlas como texto
+        for origen in set(columnas_suma.values()):
+            base_conteo[origen] = _num_series(base_conteo[origen])
+        # Códigos SIT que caen dentro del terreno (trazabilidad predio ↔ censo)
+        agg_codigos: dict[str, Any] = {}
+        if col_sit and col_sit in base_conteo.columns:
+            base_conteo["_sit_txt"] = _codigo_texto(base_conteo[col_sit])
+            agg_codigos["codigos_sit"] = ("_sit_txt", _juntar_codigos)
         conteo = (
-            puntos_afectados.dropna(subset=["_pid"])
-            .groupby("_pid")
+            base_conteo.groupby("_pid")
             .agg(
                 n_puntos_bovinos=("_ptid", "count"),
-                **(
-                    { "animales_en_predio": (col_anim, "sum") }
-                    if col_anim and col_anim in puntos_afectados.columns
-                    else {}
-                ),
+                **{destino: (origen, "sum") for destino, origen in columnas_suma.items()},
+                **agg_codigos,
             )
             .reset_index()
         )
         afectados = afectados.merge(conteo, on="_pid", how="left")
         afectados["n_puntos_bovinos"] = afectados["n_puntos_bovinos"].fillna(0).astype(int)
-        if "animales_en_predio" in afectados.columns:
-            afectados["animales_en_predio"] = _num_series(afectados["animales_en_predio"]).fillna(0)
-        else:
+        for destino in columnas_suma:
+            afectados[destino] = _num_series(afectados[destino]).fillna(0)
+        if "animales_en_predio" not in afectados.columns:
             afectados["animales_en_predio"] = 0
+        if "codigos_sit" in afectados.columns:
+            afectados["codigos_sit"] = afectados["codigos_sit"].fillna("")
+        # La capa de intersección lleva los mismos datos, para etiquetar en QGIS
+        if afectados_inter is not None and len(afectados_inter):
+            cols_traza = ["_pid", "n_puntos_bovinos", "animales_en_predio"]
+            if "codigos_sit" in afectados.columns:
+                cols_traza.append("codigos_sit")
+            afectados_inter = afectados_inter.merge(
+                afectados[cols_traza], on="_pid", how="left"
+            )
     elif n_predios:
         afectados["n_puntos_bovinos"] = 0
         afectados["animales_en_predio"] = 0
+        afectados["codigos_sit"] = ""
+        for destino in columnas_suma:
+            afectados[destino] = 0
 
     # ---- 7. Exportar capas ----
     _prog(88, "Exportando capas vectoriales…")
@@ -587,9 +736,14 @@ def analizar_afectaciones(
         ("Archivo inundación", str(ruta_inundacion)),
         ("Archivo censo bovino", str(ruta_bovinos)),
         ("Archivo predios catastrales", str(ruta_predios)),
+        ("Capas catastrales usadas", ", ".join(capas_usadas) if capas_usadas else "capa única"),
         ("Polígonos de inundación (entrada)", f"{len(flood):,}"),
         ("Puntos censo bovino (entrada)", f"{len(pts):,}"),
-        ("Predios catastrales (entrada)", f"{len(predios):,}"),
+        ("Predios catastrales en el área (únicos por código)", f"{len(predios):,}"),
+        *[
+            (f"  · Predios aportados por «{capa}»", f"{n:,}")
+            for capa, n in conteo_origen.items()
+        ],
         ("Área total inundada (ha)", round(area_inund_total_ha, 2)),
         ("Predios catastrales afectados", n_predios),
         ("Área inundada dentro de predios (ha)", round(ha_inund_predios, 2)),
@@ -606,7 +760,17 @@ def analizar_afectaciones(
             if n_puntos and "tipo_punto" in puntos_afectados.columns
             else 0,
         ),
-        ("Animales posiblemente afectados", int(animales_totales)),
+        (
+            "Animales posiblemente afectados",
+            int(animales_totales)
+            if col_anim
+            else "Sin dato: el censo cargado no trae columna de animales",
+        ),
+        ("Columna de animales usada", col_anim or "ninguna"),
+        *[
+            (f"  · Total {etiq}", int(v))
+            for etiq, v in totales_especie.items()
+        ],
         ("Tiempo de proceso (s)", round(time.time() - t0, 1)),
     ]
     df_resumen = pd.DataFrame(resumen_filas, columns=["Indicador", "Valor"])
@@ -618,16 +782,23 @@ def analizar_afectaciones(
             for c in [
                 col_codigo,
                 col_uuid,
+                cat.COL_ORIGEN,
+                cat.COL_DIVIPOLA,
+                "departamento",
                 "departamen",
                 "municipio",
+                "numero_predial",
                 "numero_pre",
+                "area_terreno",
                 "area_terre",
                 "area_digit",
                 "area_predio_ha",
                 "area_inundada_ha",
                 "pct_inundado",
                 "n_puntos_bovinos",
+                "codigos_sit",
                 "animales_en_predio",
+                *[f"{etiq}_en_predio" for _, etiq in especies_presentes],
                 "tipo_afectacion",
                 "destinacio",
                 "nombre_ges",
@@ -635,6 +806,9 @@ def analizar_afectaciones(
             ]
             if c and c in afectados.columns
         ]
+        # La columna del total de animales puede ser también una especie:
+        # sin deduplicar quedaría repetida en el Excel.
+        cols_pred_pref = list(dict.fromkeys(cols_pred_pref))
         otras = [
             c
             for c in afectados.columns
@@ -666,6 +840,7 @@ def analizar_afectaciones(
                 "LATITUD",
                 "LONGITUD",
                 col_anim,
+                *[c for c, _ in especies_presentes],
                 "Suma de HE",
                 "Suma de MA",
                 "Suma de RE",
@@ -679,6 +854,7 @@ def analizar_afectaciones(
             ]
             if c and c in puntos_afectados.columns
         ]
+        cols_pt_pref = list(dict.fromkeys(cols_pt_pref))
         otras_pt = [
             c
             for c in puntos_afectados.columns
@@ -701,16 +877,21 @@ def analizar_afectaciones(
     if n_puntos:
         col_dpto = _col_si_existe(puntos_afectados, ["DEPARTAMEN", "Depto", "departamento"])
         if col_dpto:
-            agg_dict: dict[str, Any] = {"_ptid": "count"}
-            if col_anim and col_anim in puntos_afectados.columns:
-                agg_dict[col_anim] = "sum"
             tmp = puntos_afectados.copy()
+            agg_dict: dict[str, Any] = {"_ptid": "count"}
+            renombres_dpto: dict[str, str] = {"_ptid": "puntos_afectados"}
             if col_anim and col_anim in tmp.columns:
                 tmp[col_anim] = _num_series(tmp[col_anim])
+                agg_dict[col_anim] = "sum"
+                renombres_dpto[col_anim] = "animales"
+            for c, etiq in especies_presentes:
+                if c == col_anim:
+                    continue
+                tmp[c] = _num_series(tmp[c])
+                agg_dict[c] = "sum"
+                renombres_dpto[c] = etiq
             g = tmp.groupby(col_dpto, dropna=False).agg(agg_dict).reset_index()
-            g = g.rename(columns={"_ptid": "puntos_afectados"})
-            if col_anim and col_anim in g.columns:
-                g = g.rename(columns={col_anim: "animales"})
+            g = g.rename(columns=renombres_dpto)
             df_por_dpto = g.sort_values("puntos_afectados", ascending=False)
 
     with pd.ExcelWriter(ruta_excel, engine="openpyxl") as writer:
@@ -730,6 +911,11 @@ def analizar_afectaciones(
                     "Punto en predio afectado",
                     "Punto en inundación sin catastro",
                     "Animales posiblemente afectados",
+                    "Desglose por especie",
+                    "codigos_sit",
+                    "Fuente catastral (origen_capa)",
+                    "Predios repetidos por código",
+                    "Departamento y municipio por DIVIPOLA",
                     "CRS de cálculo",
                 ],
                 "Definición": [
@@ -740,6 +926,28 @@ def analizar_afectaciones(
                     "Punto del censo que cae sobre la inundación y no está contenido "
                     "en ningún polígono catastral de la capa cargada.",
                     f"Suma de la columna «{col_anim or 'N/D'}» de los puntos afectados.",
+                    (
+                        "Columnas «<especie>_en_predio» y su total en el Resumen: "
+                        + ", ".join(f"{etiq} = {c}" for c, etiq in especies_presentes)
+                        + ". Ojo: «animales_en_predio» repite la especie que se usó "
+                        "como total; no sume esa columna con la de su especie."
+                    )
+                    if especies_presentes
+                    else "El censo cargado no trae desglose por especie.",
+                    "Códigos SIT del censo bovino que caen dentro del terreno, "
+                    "separados por punto y coma. Permite ir del terreno catastral "
+                    "a los predios del censo que contiene; el camino inverso está "
+                    "en la hoja de puntos, en la columna «codigo_predio». La capa "
+                    "de intersección lleva la misma columna para etiquetar en QGIS.",
+                    "Capa del geopaquete de la que salió el predio. Las capas se unen "
+                    "por la columna «codigo»: la que trae atributos completos tiene "
+                    "prioridad y la otra solo aporta predios que no existían en ella.",
+                    "La base catastral repite el predio por cada derecho o propietario, "
+                    "con la misma geometría. Se deja un solo registro por código, de lo "
+                    "contrario el área afectada se contaría varias veces.",
+                    "Los 5 primeros dígitos del código predial son el código DIVIPOLA del "
+                    "municipio. Con ellos se completan departamento y municipio de los "
+                    "predios que solo traen código, cruzando con MGN-DANE.",
                     f"{CRS_METRIC} (MAGNA-SIRGAS Origen Nacional, metros).",
                 ],
             }
@@ -761,6 +969,8 @@ def analizar_afectaciones(
         "ha_inundada_predios": ha_inund_predios,
         "area_inund_total_ha": area_inund_total_ha,
         "animales": int(animales_totales),
+        "capas_catastro": capas_usadas or [],
+        "predios_por_capa": conteo_origen,
         "segundos": round(time.time() - t0, 1),
     }
 
@@ -787,20 +997,34 @@ class VentanaAfectacionesInundacion:
         self.var_bovinos = tk.StringVar()
         self.var_predios = tk.StringVar()
         self.var_salida = tk.StringVar()
+        self.capas_predios: list[dict[str, Any]] = []
 
         # Valores por defecto si existen en el disco del usuario
         base = Path(r"E:\MINISTERIO 2026\JULIO\INUNDACIONES")
         if base.exists():
             p_in = base / "inundaciones_llano_julio_2026" / "inundacion_10_12_julio.shp"
-            p_bo = base / "predios bovinos" / "predios_bovinos_dentro_departamentos_afectados.shp"
-            p_pr = base / "shp predios" / "predios_inundacion_julio_2026.shp"
             if p_in.exists():
                 self.var_inundacion.set(str(p_in))
-            if p_bo.exists():
-                self.var_bovinos.set(str(p_bo))
-            if p_pr.exists():
-                self.var_predios.set(str(p_pr))
             self.var_salida.set(str(base / "RESULTADOS_AFECTACION"))
+
+        # Censo: base 2C 2025 con RUV y desglose por especie
+        p_bo = Path(
+            r"C:\Users\mayay\OneDrive - Ministerio de Agricultura y Desarrollo Rural"
+            r"\Mayra Personal\Ministerio de Agricultura\BASE DE PREDIOS"
+            r"\BASE PREDIOS 2C 2025\BASE_PREDIOS_2C_2025_GEO_RUV.gpkg"
+        )
+        if not p_bo.exists():
+            p_bo = base / "predios bovinos" / "predios_bovinos_dentro_departamentos_afectados.shp"
+        if p_bo.exists():
+            self.var_bovinos.set(str(p_bo))
+
+        # Catastro: el geopaquete de dos capas es la fuente preferida
+        p_gpkg = Path(
+            r"E:\MINISTERIO 2026\MAYO\CODIGO POLIGONOS CATASTRALES"
+            r"\RECOPILACION_BASE_CATASTRAL_COLOMBIA.gpkg"
+        )
+        if p_gpkg.exists():
+            self.var_predios.set(str(p_gpkg))
 
         self._configurar_estilos()
         self._construir_ui()
@@ -928,6 +1152,41 @@ class VentanaAfectacionesInundacion:
             self._elegir_predios,
         )
 
+        # --- Capas del geopaquete ---
+        self.grp_capas = ttk.LabelFrame(
+            cuerpo, text=" Capas del geopaquete catastral ", padding=12
+        )
+        self.grp_capas.pack(fill=tk.X, pady=(0, 10))
+        ttk.Label(
+            self.grp_capas,
+            text=(
+                "Las capas se unen por la columna «codigo»: la primera de la lista manda "
+                "en los atributos y las siguientes solo aportan predios que no estén en "
+                "ella. Seleccione una o varias (Ctrl + clic)."
+            ),
+            style="Card.TLabel",
+            wraplength=820,
+            justify=tk.LEFT,
+        ).pack(anchor=tk.W, pady=(0, 6))
+        cont_lista = ttk.Frame(self.grp_capas)
+        cont_lista.pack(fill=tk.X)
+        self.lst_capas = tk.Listbox(
+            cont_lista,
+            selectmode=tk.EXTENDED,
+            height=4,
+            exportselection=False,
+            font=("Segoe UI", 9),
+            bg=BLANCO, fg=TEXTO,
+            highlightthickness=1, highlightbackground=BORDE,
+            relief=tk.FLAT,
+            activestyle="none",
+        )
+        self.lst_capas.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        sb_capas = ttk.Scrollbar(cont_lista, orient=tk.VERTICAL, command=self.lst_capas.yview)
+        sb_capas.pack(side=tk.RIGHT, fill=tk.Y)
+        self.lst_capas.configure(yscrollcommand=sb_capas.set)
+        self._refrescar_capas()
+
         # --- Salida ---
         grp2 = ttk.LabelFrame(cuerpo, text=" Carpeta de resultados ", padding=12)
         grp2.pack(fill=tk.X, pady=(0, 10))
@@ -947,7 +1206,9 @@ class VentanaAfectacionesInundacion:
             text=(
                 "Reglas: (1) predio afectado = intersección con inundación · "
                 "(2) punto en predio afectado = afectado aunque no caiga sobre el agua · "
-                "(3) punto sobre inundación sin catastro = punto afectado (sin predio vinculado)."
+                "(3) punto sobre inundación sin catastro = punto afectado (sin predio vinculado) · "
+                "(4) del geopaquete solo se leen los predios que puede tocar la inundación, "
+                "unidos por «codigo» y con un solo registro por predio."
             ),
             bg="#EEF4FB", fg=AZUL_PRIMARIO, font=("Segoe UI", 8),
             wraplength=840, justify=tk.LEFT, padx=10, pady=8,
@@ -1068,14 +1329,64 @@ class VentanaAfectacionesInundacion:
         p = filedialog.askopenfilename(
             title="Polígonos catastrales",
             filetypes=[
-                ("Capas vectoriales", "*.shp *.gpkg"),
-                ("Shapefile", "*.shp"),
+                ("Capas vectoriales", "*.gpkg *.shp"),
                 ("GeoPackage", "*.gpkg"),
+                ("Shapefile", "*.shp"),
                 ("Todos", "*.*"),
             ],
         )
         if p:
             self.var_predios.set(p)
+            self._refrescar_capas()
+
+    def _refrescar_capas(self) -> None:
+        """Lee las capas del geopaquete catastral y las ofrece para selección."""
+        self.lst_capas.configure(state=tk.NORMAL)
+        self.lst_capas.delete(0, tk.END)
+        self.capas_predios = []
+        ruta = self.var_predios.get().strip()
+        if not ruta or not Path(ruta).exists():
+            self.lst_capas.insert(tk.END, "  (seleccione primero la capa catastral)")
+            self.lst_capas.configure(state=tk.DISABLED)
+            return
+        if not cat.es_geopaquete(ruta):
+            self.lst_capas.insert(
+                tk.END, f"  {Path(ruta).name} — capa única, se lee completa"
+            )
+            self.lst_capas.configure(state=tk.DISABLED)
+            return
+
+        try:
+            self.capas_predios = cat.listar_capas(ruta)
+        except Exception as exc:
+            self.lst_capas.insert(tk.END, f"  No se pudieron leer las capas: {exc}")
+            self.lst_capas.configure(state=tk.DISABLED)
+            return
+
+        if not self.capas_predios:
+            self.lst_capas.insert(tk.END, "  El geopaquete no tiene capas poligonales")
+            self.lst_capas.configure(state=tk.DISABLED)
+            return
+
+        por_defecto = set(cat.capas_por_defecto(ruta))
+        for i, capa in enumerate(self.capas_predios):
+            marca = "codigo" if capa["tiene_codigo"] else "sin columna codigo"
+            self.lst_capas.insert(
+                tk.END,
+                f"  {capa['nombre']}  ·  {capa['registros']:,} polígonos  ·  "
+                f"{capa['n_campos']} campos  ·  {marca}",
+            )
+            if capa["nombre"] in por_defecto:
+                self.lst_capas.selection_set(i)
+
+    def _capas_seleccionadas(self) -> list[str] | None:
+        """Capas elegidas en la lista, en el orden de prioridad mostrado."""
+        if not self.capas_predios:
+            return None
+        idx = self.lst_capas.curselection()
+        if not idx:
+            return None
+        return [self.capas_predios[i]["nombre"] for i in idx]
 
     def _elegir_salida(self) -> None:
         p = filedialog.askdirectory(title="Carpeta de resultados")
@@ -1146,6 +1457,7 @@ class VentanaAfectacionesInundacion:
         bov = self.var_bovinos.get().strip()
         pred = self.var_predios.get().strip()
         sal = self.var_salida.get().strip()
+        capas = self._capas_seleccionadas()
 
         faltantes = []
         if not inund or not Path(inund).exists():
@@ -1156,6 +1468,8 @@ class VentanaAfectacionesInundacion:
             faltantes.append("polígonos catastrales")
         if not sal:
             faltantes.append("carpeta de resultados")
+        if cat.es_geopaquete(pred) and self.capas_predios and not capas:
+            faltantes.append("al menos una capa del geopaquete catastral")
         if faltantes:
             messagebox.showwarning(
                 "Campos incompletos",
@@ -1187,6 +1501,7 @@ class VentanaAfectacionesInundacion:
 
                 res = analizar_afectaciones(
                     inund, bov, pred, sal,
+                    capas_predios=capas,
                     log=log_cb, progreso=prog_cb,
                 )
                 self.cola.put(("fin", (True, res)))
@@ -1218,10 +1533,12 @@ class VentanaAfectacionesInundacion:
 def main() -> int:
     # Si se pasa --cli con rutas, modo no interactivo (pruebas / automatización)
     if len(sys.argv) >= 5 and sys.argv[1] == "--cli":
+        # --cli <inundacion> <bovinos> <catastro> [salida] [capa1,capa2]
         _, _, inund, bov, pred, *resto = sys.argv
         sal = resto[0] if resto else str(Path(pred).parent / "RESULTADOS_AFECTACION")
+        capas = [c for c in resto[1].split(",") if c.strip()] if len(resto) > 1 else None
         try:
-            analizar_afectaciones(inund, bov, pred, sal)
+            analizar_afectaciones(inund, bov, pred, sal, capas_predios=capas)
             return 0
         except Exception:
             traceback.print_exc()
