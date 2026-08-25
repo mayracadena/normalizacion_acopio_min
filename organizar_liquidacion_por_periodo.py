@@ -15,6 +15,12 @@ Comportamiento ante carpetas nuevas (mes siguiente)
 Por defecto SOLO procesa carpetas que NO se llaman como un periodo
 (ej. "Liquidacion 2026-08-15"). Las ya organizadas ("mayo 2026", ...) se omiten.
 
+Reproceso (archivo que ya existe en el destino)
+-----------------------------------------------
+Si el archivo ya estaba en la carpeta del periodo, se REEMPLAZA por la versión
+nueva; no se crea "_dup1". El sufijo "_dupN" solo aparece cuando en la MISMA
+corrida hay dos archivos DISTINTOS (contenido diferente) con el mismo nombre.
+
 Uso CLI:
   python organizar_liquidacion_por_periodo.py
   python organizar_liquidacion_por_periodo.py --no-interactivo --origen "..."
@@ -24,6 +30,7 @@ Uso CLI:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import logging
 import os
 import queue
@@ -66,6 +73,17 @@ PERIODO_FOLDER_RE = re.compile(
     re.IGNORECASE,
 )
 LOTE_FOLDER_RE = re.compile(r"^liquidaci[oó]n\s+\d{4}-\d{2}-\d{2}$", re.IGNORECASE)
+
+# Estados que representan un movimiento (real o simulado) del archivo.
+ESTADOS_MOVIMIENTO = [
+    "pendiente_mover",
+    "pendiente_mover_reemplazo",
+    "pendiente_mover_renombrado",
+    "movido",
+    "movido_reemplazado",
+    "movido_renombrado",
+]
+ESTADOS_MOVIDOS = ["movido", "movido_reemplazado", "movido_renombrado"]
 
 
 # ---------------------------------------------------------------------------
@@ -378,16 +396,54 @@ def listar_excels(
     return archivos, omitidos
 
 
-def destino_unico(destino: Path) -> Path:
-    if not destino.exists():
+def destino_unico(destino: Path, reservados: set[str] | None = None) -> Path:
+    """Nombre libre con sufijo _dupN.
+
+    Solo se usa cuando en la MISMA corrida dos archivos distintos apuntan al
+    mismo destino; si el destino existe de una corrida anterior se sobrescribe
+    (ver `mover_reemplazando`).
+    """
+    reservados = reservados or set()
+
+    def ocupado(ruta: Path) -> bool:
+        return ruta.exists() or str(ruta).casefold() in reservados
+
+    if not ocupado(destino):
         return destino
     stem, suf = destino.stem, destino.suffix
     n = 1
     while True:
         candidato = destino.with_name(f"{stem}_dup{n}{suf}")
-        if not candidato.exists():
+        if not ocupado(candidato):
             return candidato
         n += 1
+
+
+def mismo_contenido(a: Path, b: Path) -> bool:
+    """True si los dos archivos son byte a byte iguales."""
+    try:
+        if a.stat().st_size != b.stat().st_size:
+            return False
+        h = []
+        for ruta in (a, b):
+            md5 = hashlib.md5()
+            with open(ruta, "rb") as fh:
+                for bloque in iter(lambda: fh.read(1024 * 1024), b""):
+                    md5.update(bloque)
+            h.append(md5.hexdigest())
+        return h[0] == h[1]
+    except OSError:
+        return False
+
+
+def mover_reemplazando(origen: Path, destino: Path) -> None:
+    """Mueve sobrescribiendo el destino si ya existía."""
+    try:
+        os.replace(str(origen), str(destino))
+    except OSError:
+        # Distinta unidad (o rename no permitido): copiar encima y borrar.
+        shutil.copy2(str(origen), str(destino))
+        os.unlink(str(origen))
 
 
 def procesar(
@@ -420,6 +476,9 @@ def procesar(
     filas: list[dict[str, Any]] = []
     contadores: Counter[str] = Counter()
     total = len(archivos)
+    # Destinos ya tomados en ESTA corrida (para no pisar dos archivos
+    # distintos que se llaman igual y caen en el mismo periodo).
+    destinos_reservados: dict[str, Path] = {}
 
     for i, ruta in enumerate(archivos, start=1):
         if progreso:
@@ -485,20 +544,52 @@ def procesar(
                 continue
 
         renombrado = False
+        reemplaza = False
         dest_final = dest_path
-        if dest_path.exists() and dest_path.resolve() != ruta.resolve():
-            dest_final = destino_unico(dest_path)
-            renombrado = True
+        mismo_archivo = dest_path.exists() and dest_path.resolve() == ruta.resolve()
+
+        clave_dest = str(dest_path).casefold()
+        origen_previo = destinos_reservados.get(clave_dest)
+
+        if origen_previo is not None and not mismo_archivo:
+            # En modo ejecutar el archivo previo ya se movió al destino.
+            referencia = dest_path if dest_path.exists() else origen_previo
+            if mismo_contenido(ruta, referencia):
+                # Copia idéntica del mismo archivo: no tiene sentido duplicarla.
+                reemplaza = True
+            else:
+                # Dos archivos DISTINTOS con el mismo nombre en esta corrida:
+                # no se pueden pisar entre sí.
+                dest_final = destino_unico(dest_path, set(destinos_reservados))
+                renombrado = True
+        elif dest_path.exists() and not mismo_archivo:
+            # Ya estaba de una corrida anterior: se reemplaza (reproceso).
+            reemplaza = True
+
+        destinos_reservados[str(dest_final).casefold()] = ruta
 
         observacion = ""
         if renombrado:
-            observacion = f"Destino ocupado; se usará nombre {dest_final.name}"
+            observacion = (
+                f"Otro archivo distinto ya ocupó el destino en esta corrida; "
+                f"se usará el nombre {dest_final.name}"
+            )
+        elif reemplaza:
+            observacion = (
+                "Copia idéntica ya movida en esta corrida; se reemplaza"
+                if origen_previo is not None
+                else "Ya existía en el destino; se reemplaza por esta versión"
+            )
 
         if ejecutar:
             try:
                 dest_dir.mkdir(parents=True, exist_ok=True)
-                shutil.move(str(ruta), str(dest_final))
-                estado = "movido_renombrado" if renombrado else "movido"
+                if reemplaza:
+                    mover_reemplazando(ruta, dest_final)
+                    estado = "movido_reemplazado"
+                else:
+                    shutil.move(str(ruta), str(dest_final))
+                    estado = "movido_renombrado" if renombrado else "movido"
                 accion = "mover"
             except Exception as exc:  # noqa: BLE001
                 estado = "error"
@@ -507,7 +598,12 @@ def procesar(
                 dest_final = dest_path
                 _log(f"Error moviendo {ruta} -> {dest_path}: {exc}")
         else:
-            estado = "pendiente_mover_renombrado" if renombrado else "pendiente_mover"
+            if renombrado:
+                estado = "pendiente_mover_renombrado"
+            elif reemplaza:
+                estado = "pendiente_mover_reemplazo"
+            else:
+                estado = "pendiente_mover"
             accion = "simular_mover"
 
         filas.append(
@@ -572,16 +668,7 @@ def guardar_reporte(
             {
                 "campo": "a_mover",
                 "valor": int(
-                    df["estado"]
-                    .isin(
-                        [
-                            "pendiente_mover",
-                            "pendiente_mover_renombrado",
-                            "movido",
-                            "movido_renombrado",
-                        ]
-                    )
-                    .sum()
+                    df["estado"].isin(ESTADOS_MOVIMIENTO).sum()
                 ),
             },
             {
@@ -591,6 +678,14 @@ def guardar_reporte(
             {
                 "campo": "ya_organizados",
                 "valor": int((df["estado"] == "ya_organizado").sum()),
+            },
+            {
+                "campo": "reemplazados",
+                "valor": int(
+                    df["estado"]
+                    .isin(["movido_reemplazado", "pendiente_mover_reemplazo"])
+                    .sum()
+                ),
             },
         ]
     )
@@ -620,16 +715,7 @@ def guardar_reporte(
         df_out.to_excel(writer, sheet_name="Detalle", index=False)
         df_conflictos.to_excel(writer, sheet_name="Conflictos_periodo", index=False)
 
-        movs = df_out[
-            df_out["estado"].isin(
-                [
-                    "pendiente_mover",
-                    "pendiente_mover_renombrado",
-                    "movido",
-                    "movido_renombrado",
-                ]
-            )
-        ]
+        movs = df_out[df_out["estado"].isin(ESTADOS_MOVIMIENTO)]
         movs.to_excel(writer, sheet_name="Movimientos", index=False)
 
         sin_match = df_out[df_out["estado"] == "sin_match_registro"]
@@ -1029,24 +1115,13 @@ class VentanaOrganizarLiquidacion:
             )
             log(f"Reporte guardado: {ruta_reporte}")
 
-            n_mov = int(
-                df["estado"]
-                .isin(
-                    [
-                        "pendiente_mover",
-                        "pendiente_mover_renombrado",
-                        "movido",
-                        "movido_renombrado",
-                    ]
-                )
-                .sum()
-            )
+            n_mov = int(df["estado"].isin(ESTADOS_MOVIMIENTO).sum())
             n_ok = int((df["estado"] == "ya_organizado").sum())
             n_sin = int((df["estado"] == "sin_match_registro").sum())
             n_err = int((df["estado"] == "error").sum())
 
             if ejecutar:
-                movidos = int(df["estado"].isin(["movido", "movido_renombrado"]).sum())
+                movidos = int(df["estado"].isin(ESTADOS_MOVIDOS).sum())
                 mensaje = (
                     f"Proceso completado.\n\n"
                     f"Archivos movidos: {movidos}\n"
@@ -1181,24 +1256,13 @@ def main_cli(args: argparse.Namespace) -> int:
         LOGGER.exception("Fallo la organización: %s", exc)
         return 1
 
-    n_mov = int(
-        df["estado"]
-        .isin(
-            [
-                "pendiente_mover",
-                "pendiente_mover_renombrado",
-                "movido",
-                "movido_renombrado",
-            ]
-        )
-        .sum()
-    )
+    n_mov = int(df["estado"].isin(ESTADOS_MOVIMIENTO).sum())
     print()
     print("=" * 60)
     if ejecutar:
         print(
             f"Listo. Archivos movidos: "
-            f"{int(df['estado'].isin(['movido', 'movido_renombrado']).sum())}"
+            f"{int(df['estado'].isin(ESTADOS_MOVIDOS).sum())}"
         )
     else:
         print(f"Simulación terminada. Archivos que se moverían: {n_mov}")
