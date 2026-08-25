@@ -296,13 +296,13 @@ def analizar_afectaciones(
     # ---- 1. Carga ----
     _prog(3, "Cargando áreas incendiadas…")
     log("① Cargando polígonos de área incendiada…")
-    fuego = gpd.read_file(ruta_incendios, engine="pyogrio")
+    fuego = cat.leer_vector(ruta_incendios, log=log)
     fuego = _asegurar_valido(fuego)
     log(f"   → {len(fuego):,} cicatrices · CRS={fuego.crs}")
 
     _prog(12, "Cargando censo bovino…")
     log("② Cargando puntos del censo bovino…")
-    pts = gpd.read_file(ruta_bovinos, engine="pyogrio")
+    pts = cat.leer_vector(ruta_bovinos, log=log)
     pts = _asegurar_valido(pts)
     pts = _puntos_simples(pts)
     log(f"   → {len(pts):,} puntos · CRS={pts.crs}")

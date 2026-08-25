@@ -283,13 +283,13 @@ def analizar_afectaciones(
     # ---- 1. Carga ----
     _prog(3, "Cargando inundación…")
     log("① Cargando polígonos de inundación…")
-    flood = gpd.read_file(ruta_inundacion, engine="pyogrio")
+    flood = cat.leer_vector(ruta_inundacion, log=log)
     flood = _asegurar_valido(flood)
     log(f"   → {len(flood):,} polígonos · CRS={flood.crs}")
 
     _prog(12, "Cargando censo bovino…")
     log("② Cargando puntos del censo bovino…")
-    pts = gpd.read_file(ruta_bovinos, engine="pyogrio")
+    pts = cat.leer_vector(ruta_bovinos, log=log)
     pts = _asegurar_valido(pts)
     pts = _puntos_simples(pts)
     log(f"   → {len(pts):,} puntos · CRS={pts.crs}")

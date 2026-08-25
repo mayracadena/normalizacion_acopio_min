@@ -82,6 +82,60 @@ def _col(df: pd.DataFrame | gpd.GeoDataFrame, candidatos: Sequence[str]) -> str 
 
 
 # ===========================================================================
+# Lectura tolerante a la codificación del shapefile
+# ===========================================================================
+
+# Un shapefile guarda sus textos en el .dbf y declara la codificación en el
+# .cpg. Cuando el .cpg miente, pyogrio le cree y revienta con UnicodeDecodeError.
+# Caso real: los shapefiles de incendios exportados desde GEE escriben el .dbf en
+# la página de códigos de DOS (CP437/CP850, donde 0xA5 es «Ñ») pero estampan
+# «UTF-8» en el .cpg; el primer municipio con eñe —Saldaña, Tolima— tumba la
+# lectura. Orden de respaldo: primero DOS, después Windows, y latin-1 de último
+# porque nunca falla pero puede dejar mojibake.
+ENCODINGS_RESPALDO = ("cp850", "cp1252", "latin-1")
+
+
+def leer_vector(
+    ruta: str | Path,
+    *,
+    log: Callable[[str], None] = _nada,
+    **kwargs: Any,
+) -> gpd.GeoDataFrame:
+    """Lee una capa vectorial sin caerse si el .cpg del shapefile miente.
+
+    Intenta primero la codificación que declara el archivo (lo correcto para
+    capas bien escritas) y solo si falla la decodificación prueba las de
+    respaldo, avisando por el log cuál funcionó. Acepta los mismos argumentos
+    que `pyogrio.read_dataframe` (`layer`, `bbox`, `read_geometry`…).
+    """
+    try:
+        return pyogrio.read_dataframe(str(ruta), **kwargs)
+    except UnicodeDecodeError as exc:
+        fallo = exc
+
+    nombre = Path(ruta).name
+    log(
+        f"   ⚠ «{nombre}» declara una codificación que no corresponde a su "
+        f"contenido ({fallo}). Reintentando…"
+    )
+    for enc in ENCODINGS_RESPALDO:
+        try:
+            gdf = pyogrio.read_dataframe(str(ruta), encoding=enc, **kwargs)
+        except (UnicodeDecodeError, ValueError):
+            continue
+        log(f"   ✓ «{nombre}» leído como {enc} (el .cpg dice otra cosa; conviene corregirlo)")
+        return gdf
+
+    raise ValueError(
+        f"No se pudo decodificar el texto de «{nombre}» con ninguna de las "
+        f"codificaciones probadas (declarada, {', '.join(ENCODINGS_RESPALDO)}).\n"
+        f"Detalle: {fallo}\n"
+        "Abra la capa en QGIS y expórtela de nuevo con codificación UTF-8, o "
+        "corrija el archivo .cpg para que declare la codificación real."
+    ) from fallo
+
+
+# ===========================================================================
 # Inspección de la fuente
 # ===========================================================================
 
@@ -300,7 +354,7 @@ def cargar_catastro_evento(
     # --- Shapefile / capa simple: comportamiento clásico (lectura completa) ---
     if not es_geopaquete(ruta):
         log(f"   Leyendo capa catastral completa: {ruta.name}")
-        gdf = gpd.read_file(ruta, engine="pyogrio")
+        gdf = leer_vector(ruta, log=log)
         if gdf.crs is None:
             raise ValueError(f"La capa «{ruta.name}» no tiene sistema de coordenadas (CRS).")
         gdf = _normalizar_capa(gdf, ruta.stem)
@@ -470,7 +524,7 @@ def completar_divipola(
         return out
 
     try:
-        mgn = pyogrio.read_dataframe(str(ruta_mgn), read_geometry=False)
+        mgn = leer_vector(ruta_mgn, log=log, read_geometry=False)
     except Exception as exc:
         log(f"   ⚠ No se pudo leer MGN ({exc}); no se completa DIVIPOLA.")
         return out
