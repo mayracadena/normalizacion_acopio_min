@@ -359,6 +359,48 @@ REGISTRO: list[Proceso] = [
         ),
     ),
     Proceso(
+        id="afectaciones_sismo",
+        titulo="Afectaciones por sismo (intensidad instrumental)",
+        descripcion=(
+            "Cruza la huella de intensidad instrumental del sismo (ShakeMap, "
+            "mi.shp) con las secciones rurales y urbanas del DANE, los "
+            "municipios, las plantas de leche, el censo bovino y el catastro. "
+            "A cada elemento le asigna la banda de intensidad que aporta más "
+            "área, su nivel en la escala de Mercalli y el daño potencial, y "
+            "reparte la población del censo DANE por banda."
+        ),
+        categoria=CAT_UTILIDADES,
+        script="analisis_afectaciones_sismo.py",
+        tipo="ventana",
+        entrada=(
+            "Shapefile de intensidad instrumental del sismo (mi.shp del "
+            "ShakeMap) y carpeta de salida. Opcionalmente las secciones "
+            "rurales y urbanas del DANE, MGN_ADM_MPIO_GRAFICO.shp, los puntos "
+            "del censo bovino y la capa catastral; la que se deje vacía "
+            "simplemente no genera su producto. Las plantas se traen de la "
+            "vista v_plantas_qgis de la base USPL."
+        ),
+        salida=(
+            "Shapefiles de secciones rurales y urbanas afectadas (con sus "
+            "piezas por banda), municipios, plantas de leche, predios del "
+            "censo bovino y GeoPackage de predios catastrales. Cada capa lleva "
+            "al lado un Excel de control del mismo nombre con su tabla de "
+            "atributos, más el informe ejecutivo AFECTACION_SISMO: portada con "
+            "cifras clave calculadas por fórmula, tablas coloreadas con la "
+            "escala oficial del ShakeMap, metodología y diccionario de datos."
+        ),
+        notas=(
+            "Requiere geopandas, shapely, pyogrio y psycopg2 para las plantas. "
+            "A diferencia de incendio e inundación, un sismo cubre el "
+            "territorio de forma continua: casi todo polígono dentro de la "
+            "huella queda 100 % expuesto, así que lo que informa no es el "
+            "porcentaje de área sino la banda (MMI_MAY, la de mayor área, y "
+            "MMI_MAX, la más alta que lo toca). El catastro se recorre por una "
+            "malla de 20 km y solo se exporta la geometría de los predios con "
+            "punto del censo, salvo que se marque la casilla de capa completa."
+        ),
+    ),
+    Proceso(
         id="exportar_acopio_mensual",
         titulo="Exportar acopio por mes",
         descripcion=(
