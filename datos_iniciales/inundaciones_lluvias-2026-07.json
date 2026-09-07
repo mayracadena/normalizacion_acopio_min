@@ -1,0 +1,2154 @@
+{
+ "general": [
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "total_predios": 17731,
+   "predios_inundados": 2944,
+   "total_bovinos": 2409992.0,
+   "bovinos_inundados": 873095.0,
+   "pct_predios_inundados": 16.6,
+   "pct_bovinos_inundados": 36.23
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "total_predios": 12387,
+   "predios_inundados": 2053,
+   "total_bovinos": 1359439.0,
+   "bovinos_inundados": 434972.0,
+   "pct_predios_inundados": 16.57,
+   "pct_bovinos_inundados": 32.0
+  },
+  {
+   "DEPARTAMENTO": "NORTE DE SANTANDER",
+   "total_predios": 18258,
+   "predios_inundados": 37,
+   "total_bovinos": 434033.0,
+   "bovinos_inundados": 5444.0,
+   "pct_predios_inundados": 0.2,
+   "pct_bovinos_inundados": 1.25
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "total_predios": 80214,
+   "predios_inundados": 66,
+   "total_bovinos": 1202250.0,
+   "bovinos_inundados": 2195.0,
+   "pct_predios_inundados": 0.08,
+   "pct_bovinos_inundados": 0.18
+  }
+ ],
+ "produccion_dept": [
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "predios_productores": 8322,
+   "produccion_estimada_mensual_total": 14615749.51877858,
+   "predios_inundados": 1119,
+   "produccion_en_predios_inundados": 4150742.5984520367,
+   "valor_mensual_en_riesgo": 6198051752.820958,
+   "predios_riesgo_alto": 39,
+   "produccion_riesgo_alto": 183037.91139893103,
+   "valor_mensual_riesgo_alto": 252566099.4956467,
+   "pct_produccion_inundada": 28.4,
+   "pct_produccion_riesgo_alto": 1.25
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "predios_productores": 6694,
+   "produccion_estimada_mensual_total": 15509056.960267412,
+   "predios_inundados": 1138,
+   "produccion_en_predios_inundados": 4409952.000854145,
+   "valor_mensual_en_riesgo": 7510873292.795667,
+   "predios_riesgo_alto": 17,
+   "produccion_riesgo_alto": 39407.28447306768,
+   "valor_mensual_riesgo_alto": 67027003.86592369,
+   "pct_produccion_inundada": 28.43,
+   "pct_produccion_riesgo_alto": 0.25
+  },
+  {
+   "DEPARTAMENTO": "NORTE DE SANTANDER",
+   "predios_productores": 7245,
+   "produccion_estimada_mensual_total": 8394957.701406335,
+   "predios_inundados": 16,
+   "produccion_en_predios_inundados": 36702.09152513294,
+   "valor_mensual_en_riesgo": 81742170.76322456,
+   "predios_riesgo_alto": 1,
+   "produccion_riesgo_alto": 700.0000000000001,
+   "valor_mensual_riesgo_alto": 1590812.9320588242,
+   "pct_produccion_inundada": 0.44,
+   "pct_produccion_riesgo_alto": 0.01
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "predios_productores": 45356,
+   "produccion_estimada_mensual_total": 56835619.22225692,
+   "predios_inundados": 33,
+   "produccion_en_predios_inundados": 87191.63084595968,
+   "valor_mensual_en_riesgo": 171251807.462652,
+   "predios_riesgo_alto": 0,
+   "produccion_riesgo_alto": 0.0,
+   "valor_mensual_riesgo_alto": 0.0,
+   "pct_produccion_inundada": 0.15,
+   "pct_produccion_riesgo_alto": 0.0
+  }
+ ],
+ "municipal_ranking": [
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "PAZ DE ARIPORO",
+   "total_predios": 2515,
+   "predios_inundados": 1035,
+   "total_bovinos": 537650.0,
+   "bovinos_inundados": 314787.0,
+   "pct_predios_inundados": 41.15,
+   "pct_bovinos_inundados": 58.55
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "ARAUCA",
+   "total_predios": 1561,
+   "predios_inundados": 752,
+   "total_bovinos": 297385.0,
+   "bovinos_inundados": 203036.0,
+   "pct_predios_inundados": 48.17,
+   "pct_bovinos_inundados": 68.27
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "ARAUQUITA",
+   "total_predios": 3022,
+   "predios_inundados": 748,
+   "total_bovinos": 260303.0,
+   "bovinos_inundados": 65631.0,
+   "pct_predios_inundados": 24.75,
+   "pct_bovinos_inundados": 25.21
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "HATO COROZAL",
+   "total_predios": 1745,
+   "predios_inundados": 510,
+   "total_bovinos": 386073.0,
+   "bovinos_inundados": 193686.0,
+   "pct_predios_inundados": 29.23,
+   "pct_bovinos_inundados": 50.17
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "TRINIDAD",
+   "total_predios": 843,
+   "predios_inundados": 372,
+   "total_bovinos": 179129.0,
+   "bovinos_inundados": 106986.0,
+   "pct_predios_inundados": 44.13,
+   "pct_bovinos_inundados": 59.73
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "SAN LUIS DE PALENQUE",
+   "total_predios": 1075,
+   "predios_inundados": 313,
+   "total_bovinos": 217391.0,
+   "bovinos_inundados": 100889.0,
+   "pct_predios_inundados": 29.12,
+   "pct_bovinos_inundados": 46.41
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "OROCUÉ",
+   "total_predios": 669,
+   "predios_inundados": 279,
+   "total_bovinos": 146631.0,
+   "bovinos_inundados": 53274.0,
+   "pct_predios_inundados": 41.7,
+   "pct_bovinos_inundados": 36.33
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "PUERTO RONDÓN",
+   "total_predios": 424,
+   "predios_inundados": 218,
+   "total_bovinos": 155338.0,
+   "bovinos_inundados": 113808.0,
+   "pct_predios_inundados": 51.42,
+   "pct_bovinos_inundados": 73.26
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "CRAVO NORTE",
+   "total_predios": 387,
+   "predios_inundados": 126,
+   "total_bovinos": 82421.0,
+   "bovinos_inundados": 34251.0,
+   "pct_predios_inundados": 32.56,
+   "pct_bovinos_inundados": 41.56
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "PORE",
+   "total_predios": 784,
+   "predios_inundados": 126,
+   "total_bovinos": 68950.0,
+   "bovinos_inundados": 20751.0,
+   "pct_predios_inundados": 16.07,
+   "pct_bovinos_inundados": 30.1
+  }
+ ],
+ "nivel_afectacion": [
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 1001,
+   "produccion_estimada_mensual_sum": 3801225.436436001,
+   "valor_mensual_en_riesgo_sum": 5665579951.109451
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "%_nivel_afectacion": "26% - 50% Inundado",
+   "predios_count": 79,
+   "produccion_estimada_mensual_sum": 166479.2506171008,
+   "valor_mensual_en_riesgo_sum": 279905702.21586233
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "predios_count": 27,
+   "produccion_estimada_mensual_sum": 64366.41234482147,
+   "valor_mensual_en_riesgo_sum": 100231107.52263229
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "%_nivel_afectacion": "76% - 100% Inundado",
+   "predios_count": 12,
+   "produccion_estimada_mensual_sum": 118671.4990541096,
+   "valor_mensual_en_riesgo_sum": 152334991.97301432
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 33,
+   "produccion_estimada_mensual_sum": 87191.63084595968,
+   "valor_mensual_en_riesgo_sum": 171251807.462652
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 999,
+   "produccion_estimada_mensual_sum": 4061248.013153626,
+   "valor_mensual_en_riesgo_sum": 6924209125.734158
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "%_nivel_afectacion": "26% - 50% Inundado",
+   "predios_count": 122,
+   "produccion_estimada_mensual_sum": 309296.7032274469,
+   "valor_mensual_en_riesgo_sum": 519637163.19559526
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "predios_count": 16,
+   "produccion_estimada_mensual_sum": 38635.02746867013,
+   "valor_mensual_en_riesgo_sum": 65724730.34345498
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "%_nivel_afectacion": "76% - 100% Inundado",
+   "predios_count": 1,
+   "produccion_estimada_mensual_sum": 772.2570043975497,
+   "valor_mensual_en_riesgo_sum": 1302273.5224686947
+  },
+  {
+   "DEPARTAMENTO": "NORTE DE SANTANDER",
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 15,
+   "produccion_estimada_mensual_sum": 36002.09152513295,
+   "valor_mensual_en_riesgo_sum": 80151357.83116573
+  },
+  {
+   "DEPARTAMENTO": "NORTE DE SANTANDER",
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "predios_count": 1,
+   "produccion_estimada_mensual_sum": 700.0000000000001,
+   "valor_mensual_en_riesgo_sum": 1590812.9320588242
+  }
+ ],
+ "riesgo_alto_municipal": [
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "ARAUCA",
+   "predios_riesgo_alto": 13,
+   "produccion_riesgo_alto_mensual": 146104.84843831125,
+   "valor_mensual_riesgo_alto": 185951625.28512347,
+   "bovinos_riesgo_alto": 8493.0
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "ARAUQUITA",
+   "predios_riesgo_alto": 20,
+   "produccion_riesgo_alto_mensual": 31713.671742784085,
+   "valor_mensual_riesgo_alto": 57130220.23857857,
+   "bovinos_riesgo_alto": 2369.0
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "PORE",
+   "predios_riesgo_alto": 3,
+   "produccion_riesgo_alto_mensual": 11286.105386315616,
+   "valor_mensual_riesgo_alto": 21283188.757981878,
+   "bovinos_riesgo_alto": 762.0
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "YOPAL",
+   "predios_riesgo_alto": 2,
+   "produccion_riesgo_alto_mensual": 11763.130842778555,
+   "valor_mensual_riesgo_alto": 19188799.239998743,
+   "bovinos_riesgo_alto": 390.0
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "HATO COROZAL",
+   "predios_riesgo_alto": 5,
+   "produccion_riesgo_alto_mensual": 8952.09885064942,
+   "valor_mensual_riesgo_alto": 14023173.696749449,
+   "bovinos_riesgo_alto": 1419.0
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "PAZ DE ARIPORO",
+   "predios_riesgo_alto": 6,
+   "produccion_riesgo_alto_mensual": 7179.444238684911,
+   "valor_mensual_riesgo_alto": 12106850.549544128,
+   "bovinos_riesgo_alto": 1296.0
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "PUERTO RONDÓN",
+   "predios_riesgo_alto": 4,
+   "produccion_riesgo_alto_mensual": 4559.851331042755,
+   "valor_mensual_riesgo_alto": 8268226.423535459,
+   "bovinos_riesgo_alto": 520.0
+  },
+  {
+   "DEPARTAMENTO": "NORTE DE SANTANDER",
+   "MUNICIPIO": "SAN JOSÉ DE CÚCUTA",
+   "predios_riesgo_alto": 1,
+   "produccion_riesgo_alto_mensual": 700.0000000000001,
+   "valor_mensual_riesgo_alto": 1590812.9320588242,
+   "bovinos_riesgo_alto": 27.0
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "SARAVENA",
+   "predios_riesgo_alto": 2,
+   "produccion_riesgo_alto_mensual": 659.5398867929565,
+   "valor_mensual_riesgo_alto": 1216027.548409112,
+   "bovinos_riesgo_alto": 96.0
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "MANÍ",
+   "predios_riesgo_alto": 1,
+   "produccion_riesgo_alto_mensual": 226.5051546391753,
+   "valor_mensual_riesgo_alto": 424991.62164948456,
+   "bovinos_riesgo_alto": 88.0
+  }
+ ],
+ "tamano_productor": [
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "TAMANO_PRODUCTOR": "Grande",
+   "total_predios": 1583,
+   "predios_inundados": 547,
+   "total_bovinos": 757208.0,
+   "bovinos_inundados": 332436.0,
+   "pct_predios_inundados": 34.55,
+   "pct_bovinos_inundados": 43.9
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "TAMANO_PRODUCTOR": "Mediano",
+   "total_predios": 4542,
+   "predios_inundados": 781,
+   "total_bovinos": 455624.0,
+   "bovinos_inundados": 83982.0,
+   "pct_predios_inundados": 17.2,
+   "pct_bovinos_inundados": 18.43
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "TAMANO_PRODUCTOR": "Pequeño",
+   "total_predios": 6262,
+   "predios_inundados": 725,
+   "total_bovinos": 146607.0,
+   "bovinos_inundados": 18554.0,
+   "pct_predios_inundados": 11.58,
+   "pct_bovinos_inundados": 12.66
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "TAMANO_PRODUCTOR": "Mediano",
+   "total_predios": 2589,
+   "predios_inundados": 9,
+   "total_bovinos": 215449.0,
+   "bovinos_inundados": 765.0,
+   "pct_predios_inundados": 0.35,
+   "pct_bovinos_inundados": 0.36
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "TAMANO_PRODUCTOR": "Grande",
+   "total_predios": 318,
+   "predios_inundados": 1,
+   "total_bovinos": 138044.0,
+   "bovinos_inundados": 456.0,
+   "pct_predios_inundados": 0.31,
+   "pct_bovinos_inundados": 0.33
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "TAMANO_PRODUCTOR": "Pequeño",
+   "total_predios": 77307,
+   "predios_inundados": 56,
+   "total_bovinos": 848757.0,
+   "bovinos_inundados": 974.0,
+   "pct_predios_inundados": 0.07,
+   "pct_bovinos_inundados": 0.11
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "TAMANO_PRODUCTOR": "Grande",
+   "total_predios": 2726,
+   "predios_inundados": 1091,
+   "total_bovinos": 1691025.0,
+   "bovinos_inundados": 741559.0,
+   "pct_predios_inundados": 40.02,
+   "pct_bovinos_inundados": 43.85
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "TAMANO_PRODUCTOR": "Mediano",
+   "total_predios": 5070,
+   "predios_inundados": 990,
+   "total_bovinos": 513212.0,
+   "bovinos_inundados": 110745.0,
+   "pct_predios_inundados": 19.53,
+   "pct_bovinos_inundados": 21.58
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "TAMANO_PRODUCTOR": "Pequeño",
+   "total_predios": 9935,
+   "predios_inundados": 863,
+   "total_bovinos": 205755.0,
+   "bovinos_inundados": 20791.0,
+   "pct_predios_inundados": 8.69,
+   "pct_bovinos_inundados": 10.1
+  },
+  {
+   "DEPARTAMENTO": "NORTE DE SANTANDER",
+   "TAMANO_PRODUCTOR": "Grande",
+   "total_predios": 177,
+   "predios_inundados": 4,
+   "total_bovinos": 73293.0,
+   "bovinos_inundados": 4071.0,
+   "pct_predios_inundados": 2.26,
+   "pct_bovinos_inundados": 5.55
+  },
+  {
+   "DEPARTAMENTO": "NORTE DE SANTANDER",
+   "TAMANO_PRODUCTOR": "Mediano",
+   "total_predios": 1535,
+   "predios_inundados": 9,
+   "total_bovinos": 133990.0,
+   "bovinos_inundados": 811.0,
+   "pct_predios_inundados": 0.59,
+   "pct_bovinos_inundados": 0.61
+  },
+  {
+   "DEPARTAMENTO": "NORTE DE SANTANDER",
+   "TAMANO_PRODUCTOR": "Pequeño",
+   "total_predios": 16546,
+   "predios_inundados": 24,
+   "total_bovinos": 226750.0,
+   "bovinos_inundados": 562.0,
+   "pct_predios_inundados": 0.15,
+   "pct_bovinos_inundados": 0.25
+  }
+ ],
+ "canal": [
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "PREDIOS SELECCIONADOS P2": "Canal informal de comercialización",
+   "total_predios": 8213,
+   "predios_inundados": 1111,
+   "total_bovinos": 1075935.0,
+   "bovinos_inundados": 345775.0,
+   "valor_mensual_en_riesgo": 6127770395.72352,
+   "pct_predios_inundados": 13.53,
+   "pct_bovinos_inundados": 32.14
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "PREDIOS SELECCIONADOS P2": "Canal formal de comercialización",
+   "total_predios": 109,
+   "predios_inundados": 8,
+   "total_bovinos": 17972.0,
+   "bovinos_inundados": 5145.0,
+   "valor_mensual_en_riesgo": 70281357.09743738,
+   "pct_predios_inundados": 7.34,
+   "pct_bovinos_inundados": 28.63
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "PREDIOS SELECCIONADOS P2": "Canal informal de comercialización",
+   "total_predios": 6583,
+   "predios_inundados": 1134,
+   "total_bovinos": 1323147.0,
+   "bovinos_inundados": 523680.0,
+   "valor_mensual_en_riesgo": 7501762065.326886,
+   "pct_predios_inundados": 17.23,
+   "pct_bovinos_inundados": 39.58
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "PREDIOS SELECCIONADOS P2": "Canal formal de comercialización",
+   "total_predios": 111,
+   "predios_inundados": 4,
+   "total_bovinos": 16464.0,
+   "bovinos_inundados": 1363.0,
+   "valor_mensual_en_riesgo": 9111227.468780356,
+   "pct_predios_inundados": 3.6,
+   "pct_bovinos_inundados": 8.28
+  }
+ ],
+ "matriz": [
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "TAMANO_PRODUCTOR": "Grande",
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 511,
+   "bovinos_afectados": 313076.0,
+   "valor_mensual_en_riesgo_sum": 4434915280.380278,
+   "total_predios_tamano": 1583,
+   "pct_predios_tamano_inundados": 32.28
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "TAMANO_PRODUCTOR": "Grande",
+   "%_nivel_afectacion": "26% - 50% Inundado",
+   "predios_count": 23,
+   "bovinos_afectados": 9927.0,
+   "valor_mensual_en_riesgo_sum": 146120740.22492746,
+   "total_predios_tamano": 1583,
+   "pct_predios_tamano_inundados": 1.45
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "TAMANO_PRODUCTOR": "Grande",
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "predios_count": 6,
+   "bovinos_afectados": 2828.0,
+   "valor_mensual_en_riesgo_sum": 52655685.10544911,
+   "total_predios_tamano": 1583,
+   "pct_predios_tamano_inundados": 0.38
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "TAMANO_PRODUCTOR": "Grande",
+   "%_nivel_afectacion": "76% - 100% Inundado",
+   "predios_count": 7,
+   "bovinos_afectados": 6605.0,
+   "valor_mensual_en_riesgo_sum": 140304791.24392998,
+   "total_predios_tamano": 1583,
+   "pct_predios_tamano_inundados": 0.44
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "TAMANO_PRODUCTOR": "Mediano",
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 684,
+   "bovinos_afectados": 73485.0,
+   "valor_mensual_en_riesgo_sum": 845968223.8014611,
+   "total_predios_tamano": 4542,
+   "pct_predios_tamano_inundados": 15.06
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "TAMANO_PRODUCTOR": "Mediano",
+   "%_nivel_afectacion": "26% - 50% Inundado",
+   "predios_count": 66,
+   "bovinos_afectados": 7362.0,
+   "valor_mensual_en_riesgo_sum": 90925892.91095573,
+   "total_predios_tamano": 4542,
+   "pct_predios_tamano_inundados": 1.45
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "TAMANO_PRODUCTOR": "Mediano",
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "predios_count": 21,
+   "bovinos_afectados": 2129.0,
+   "valor_mensual_en_riesgo_sum": 22222149.777851623,
+   "total_predios_tamano": 4542,
+   "pct_predios_tamano_inundados": 0.46
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "TAMANO_PRODUCTOR": "Mediano",
+   "%_nivel_afectacion": "76% - 100% Inundado",
+   "predios_count": 10,
+   "bovinos_afectados": 1006.0,
+   "valor_mensual_en_riesgo_sum": 12030200.729084332,
+   "total_predios_tamano": 4542,
+   "pct_predios_tamano_inundados": 0.22
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "TAMANO_PRODUCTOR": "Pequeño",
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 641,
+   "bovinos_afectados": 16424.0,
+   "valor_mensual_en_riesgo_sum": 384696446.92771846,
+   "total_predios_tamano": 6262,
+   "pct_predios_tamano_inundados": 10.24
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "TAMANO_PRODUCTOR": "Pequeño",
+   "%_nivel_afectacion": "26% - 50% Inundado",
+   "predios_count": 54,
+   "bovinos_afectados": 1338.0,
+   "valor_mensual_en_riesgo_sum": 42859069.07997912,
+   "total_predios_tamano": 6262,
+   "pct_predios_tamano_inundados": 0.86
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "TAMANO_PRODUCTOR": "Pequeño",
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "predios_count": 25,
+   "bovinos_afectados": 693.0,
+   "valor_mensual_en_riesgo_sum": 25353272.639331512,
+   "total_predios_tamano": 6262,
+   "pct_predios_tamano_inundados": 0.4
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "TAMANO_PRODUCTOR": "Pequeño",
+   "%_nivel_afectacion": "76% - 100% Inundado",
+   "predios_count": 5,
+   "bovinos_afectados": 99.0,
+   "valor_mensual_en_riesgo_sum": 0.0,
+   "total_predios_tamano": 6262,
+   "pct_predios_tamano_inundados": 0.08
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "TAMANO_PRODUCTOR": "Grande",
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 1,
+   "bovinos_afectados": 456.0,
+   "valor_mensual_en_riesgo_sum": 28782079.55484724,
+   "total_predios_tamano": 318,
+   "pct_predios_tamano_inundados": 0.31
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "TAMANO_PRODUCTOR": "Mediano",
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 9,
+   "bovinos_afectados": 765.0,
+   "valor_mensual_en_riesgo_sum": 127597718.49906832,
+   "total_predios_tamano": 2589,
+   "pct_predios_tamano_inundados": 0.35
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "TAMANO_PRODUCTOR": "Pequeño",
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 56,
+   "bovinos_afectados": 974.0,
+   "valor_mensual_en_riesgo_sum": 14872009.408736454,
+   "total_predios_tamano": 77307,
+   "pct_predios_tamano_inundados": 0.07
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "TAMANO_PRODUCTOR": "Grande",
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 957,
+   "bovinos_afectados": 671734.0,
+   "valor_mensual_en_riesgo_sum": 6192061957.75911,
+   "total_predios_tamano": 2726,
+   "pct_predios_tamano_inundados": 35.11
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "TAMANO_PRODUCTOR": "Grande",
+   "%_nivel_afectacion": "26% - 50% Inundado",
+   "predios_count": 111,
+   "bovinos_afectados": 59629.0,
+   "valor_mensual_en_riesgo_sum": 363548435.8433261,
+   "total_predios_tamano": 2726,
+   "pct_predios_tamano_inundados": 4.07
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "TAMANO_PRODUCTOR": "Grande",
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "predios_count": 16,
+   "bovinos_afectados": 6936.0,
+   "valor_mensual_en_riesgo_sum": 41683182.72383682,
+   "total_predios_tamano": 2726,
+   "pct_predios_tamano_inundados": 0.59
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "TAMANO_PRODUCTOR": "Grande",
+   "%_nivel_afectacion": "76% - 100% Inundado",
+   "predios_count": 7,
+   "bovinos_afectados": 3260.0,
+   "valor_mensual_en_riesgo_sum": 0.0,
+   "total_predios_tamano": 2726,
+   "pct_predios_tamano_inundados": 0.26
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "TAMANO_PRODUCTOR": "Mediano",
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 824,
+   "bovinos_afectados": 92483.0,
+   "valor_mensual_en_riesgo_sum": 604486198.2890141,
+   "total_predios_tamano": 5070,
+   "pct_predios_tamano_inundados": 16.25
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "TAMANO_PRODUCTOR": "Mediano",
+   "%_nivel_afectacion": "26% - 50% Inundado",
+   "predios_count": 128,
+   "bovinos_afectados": 14217.0,
+   "valor_mensual_en_riesgo_sum": 125481415.67829534,
+   "total_predios_tamano": 5070,
+   "pct_predios_tamano_inundados": 2.52
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "TAMANO_PRODUCTOR": "Mediano",
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "predios_count": 22,
+   "bovinos_afectados": 2709.0,
+   "valor_mensual_en_riesgo_sum": 23123211.95536893,
+   "total_predios_tamano": 5070,
+   "pct_predios_tamano_inundados": 0.43
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "TAMANO_PRODUCTOR": "Mediano",
+   "%_nivel_afectacion": "76% - 100% Inundado",
+   "predios_count": 16,
+   "bovinos_afectados": 1336.0,
+   "valor_mensual_en_riesgo_sum": 1302273.5224686947,
+   "total_predios_tamano": 5070,
+   "pct_predios_tamano_inundados": 0.32
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "TAMANO_PRODUCTOR": "Pequeño",
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 722,
+   "bovinos_afectados": 17356.0,
+   "valor_mensual_en_riesgo_sum": 127660969.6860295,
+   "total_predios_tamano": 9935,
+   "pct_predios_tamano_inundados": 7.27
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "TAMANO_PRODUCTOR": "Pequeño",
+   "%_nivel_afectacion": "26% - 50% Inundado",
+   "predios_count": 112,
+   "bovinos_afectados": 2833.0,
+   "valor_mensual_en_riesgo_sum": 30607311.67397372,
+   "total_predios_tamano": 9935,
+   "pct_predios_tamano_inundados": 1.13
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "TAMANO_PRODUCTOR": "Pequeño",
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "predios_count": 23,
+   "bovinos_afectados": 479.0,
+   "valor_mensual_en_riesgo_sum": 918335.6642492308,
+   "total_predios_tamano": 9935,
+   "pct_predios_tamano_inundados": 0.23
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "TAMANO_PRODUCTOR": "Pequeño",
+   "%_nivel_afectacion": "76% - 100% Inundado",
+   "predios_count": 6,
+   "bovinos_afectados": 123.0,
+   "valor_mensual_en_riesgo_sum": 0.0,
+   "total_predios_tamano": 9935,
+   "pct_predios_tamano_inundados": 0.06
+  },
+  {
+   "DEPARTAMENTO": "NORTE DE SANTANDER",
+   "TAMANO_PRODUCTOR": "Grande",
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 4,
+   "bovinos_afectados": 4071.0,
+   "valor_mensual_en_riesgo_sum": 43143787.0994641,
+   "total_predios_tamano": 177,
+   "pct_predios_tamano_inundados": 2.26
+  },
+  {
+   "DEPARTAMENTO": "NORTE DE SANTANDER",
+   "TAMANO_PRODUCTOR": "Mediano",
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 9,
+   "bovinos_afectados": 811.0,
+   "valor_mensual_en_riesgo_sum": 8995606.188363718,
+   "total_predios_tamano": 1535,
+   "pct_predios_tamano_inundados": 0.59
+  },
+  {
+   "DEPARTAMENTO": "NORTE DE SANTANDER",
+   "TAMANO_PRODUCTOR": "Pequeño",
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 23,
+   "bovinos_afectados": 535.0,
+   "valor_mensual_en_riesgo_sum": 28011964.543337908,
+   "total_predios_tamano": 16546,
+   "pct_predios_tamano_inundados": 0.14
+  },
+  {
+   "DEPARTAMENTO": "NORTE DE SANTANDER",
+   "TAMANO_PRODUCTOR": "Pequeño",
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "predios_count": 1,
+   "bovinos_afectados": 27.0,
+   "valor_mensual_en_riesgo_sum": 1590812.9320588242,
+   "total_predios_tamano": 16546,
+   "pct_predios_tamano_inundados": 0.01
+  },
+  {
+   "DEPARTAMENTO": "SANTANDER",
+   "TAMANO_PRODUCTOR": "Mediano",
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 1,
+   "bovinos_afectados": 66.0,
+   "valor_mensual_en_riesgo_sum": 2298574.6030613435,
+   "total_predios_tamano": 5106,
+   "pct_predios_tamano_inundados": 0.02
+  },
+  {
+   "DEPARTAMENTO": "SANTANDER",
+   "TAMANO_PRODUCTOR": "Pequeño",
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 7,
+   "bovinos_afectados": 186.0,
+   "valor_mensual_en_riesgo_sum": 11344353.84753782,
+   "total_predios_tamano": 34313,
+   "pct_predios_tamano_inundados": 0.02
+  }
+ ],
+ "vulnerabilidad": [
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "ARAUCA",
+   "total_predios": 1561,
+   "predios_inundados": 752,
+   "promedio_bovinos_predio": 190.5,
+   "pct_predios_inundados": 48.17,
+   "pct_produccion_riesgo_alto": 4.32,
+   "score_predios_inundados": 93.67,
+   "score_produccion_riesgo": 100.0,
+   "score_tamano_promedio": 50.7,
+   "indice_vulnerabilidad": 81.46
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "PUERTO RONDÓN",
+   "total_predios": 424,
+   "predios_inundados": 218,
+   "promedio_bovinos_predio": 366.4,
+   "pct_predios_inundados": 51.42,
+   "pct_produccion_riesgo_alto": 0.43,
+   "score_predios_inundados": 100.0,
+   "score_produccion_riesgo": 9.95,
+   "score_tamano_promedio": 100.0,
+   "indice_vulnerabilidad": 69.98
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "PAZ DE ARIPORO",
+   "total_predios": 2515,
+   "predios_inundados": 1035,
+   "promedio_bovinos_predio": 213.8,
+   "pct_predios_inundados": 41.15,
+   "pct_produccion_riesgo_alto": 0.34,
+   "score_predios_inundados": 80.0,
+   "score_produccion_riesgo": 7.87,
+   "score_tamano_promedio": 57.23,
+   "indice_vulnerabilidad": 48.37
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "TRINIDAD",
+   "total_predios": 843,
+   "predios_inundados": 372,
+   "promedio_bovinos_predio": 212.5,
+   "pct_predios_inundados": 44.13,
+   "pct_produccion_riesgo_alto": 0.0,
+   "score_predios_inundados": 85.8,
+   "score_produccion_riesgo": 0.0,
+   "score_tamano_promedio": 56.87,
+   "indice_vulnerabilidad": 47.56
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "OROCUÉ",
+   "total_predios": 669,
+   "predios_inundados": 279,
+   "promedio_bovinos_predio": 219.2,
+   "pct_predios_inundados": 41.7,
+   "pct_produccion_riesgo_alto": 0.0,
+   "score_predios_inundados": 81.07,
+   "score_produccion_riesgo": 0.0,
+   "score_tamano_promedio": 58.74,
+   "indice_vulnerabilidad": 46.6
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "HATO COROZAL",
+   "total_predios": 1745,
+   "predios_inundados": 510,
+   "promedio_bovinos_predio": 221.2,
+   "pct_predios_inundados": 29.23,
+   "pct_produccion_riesgo_alto": 0.32,
+   "score_predios_inundados": 56.78,
+   "score_produccion_riesgo": 7.41,
+   "score_tamano_promedio": 59.3,
+   "indice_vulnerabilidad": 41.16
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "CRAVO NORTE",
+   "total_predios": 387,
+   "predios_inundados": 126,
+   "promedio_bovinos_predio": 213.0,
+   "pct_predios_inundados": 32.56,
+   "pct_produccion_riesgo_alto": 0.0,
+   "score_predios_inundados": 63.26,
+   "score_produccion_riesgo": 0.0,
+   "score_tamano_promedio": 57.01,
+   "indice_vulnerabilidad": 40.09
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "SAN LUIS DE PALENQUE",
+   "total_predios": 1075,
+   "predios_inundados": 313,
+   "promedio_bovinos_predio": 202.2,
+   "pct_predios_inundados": 29.12,
+   "pct_produccion_riesgo_alto": 0.0,
+   "score_predios_inundados": 56.56,
+   "score_produccion_riesgo": 0.0,
+   "score_tamano_promedio": 53.98,
+   "indice_vulnerabilidad": 36.85
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "ARAUQUITA",
+   "total_predios": 3022,
+   "predios_inundados": 748,
+   "promedio_bovinos_predio": 86.1,
+   "pct_predios_inundados": 24.75,
+   "pct_produccion_riesgo_alto": 1.25,
+   "score_predios_inundados": 48.05,
+   "score_produccion_riesgo": 28.94,
+   "score_tamano_promedio": 21.44,
+   "indice_vulnerabilidad": 32.81
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "PORE",
+   "total_predios": 784,
+   "predios_inundados": 126,
+   "promedio_bovinos_predio": 87.9,
+   "pct_predios_inundados": 16.07,
+   "pct_produccion_riesgo_alto": 1.03,
+   "score_predios_inundados": 31.15,
+   "score_produccion_riesgo": 23.84,
+   "score_tamano_promedio": 21.95,
+   "indice_vulnerabilidad": 25.65
+  },
+  {
+   "DEPARTAMENTO": "NORTE DE SANTANDER",
+   "MUNICIPIO": "PUERTO SANTANDER",
+   "total_predios": 24,
+   "predios_inundados": 6,
+   "promedio_bovinos_predio": 110.0,
+   "pct_predios_inundados": 25.0,
+   "pct_produccion_riesgo_alto": 0.0,
+   "score_predios_inundados": 48.54,
+   "score_produccion_riesgo": 0.0,
+   "score_tamano_promedio": 28.14,
+   "indice_vulnerabilidad": 25.56
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "MANÍ",
+   "total_predios": 910,
+   "predios_inundados": 93,
+   "promedio_bovinos_predio": 167.4,
+   "pct_predios_inundados": 10.22,
+   "pct_produccion_riesgo_alto": 0.18,
+   "score_predios_inundados": 19.75,
+   "score_produccion_riesgo": 4.17,
+   "score_tamano_promedio": 44.23,
+   "indice_vulnerabilidad": 22.72
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "YOPAL",
+   "total_predios": 2340,
+   "predios_inundados": 117,
+   "promedio_bovinos_predio": 92.7,
+   "pct_predios_inundados": 5.0,
+   "pct_produccion_riesgo_alto": 0.3,
+   "score_predios_inundados": 9.58,
+   "score_produccion_riesgo": 6.94,
+   "score_tamano_promedio": 23.29,
+   "indice_vulnerabilidad": 13.27
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "MUNICIPIO": "PUERTO BOYACÁ",
+   "total_predios": 1040,
+   "predios_inundados": 1,
+   "promedio_bovinos_predio": 144.0,
+   "pct_predios_inundados": 0.1,
+   "pct_produccion_riesgo_alto": 0.0,
+   "score_predios_inundados": 0.04,
+   "score_produccion_riesgo": 0.0,
+   "score_tamano_promedio": 37.67,
+   "indice_vulnerabilidad": 12.57
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "TAURAMENA",
+   "total_predios": 1259,
+   "predios_inundados": 27,
+   "promedio_bovinos_predio": 123.5,
+   "pct_predios_inundados": 2.14,
+   "pct_produccion_riesgo_alto": 0.0,
+   "score_predios_inundados": 4.01,
+   "score_produccion_riesgo": 0.0,
+   "score_tamano_promedio": 31.92,
+   "indice_vulnerabilidad": 11.98
+  }
+ ],
+ "top_predios": [
+  {
+   "CODIGO_SIT": 39501,
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "ARAUCA",
+   "CLASIFICACIÓN DE PREDIO 2": "DOBLE PROPOSITO CICLO COMPLETO",
+   "TAMANO_PRODUCTOR": "Grande",
+   "TOTAL BOVINOS": 3258.0,
+   "PRODUCCIÓN_ESTIMADA_MENSUAL": 70635.85221575995,
+   "PRECIO_LITRO": 1272.7272727272727,
+   "PRECIO_FUENTE": "municipal",
+   "VALOR_MENSUAL_EN_RIESGO": 89900175.54733084,
+   "%_nivel_afectacion": "76% - 100% Inundado",
+   "Suma de %_inundacion": 1.0
+  },
+  {
+   "CODIGO_SIT": 41254,
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "ARAUCA",
+   "CLASIFICACIÓN DE PREDIO 2": "DOBLE PROPOSITO CICLO COMPLETO",
+   "TAMANO_PRODUCTOR": "Grande",
+   "TOTAL BOVINOS": 1585.0,
+   "PRODUCCIÓN_ESTIMADA_MENSUAL": 19872.198901710144,
+   "PRECIO_LITRO": 1272.7272727272727,
+   "PRECIO_FUENTE": "municipal",
+   "VALOR_MENSUAL_EN_RIESGO": 25291889.511267457,
+   "%_nivel_afectacion": "76% - 100% Inundado",
+   "Suma de %_inundacion": 0.994623655913978
+  },
+  {
+   "CODIGO_SIT": 39426,
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "ARAUCA",
+   "CLASIFICACIÓN DE PREDIO 2": "DOBLE PROPOSITO CICLO COMPLETO",
+   "TAMANO_PRODUCTOR": "Grande",
+   "TOTAL BOVINOS": 736.0,
+   "PRODUCCIÓN_ESTIMADA_MENSUAL": 15664.704604535782,
+   "PRECIO_LITRO": 1272.7272727272727,
+   "PRECIO_FUENTE": "municipal",
+   "VALOR_MENSUAL_EN_RIESGO": 19936896.769409176,
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "Suma de %_inundacion": 0.734597156398104
+  },
+  {
+   "CODIGO_SIT": 39710,
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "ARAUCA",
+   "CLASIFICACIÓN DE PREDIO 2": "DOBLE PROPOSITO CICLO COMPLETO",
+   "TAMANO_PRODUCTOR": "Grande",
+   "TOTAL BOVINOS": 644.0,
+   "PRODUCCIÓN_ESTIMADA_MENSUAL": 9861.803547838052,
+   "PRECIO_LITRO": 1272.7272727272727,
+   "PRECIO_FUENTE": "municipal",
+   "VALOR_MENSUAL_EN_RIESGO": 12551386.333612066,
+   "%_nivel_afectacion": "76% - 100% Inundado",
+   "Suma de %_inundacion": 1.0
+  },
+  {
+   "CODIGO_SIT": 1617938,
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "YOPAL",
+   "CLASIFICACIÓN DE PREDIO 2": "DOBLE PROPOSITO CICLO COMPLETO",
+   "TAMANO_PRODUCTOR": "Grande",
+   "TOTAL BOVINOS": 208.0,
+   "PRODUCCIÓN_ESTIMADA_MENSUAL": 7356.809553486918,
+   "PRECIO_LITRO": 1631.2663266666666,
+   "PRECIO_FUENTE": "municipal",
+   "VALOR_MENSUAL_EN_RIESGO": 12000915.696302844,
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "Suma de %_inundacion": 0.507593847930564
+  },
+  {
+   "CODIGO_SIT": 1418536,
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "PORE",
+   "CLASIFICACIÓN DE PREDIO 2": "DOBLE PROPOSITO CICLO COMPLETO",
+   "TAMANO_PRODUCTOR": "Grande",
+   "TOTAL BOVINOS": 484.0,
+   "PRODUCCIÓN_ESTIMADA_MENSUAL": 5709.704558014328,
+   "PRECIO_LITRO": 1885.7868174603177,
+   "PRECIO_FUENTE": "municipal",
+   "VALOR_MENSUAL_EN_RIESGO": 10767285.587096509,
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "Suma de %_inundacion": 0.669062846051436
+  },
+  {
+   "CODIGO_SIT": 1287715,
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "ARAUQUITA",
+   "CLASIFICACIÓN DE PREDIO 2": "DOBLE PROPOSITO CICLO COMPLETO",
+   "TAMANO_PRODUCTOR": "Grande",
+   "TOTAL BOVINOS": 809.0,
+   "PRODUCCIÓN_ESTIMADA_MENSUAL": 5822.964075276814,
+   "PRECIO_LITRO": 1801.438215730337,
+   "PRECIO_FUENTE": "municipal",
+   "VALOR_MENSUAL_EN_RIESGO": 10489710.014028516,
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "Suma de %_inundacion": 0.531193787781983
+  },
+  {
+   "CODIGO_SIT": 1384983,
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "ARAUQUITA",
+   "CLASIFICACIÓN DE PREDIO 2": "DOBLE PROPOSITO CICLO COMPLETO",
+   "TAMANO_PRODUCTOR": "Pequeño",
+   "TOTAL BOVINOS": 31.0,
+   "PRODUCCIÓN_ESTIMADA_MENSUAL": 4514.0,
+   "PRECIO_LITRO": 1801.438215730337,
+   "PRECIO_FUENTE": "municipal",
+   "VALOR_MENSUAL_EN_RIESGO": 8131692.105806742,
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "Suma de %_inundacion": 0.675235958322357
+  },
+  {
+   "CODIGO_SIT": 1391395,
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "ARAUCA",
+   "CLASIFICACIÓN DE PREDIO 2": "DOBLE PROPOSITO CICLO COMPLETO",
+   "TAMANO_PRODUCTOR": "Grande",
+   "TOTAL BOVINOS": 506.0,
+   "PRODUCCIÓN_ESTIMADA_MENSUAL": 5935.851619991342,
+   "PRECIO_LITRO": 1272.7272727272727,
+   "PRECIO_FUENTE": "municipal",
+   "VALOR_MENSUAL_EN_RIESGO": 7554720.243625345,
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "Suma de %_inundacion": 0.519660652665397
+  },
+  {
+   "CODIGO_SIT": 1318657,
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "HATO COROZAL",
+   "CLASIFICACIÓN DE PREDIO 2": "DOBLE PROPOSITO CICLO COMPLETO",
+   "TAMANO_PRODUCTOR": "Grande",
+   "TOTAL BOVINOS": 394.0,
+   "PRODUCCIÓN_ESTIMADA_MENSUAL": 4679.205745669625,
+   "PRECIO_LITRO": 1566.4677000000004,
+   "PRECIO_FUENTE": "municipal",
+   "VALOR_MENSUAL_EN_RIESGO": 7329824.662245884,
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "Suma de %_inundacion": 0.670394223123267
+  },
+  {
+   "CODIGO_SIT": 1187925,
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "YOPAL",
+   "CLASIFICACIÓN DE PREDIO 2": "DOBLE PROPOSITO CICLO COMPLETO",
+   "TAMANO_PRODUCTOR": "Mediano",
+   "TOTAL BOVINOS": 182.0,
+   "PRODUCCIÓN_ESTIMADA_MENSUAL": 4406.321289291638,
+   "PRECIO_LITRO": 1631.2663266666666,
+   "PRECIO_FUENTE": "municipal",
+   "VALOR_MENSUAL_EN_RIESGO": 7187883.543695901,
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "Suma de %_inundacion": 0.515357950754309
+  },
+  {
+   "CODIGO_SIT": 1322673,
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "PORE",
+   "CLASIFICACIÓN DE PREDIO 2": "DOBLE PROPOSITO PIE DE CRIA",
+   "TAMANO_PRODUCTOR": "Mediano",
+   "TOTAL BOVINOS": 196.0,
+   "PRODUCCIÓN_ESTIMADA_MENSUAL": 3446.7383283012878,
+   "PRECIO_LITRO": 1885.7868174603177,
+   "PRECIO_FUENTE": "municipal",
+   "VALOR_MENSUAL_EN_RIESGO": 6499813.70274578,
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "Suma de %_inundacion": 0.527162503968132
+  }
+ ],
+ "valor_top10": [
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "ARAUCA",
+   "predios_productores": 608,
+   "predios_inundados": 391,
+   "produccion_en_predios_inundados": 2464460.298092253,
+   "valor_mensual_en_riesgo": 3136585833.935594,
+   "produccion_riesgo_alto": 146104.84843831125,
+   "valor_mensual_riesgo_alto": 185951625.28512347
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "HATO COROZAL",
+   "predios_productores": 938,
+   "predios_inundados": 361,
+   "produccion_en_predios_inundados": 1532018.3479192243,
+   "valor_mensual_en_riesgo": 2399857257.8228254,
+   "produccion_riesgo_alto": 8952.09885064942,
+   "valor_mensual_riesgo_alto": 14023173.696749449
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "PAZ DE ARIPORO",
+   "predios_productores": 932,
+   "predios_inundados": 567,
+   "produccion_en_predios_inundados": 1359741.8102515142,
+   "valor_mensual_en_riesgo": 2292961730.098644,
+   "produccion_riesgo_alto": 7179.444238684911,
+   "valor_mensual_riesgo_alto": 12106850.549544128
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "PUERTO RONDÓN",
+   "predios_productores": 241,
+   "predios_inundados": 158,
+   "produccion_en_predios_inundados": 830487.7140570284,
+   "valor_mensual_en_riesgo": 1505895688.9758086,
+   "produccion_riesgo_alto": 4559.851331042755,
+   "valor_mensual_riesgo_alto": 8268226.423535459
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "ARAUQUITA",
+   "predios_productores": 1550,
+   "predios_inundados": 388,
+   "produccion_en_predios_inundados": 646268.4416909778,
+   "valor_mensual_en_riesgo": 1164212668.482623,
+   "produccion_riesgo_alto": 31713.671742784085,
+   "valor_mensual_riesgo_alto": 57130220.23857857
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "YOPAL",
+   "predios_productores": 529,
+   "predios_inundados": 45,
+   "produccion_en_predios_inundados": 648963.2166005077,
+   "valor_mensual_en_riesgo": 1058631842.4856948,
+   "produccion_riesgo_alto": 11763.130842778555,
+   "valor_mensual_riesgo_alto": 19188799.239998743
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "NUNCHÍA",
+   "predios_productores": 112,
+   "predios_inundados": 14,
+   "produccion_en_predios_inundados": 346130.91973244154,
+   "valor_mensual_en_riesgo": 744181364.145539,
+   "produccion_riesgo_alto": 0.0,
+   "valor_mensual_riesgo_alto": 0.0
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "PORE",
+   "predios_productores": 460,
+   "predios_inundados": 95,
+   "produccion_en_predios_inundados": 278917.5211023597,
+   "valor_mensual_en_riesgo": 525978984.45354027,
+   "produccion_riesgo_alto": 11286.105386315616,
+   "valor_mensual_riesgo_alto": 21283188.757981878
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "TAURAMENA",
+   "predios_productores": 979,
+   "predios_inundados": 22,
+   "produccion_en_predios_inundados": 203624.22829100015,
+   "valor_mensual_en_riesgo": 407248456.5820004,
+   "produccion_riesgo_alto": 0.0,
+   "valor_mensual_riesgo_alto": 0.0
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "FORTUL",
+   "predios_productores": 1433,
+   "predios_inundados": 59,
+   "produccion_en_predios_inundados": 91190.0095243294,
+   "valor_mensual_en_riesgo": 169907604.61554417,
+   "produccion_riesgo_alto": 0.0,
+   "valor_mensual_riesgo_alto": 0.0
+  }
+ ],
+ "perdida_promedio": [
+  {
+   "TAMANO_PRODUCTOR": "Grande",
+   "predios_inundados": 1166,
+   "produccion_mensual_promedio": 6187.5,
+   "valor_mensual_en_riesgo_promedio": 9814078.85,
+   "valor_mensual_en_riesgo_total": 11443215939.935156
+  },
+  {
+   "TAMANO_PRODUCTOR": "Mediano",
+   "predios_inundados": 776,
+   "produccion_mensual_promedio": 1433.11,
+   "valor_mensual_en_riesgo_promedio": 2402617.87,
+   "valor_mensual_en_riesgo_total": 1864431465.954992
+  },
+  {
+   "TAMANO_PRODUCTOR": "Pequeño",
+   "predios_inundados": 372,
+   "produccion_mensual_promedio": 983.53,
+   "valor_mensual_en_riesgo_promedio": 1795469.21,
+   "valor_mensual_en_riesgo_total": 667914546.4029516
+  }
+ ],
+ "resumen_nacional": [
+  {
+   "%_nivel_afectacion": "0% - 25% Inundado",
+   "predios_count": 2056,
+   "bovinos_afectados": 809864.0,
+   "produccion_estimada_mensual_sum": 7993665.527988812,
+   "valor_mensual_en_riesgo_sum": 12854835170.588026
+  },
+  {
+   "%_nivel_afectacion": "26% - 50% Inundado",
+   "predios_count": 201,
+   "bovinos_afectados": 55864.0,
+   "produccion_estimada_mensual_sum": 475775.9538445477,
+   "valor_mensual_en_riesgo_sum": 799542865.4114575
+  },
+  {
+   "%_nivel_afectacion": "51% - 75% Inundado",
+   "predios_count": 44,
+   "bovinos_afectados": 8243.0,
+   "produccion_estimada_mensual_sum": 103701.43981349158,
+   "valor_mensual_en_riesgo_sum": 167546650.79814604
+  },
+  {
+   "%_nivel_afectacion": "76% - 100% Inundado",
+   "predios_count": 13,
+   "bovinos_afectados": 7217.0,
+   "produccion_estimada_mensual_sum": 119443.75605850712,
+   "valor_mensual_en_riesgo_sum": 153637265.495483
+  },
+  {
+   "%_nivel_afectacion": "TOTAL NACIONAL",
+   "predios_count": 2314,
+   "bovinos_afectados": 881188.0,
+   "produccion_estimada_mensual_sum": 8692586.677705357,
+   "valor_mensual_en_riesgo_sum": 13975561952.29311
+  }
+ ],
+ "totales": {
+  "total_predios_bovinos": 128590,
+  "predios_inundados_bovinos": 5100,
+  "total_bovinos": 5405714.0,
+  "bovinos_inundados": 1315706.0,
+  "predios_productores_leche": 67617,
+  "produccion_mensual_total": 95355383.40270925,
+  "predios_inundados_leche": 2306,
+  "produccion_en_riesgo": 8684588.321677275,
+  "valor_mensual_en_riesgo": 13961919023.8425,
+  "predios_riesgo_alto": 57,
+  "produccion_riesgo_alto": 223145.1958719987,
+  "valor_riesgo_alto": 321183916.29362917
+ },
+ "municipal_ranking_full": [
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "PAZ DE ARIPORO",
+   "total_predios": 2515.0,
+   "predios_inundados": 1035.0,
+   "total_bovinos": 537650.0,
+   "bovinos_inundados": 314787.0,
+   "pct_predios_inundados": 41.15,
+   "pct_bovinos_inundados": 58.55
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "ARAUCA",
+   "total_predios": 1561.0,
+   "predios_inundados": 752.0,
+   "total_bovinos": 297385.0,
+   "bovinos_inundados": 203036.0,
+   "pct_predios_inundados": 48.17,
+   "pct_bovinos_inundados": 68.27
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "ARAUQUITA",
+   "total_predios": 3022.0,
+   "predios_inundados": 748.0,
+   "total_bovinos": 260303.0,
+   "bovinos_inundados": 65631.0,
+   "pct_predios_inundados": 24.75,
+   "pct_bovinos_inundados": 25.21
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "HATO COROZAL",
+   "total_predios": 1745.0,
+   "predios_inundados": 510.0,
+   "total_bovinos": 386073.0,
+   "bovinos_inundados": 193686.0,
+   "pct_predios_inundados": 29.23,
+   "pct_bovinos_inundados": 50.17
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "TRINIDAD",
+   "total_predios": 843.0,
+   "predios_inundados": 372.0,
+   "total_bovinos": 179129.0,
+   "bovinos_inundados": 106986.0,
+   "pct_predios_inundados": 44.13,
+   "pct_bovinos_inundados": 59.73
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "SAN LUIS DE PALENQUE",
+   "total_predios": 1075.0,
+   "predios_inundados": 313.0,
+   "total_bovinos": 217391.0,
+   "bovinos_inundados": 100889.0,
+   "pct_predios_inundados": 29.12,
+   "pct_bovinos_inundados": 46.41
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "OROCUÉ",
+   "total_predios": 669.0,
+   "predios_inundados": 279.0,
+   "total_bovinos": 146631.0,
+   "bovinos_inundados": 53274.0,
+   "pct_predios_inundados": 41.7,
+   "pct_bovinos_inundados": 36.33
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "PUERTO RONDÓN",
+   "total_predios": 424.0,
+   "predios_inundados": 218.0,
+   "total_bovinos": 155338.0,
+   "bovinos_inundados": 113808.0,
+   "pct_predios_inundados": 51.42,
+   "pct_bovinos_inundados": 73.26
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "CRAVO NORTE",
+   "total_predios": 387.0,
+   "predios_inundados": 126.0,
+   "total_bovinos": 82421.0,
+   "bovinos_inundados": 34251.0,
+   "pct_predios_inundados": 32.56,
+   "pct_bovinos_inundados": 41.56
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "PORE",
+   "total_predios": 784.0,
+   "predios_inundados": 126.0,
+   "total_bovinos": 68950.0,
+   "bovinos_inundados": 20751.0,
+   "pct_predios_inundados": 16.07,
+   "pct_bovinos_inundados": 30.1
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "YOPAL",
+   "total_predios": 2340.0,
+   "predios_inundados": 117.0,
+   "total_bovinos": 216934.0,
+   "bovinos_inundados": 21836.0,
+   "pct_predios_inundados": 5.0,
+   "pct_bovinos_inundados": 10.07
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "SARAVENA",
+   "total_predios": 1882.0,
+   "predios_inundados": 104.0,
+   "total_bovinos": 94012.0,
+   "bovinos_inundados": 6948.0,
+   "pct_predios_inundados": 5.53,
+   "pct_bovinos_inundados": 7.39
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "MANÍ",
+   "total_predios": 910.0,
+   "predios_inundados": 93.0,
+   "total_bovinos": 152355.0,
+   "bovinos_inundados": 23672.0,
+   "pct_predios_inundados": 10.22,
+   "pct_bovinos_inundados": 15.54
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "FORTUL",
+   "total_predios": 1648.0,
+   "predios_inundados": 62.0,
+   "total_bovinos": 109858.0,
+   "bovinos_inundados": 5262.0,
+   "pct_predios_inundados": 3.76,
+   "pct_bovinos_inundados": 4.79
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "MUNICIPIO": "CUBARÁ",
+   "total_predios": 350.0,
+   "predios_inundados": 48.0,
+   "total_bovinos": 8540.0,
+   "bovinos_inundados": 1248.0,
+   "pct_predios_inundados": 13.71,
+   "pct_bovinos_inundados": 14.61
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "NUNCHÍA",
+   "total_predios": 1198.0,
+   "predios_inundados": 43.0,
+   "total_bovinos": 74763.0,
+   "bovinos_inundados": 9687.0,
+   "pct_predios_inundados": 3.59,
+   "pct_bovinos_inundados": 12.96
+  },
+  {
+   "DEPARTAMENTO": "ARAUCA",
+   "MUNICIPIO": "TAME",
+   "total_predios": 3463.0,
+   "predios_inundados": 43.0,
+   "total_bovinos": 360122.0,
+   "bovinos_inundados": 6036.0,
+   "pct_predios_inundados": 1.24,
+   "pct_bovinos_inundados": 1.68
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "TAURAMENA",
+   "total_predios": 1259.0,
+   "predios_inundados": 27.0,
+   "total_bovinos": 155446.0,
+   "bovinos_inundados": 20304.0,
+   "pct_predios_inundados": 2.14,
+   "pct_bovinos_inundados": 13.06
+  },
+  {
+   "DEPARTAMENTO": "NORTE DE SANTANDER",
+   "MUNICIPIO": "SAN JOSÉ DE CÚCUTA",
+   "total_predios": 538.0,
+   "predios_inundados": 18.0,
+   "total_bovinos": 38618.0,
+   "bovinos_inundados": 3858.0,
+   "pct_predios_inundados": 3.35,
+   "pct_bovinos_inundados": 9.99
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "VILLANUEVA",
+   "total_predios": 485.0,
+   "predios_inundados": 17.0,
+   "total_bovinos": 50822.0,
+   "bovinos_inundados": 4409.0,
+   "pct_predios_inundados": 3.51,
+   "pct_bovinos_inundados": 8.68
+  },
+  {
+   "DEPARTAMENTO": "SANTANDER",
+   "MUNICIPIO": "CONCEPCIÓN",
+   "total_predios": 1008.0,
+   "predios_inundados": 8.0,
+   "total_bovinos": 16541.0,
+   "bovinos_inundados": 252.0,
+   "pct_predios_inundados": 0.79,
+   "pct_bovinos_inundados": 1.52
+  },
+  {
+   "DEPARTAMENTO": "NORTE DE SANTANDER",
+   "MUNICIPIO": "PUERTO SANTANDER",
+   "total_predios": 24.0,
+   "predios_inundados": 6.0,
+   "total_bovinos": 2639.0,
+   "bovinos_inundados": 1031.0,
+   "pct_predios_inundados": 25.0,
+   "pct_bovinos_inundados": 39.07
+  },
+  {
+   "DEPARTAMENTO": "NORTE DE SANTANDER",
+   "MUNICIPIO": "EL ZULIA",
+   "total_predios": 358.0,
+   "predios_inundados": 6.0,
+   "total_bovinos": 15824.0,
+   "bovinos_inundados": 202.0,
+   "pct_predios_inundados": 1.68,
+   "pct_bovinos_inundados": 1.28
+  },
+  {
+   "DEPARTAMENTO": "NORTE DE SANTANDER",
+   "MUNICIPIO": "TIBÚ",
+   "total_predios": 753.0,
+   "predios_inundados": 6.0,
+   "total_bovinos": 31025.0,
+   "bovinos_inundados": 138.0,
+   "pct_predios_inundados": 0.8,
+   "pct_bovinos_inundados": 0.44
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "AGUAZUL",
+   "total_predios": 1456.0,
+   "predios_inundados": 6.0,
+   "total_bovinos": 112231.0,
+   "bovinos_inundados": 1444.0,
+   "pct_predios_inundados": 0.41,
+   "pct_bovinos_inundados": 1.29
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "SABANALARGA",
+   "total_predios": 317.0,
+   "predios_inundados": 4.0,
+   "total_bovinos": 19404.0,
+   "bovinos_inundados": 1261.0,
+   "pct_predios_inundados": 1.26,
+   "pct_bovinos_inundados": 6.5
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "MUNICIPIO": "TASCO",
+   "total_predios": 685.0,
+   "predios_inundados": 4.0,
+   "total_bovinos": 9167.0,
+   "bovinos_inundados": 119.0,
+   "pct_predios_inundados": 0.58,
+   "pct_bovinos_inundados": 1.3
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "MUNICIPIO": "CHISCAS",
+   "total_predios": 989.0,
+   "predios_inundados": 4.0,
+   "total_bovinos": 14060.0,
+   "bovinos_inundados": 86.0,
+   "pct_predios_inundados": 0.4,
+   "pct_bovinos_inundados": 0.61
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "MUNICIPIO": "GÜICÁN DE LA SIERRA",
+   "total_predios": 735.0,
+   "predios_inundados": 3.0,
+   "total_bovinos": 10776.0,
+   "bovinos_inundados": 81.0,
+   "pct_predios_inundados": 0.41,
+   "pct_bovinos_inundados": 0.75
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "MUNICIPIO": "SOCOTÁ",
+   "total_predios": 913.0,
+   "predios_inundados": 3.0,
+   "total_bovinos": 8795.0,
+   "bovinos_inundados": 30.0,
+   "pct_predios_inundados": 0.33,
+   "pct_bovinos_inundados": 0.34
+  },
+  {
+   "DEPARTAMENTO": "CASANARE",
+   "MUNICIPIO": "SÁCAMA",
+   "total_predios": 104.0,
+   "predios_inundados": 2.0,
+   "total_bovinos": 3731.0,
+   "bovinos_inundados": 109.0,
+   "pct_predios_inundados": 1.92,
+   "pct_bovinos_inundados": 2.92
+  },
+  {
+   "DEPARTAMENTO": "NORTE DE SANTANDER",
+   "MUNICIPIO": "EL TARRA",
+   "total_predios": 284.0,
+   "predios_inundados": 1.0,
+   "total_bovinos": 12361.0,
+   "bovinos_inundados": 215.0,
+   "pct_predios_inundados": 0.35,
+   "pct_bovinos_inundados": 1.74
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "MUNICIPIO": "SAN MIGUEL DE SEMA",
+   "total_predios": 923.0,
+   "predios_inundados": 1.0,
+   "total_bovinos": 23059.0,
+   "bovinos_inundados": 150.0,
+   "pct_predios_inundados": 0.11,
+   "pct_bovinos_inundados": 0.65
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "MUNICIPIO": "PUERTO BOYACÁ",
+   "total_predios": 1040.0,
+   "predios_inundados": 1.0,
+   "total_bovinos": 149716.0,
+   "bovinos_inundados": 456.0,
+   "pct_predios_inundados": 0.1,
+   "pct_bovinos_inundados": 0.3
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "MUNICIPIO": "CHITA",
+   "total_predios": 1097.0,
+   "predios_inundados": 1.0,
+   "total_bovinos": 10998.0,
+   "bovinos_inundados": 4.0,
+   "pct_predios_inundados": 0.09,
+   "pct_bovinos_inundados": 0.04
+  },
+  {
+   "DEPARTAMENTO": "BOYACÁ",
+   "MUNICIPIO": "TOCA",
+   "total_predios": 1293.0,
+   "predios_inundados": 1.0,
+   "total_bovinos": 15850.0,
+   "bovinos_inundados": 21.0,
+   "pct_predios_inundados": 0.08,
+   "pct_bovinos_inundados": 0.13
+  }
+ ],
+ "municipios_props": {
+  "15183": {
+   "total_predios": 1097,
+   "predios_inundados": 1,
+   "pct_predios_inundados": 0.09,
+   "total_bovinos": 10998.0,
+   "bovinos_inundados": 4.0,
+   "pct_bovinos_inundados": 0.04,
+   "indice_vulnerabilidad": 0.04
+  },
+  "15572": {
+   "total_predios": 1040,
+   "predios_inundados": 1,
+   "pct_predios_inundados": 0.1,
+   "total_bovinos": 149716.0,
+   "bovinos_inundados": 456.0,
+   "pct_bovinos_inundados": 0.3,
+   "valor_mensual_en_riesgo": 28782079.55484724,
+   "predios_productores": 744,
+   "produccion_en_predios_inundados": 14479.009702176974,
+   "indice_vulnerabilidad": 12.57
+  },
+  "15755": {
+   "total_predios": 913,
+   "predios_inundados": 3,
+   "pct_predios_inundados": 0.33,
+   "total_bovinos": 8795.0,
+   "bovinos_inundados": 30.0,
+   "pct_bovinos_inundados": 0.34,
+   "valor_mensual_en_riesgo": 749900.6141666665,
+   "predios_productores": 420,
+   "produccion_en_predios_inundados": 396.0833333333333,
+   "indice_vulnerabilidad": 0.16
+  },
+  "15676": {
+   "total_predios": 923,
+   "predios_inundados": 1,
+   "pct_predios_inundados": 0.11,
+   "total_bovinos": 23059.0,
+   "bovinos_inundados": 150.0,
+   "pct_bovinos_inundados": 0.65,
+   "valor_mensual_en_riesgo": 127597718.49906832,
+   "predios_productores": 887,
+   "produccion_en_predios_inundados": 64127.0,
+   "indice_vulnerabilidad": 1.46
+  },
+  "15790": {
+   "total_predios": 685,
+   "predios_inundados": 4,
+   "pct_predios_inundados": 0.58,
+   "total_bovinos": 9167.0,
+   "bovinos_inundados": 119.0,
+   "pct_bovinos_inundados": 1.3,
+   "indice_vulnerabilidad": 0.68
+  },
+  "15814": {
+   "total_predios": 1293,
+   "predios_inundados": 1,
+   "pct_predios_inundados": 0.08,
+   "total_bovinos": 15850.0,
+   "bovinos_inundados": 21.0,
+   "pct_bovinos_inundados": 0.13,
+   "indice_vulnerabilidad": 0.25
+  },
+  "15180": {
+   "total_predios": 989,
+   "predios_inundados": 4,
+   "pct_predios_inundados": 0.4,
+   "total_bovinos": 14060.0,
+   "bovinos_inundados": 86.0,
+   "pct_bovinos_inundados": 0.61,
+   "valor_mensual_en_riesgo": 2895539.6528652715,
+   "predios_productores": 773,
+   "produccion_en_predios_inundados": 1708.0106362058991,
+   "indice_vulnerabilidad": 0.64
+  },
+  "15223": {
+   "total_predios": 350,
+   "predios_inundados": 48,
+   "pct_predios_inundados": 13.71,
+   "total_bovinos": 8540.0,
+   "bovinos_inundados": 1248.0,
+   "pct_bovinos_inundados": 14.61,
+   "valor_mensual_en_riesgo": 5383060.383076923,
+   "predios_productores": 138,
+   "produccion_en_predios_inundados": 2843.23076923077,
+   "indice_vulnerabilidad": 10.23
+  },
+  "15332": {
+   "total_predios": 735,
+   "predios_inundados": 3,
+   "pct_predios_inundados": 0.41,
+   "total_bovinos": 10776.0,
+   "bovinos_inundados": 81.0,
+   "pct_bovinos_inundados": 0.75,
+   "valor_mensual_en_riesgo": 5843508.758627594,
+   "predios_productores": 562,
+   "produccion_en_predios_inundados": 3638.2964050127,
+   "indice_vulnerabilidad": 0.69
+  },
+  "54001": {
+   "total_predios": 538,
+   "predios_inundados": 18,
+   "pct_predios_inundados": 3.35,
+   "total_bovinos": 38618.0,
+   "bovinos_inundados": 3858.0,
+   "pct_bovinos_inundados": 9.99,
+   "valor_mensual_en_riesgo": 65140876.99569185,
+   "predios_productores": 349,
+   "produccion_en_predios_inundados": 28663.718390804595,
+   "indice_vulnerabilidad": 8.47
+  },
+  "54261": {
+   "total_predios": 358,
+   "predios_inundados": 6,
+   "pct_predios_inundados": 1.68,
+   "total_bovinos": 15824.0,
+   "bovinos_inundados": 202.0,
+   "pct_bovinos_inundados": 1.28,
+   "valor_mensual_en_riesgo": 16601293.767532706,
+   "predios_productores": 175,
+   "produccion_en_predios_inundados": 8038.373134328358,
+   "indice_vulnerabilidad": 4.27
+  },
+  "54553": {
+   "total_predios": 24,
+   "predios_inundados": 6,
+   "pct_predios_inundados": 25.0,
+   "total_bovinos": 2639.0,
+   "bovinos_inundados": 1031.0,
+   "pct_bovinos_inundados": 39.07,
+   "indice_vulnerabilidad": 25.56
+  },
+  "54810": {
+   "total_predios": 753,
+   "predios_inundados": 6,
+   "pct_predios_inundados": 0.8,
+   "total_bovinos": 31025.0,
+   "bovinos_inundados": 138.0,
+   "pct_bovinos_inundados": 0.44,
+   "indice_vulnerabilidad": 3.42
+  },
+  "54250": {
+   "total_predios": 284,
+   "predios_inundados": 1,
+   "pct_predios_inundados": 0.35,
+   "total_bovinos": 12361.0,
+   "bovinos_inundados": 215.0,
+   "pct_bovinos_inundados": 1.74,
+   "indice_vulnerabilidad": 3.34
+  },
+  "81001": {
+   "total_predios": 1561,
+   "predios_inundados": 752,
+   "pct_predios_inundados": 48.17,
+   "total_bovinos": 297385.0,
+   "bovinos_inundados": 203036.0,
+   "pct_bovinos_inundados": 68.27,
+   "valor_mensual_en_riesgo": 3136585833.935594,
+   "predios_productores": 608,
+   "produccion_en_predios_inundados": 2464460.298092253,
+   "indice_vulnerabilidad": 81.46
+  },
+  "81591": {
+   "total_predios": 424,
+   "predios_inundados": 218,
+   "pct_predios_inundados": 51.42,
+   "total_bovinos": 155338.0,
+   "bovinos_inundados": 113808.0,
+   "pct_bovinos_inundados": 73.26,
+   "valor_mensual_en_riesgo": 1505895688.9758086,
+   "predios_productores": 241,
+   "produccion_en_predios_inundados": 830487.7140570284,
+   "indice_vulnerabilidad": 69.98
+  },
+  "81220": {
+   "total_predios": 387,
+   "predios_inundados": 126,
+   "pct_predios_inundados": 32.56,
+   "total_bovinos": 82421.0,
+   "bovinos_inundados": 34251.0,
+   "pct_bovinos_inundados": 41.56,
+   "indice_vulnerabilidad": 40.09
+  },
+  "81065": {
+   "total_predios": 3022,
+   "predios_inundados": 748,
+   "pct_predios_inundados": 24.75,
+   "total_bovinos": 260303.0,
+   "bovinos_inundados": 65631.0,
+   "pct_bovinos_inundados": 25.21,
+   "valor_mensual_en_riesgo": 1164212668.482623,
+   "predios_productores": 1550,
+   "produccion_en_predios_inundados": 646268.4416909778,
+   "indice_vulnerabilidad": 32.81
+  },
+  "81300": {
+   "total_predios": 1648,
+   "predios_inundados": 62,
+   "pct_predios_inundados": 3.76,
+   "total_bovinos": 109858.0,
+   "bovinos_inundados": 5262.0,
+   "pct_bovinos_inundados": 4.79,
+   "valor_mensual_en_riesgo": 169907604.61554417,
+   "predios_productores": 1433,
+   "produccion_en_predios_inundados": 91190.0095243294,
+   "indice_vulnerabilidad": 7.72
+  },
+  "81736": {
+   "total_predios": 1882,
+   "predios_inundados": 104,
+   "pct_predios_inundados": 5.53,
+   "total_bovinos": 94012.0,
+   "bovinos_inundados": 6948.0,
+   "pct_bovinos_inundados": 7.39,
+   "valor_mensual_en_riesgo": 67045576.1413101,
+   "predios_productores": 1528,
+   "produccion_en_predios_inundados": 36363.67593485752,
+   "indice_vulnerabilidad": 8.08
+  },
+  "81794": {
+   "total_predios": 3463,
+   "predios_inundados": 43,
+   "pct_predios_inundados": 1.24,
+   "total_bovinos": 360122.0,
+   "bovinos_inundados": 6036.0,
+   "pct_bovinos_inundados": 1.68,
+   "valor_mensual_en_riesgo": 154404380.67008123,
+   "predios_productores": 2962,
+   "produccion_en_predios_inundados": 81972.45915258459,
+   "indice_vulnerabilidad": 9.57
+  },
+  "85001": {
+   "total_predios": 2340,
+   "predios_inundados": 117,
+   "pct_predios_inundados": 5.0,
+   "total_bovinos": 216934.0,
+   "bovinos_inundados": 21836.0,
+   "pct_bovinos_inundados": 10.07,
+   "valor_mensual_en_riesgo": 1058631842.4856948,
+   "predios_productores": 529,
+   "produccion_en_predios_inundados": 648963.2166005077,
+   "indice_vulnerabilidad": 13.27
+  },
+  "85010": {
+   "total_predios": 1456,
+   "predios_inundados": 6,
+   "pct_predios_inundados": 0.41,
+   "total_bovinos": 112231.0,
+   "bovinos_inundados": 1444.0,
+   "pct_bovinos_inundados": 1.29,
+   "valor_mensual_en_riesgo": 4647448.122658696,
+   "predios_productores": 1137,
+   "produccion_en_predios_inundados": 2622.143115770169,
+   "indice_vulnerabilidad": 6.52
+  },
+  "85139": {
+   "total_predios": 910,
+   "predios_inundados": 93,
+   "pct_predios_inundados": 10.22,
+   "total_bovinos": 152355.0,
+   "bovinos_inundados": 23672.0,
+   "pct_bovinos_inundados": 15.54,
+   "valor_mensual_en_riesgo": 17335367.819587633,
+   "predios_productores": 283,
+   "produccion_en_predios_inundados": 9239.123711340206,
+   "indice_vulnerabilidad": 22.72
+  },
+  "85225": {
+   "total_predios": 1198,
+   "predios_inundados": 43,
+   "pct_predios_inundados": 3.59,
+   "total_bovinos": 74763.0,
+   "bovinos_inundados": 9687.0,
+   "pct_bovinos_inundados": 12.96,
+   "valor_mensual_en_riesgo": 744181364.145539,
+   "predios_productores": 112,
+   "produccion_en_predios_inundados": 346130.91973244154,
+   "indice_vulnerabilidad": 7.21
+  },
+  "85230": {
+   "total_predios": 669,
+   "predios_inundados": 279,
+   "pct_predios_inundados": 41.7,
+   "total_bovinos": 146631.0,
+   "bovinos_inundados": 53274.0,
+   "pct_bovinos_inundados": 36.33,
+   "indice_vulnerabilidad": 46.6
+  },
+  "85263": {
+   "total_predios": 784,
+   "predios_inundados": 126,
+   "pct_predios_inundados": 16.07,
+   "total_bovinos": 68950.0,
+   "bovinos_inundados": 20751.0,
+   "pct_bovinos_inundados": 30.1,
+   "valor_mensual_en_riesgo": 525978984.45354027,
+   "predios_productores": 460,
+   "produccion_en_predios_inundados": 278917.5211023597,
+   "indice_vulnerabilidad": 25.65
+  },
+  "85300": {
+   "total_predios": 317,
+   "predios_inundados": 4,
+   "pct_predios_inundados": 1.26,
+   "total_bovinos": 19404.0,
+   "bovinos_inundados": 1261.0,
+   "pct_bovinos_inundados": 6.5,
+   "valor_mensual_en_riesgo": 60030841.2651879,
+   "predios_productores": 233,
+   "produccion_en_predios_inundados": 28694.690129981303,
+   "indice_vulnerabilidad": 5.59
+  },
+  "85315": {
+   "total_predios": 104,
+   "predios_inundados": 2,
+   "pct_predios_inundados": 1.92,
+   "total_bovinos": 3731.0,
+   "bovinos_inundados": 109.0,
+   "pct_bovinos_inundados": 2.92,
+   "indice_vulnerabilidad": 3.65
+  },
+  "85325": {
+   "total_predios": 1075,
+   "predios_inundados": 313,
+   "pct_predios_inundados": 29.12,
+   "total_bovinos": 217391.0,
+   "bovinos_inundados": 100889.0,
+   "pct_bovinos_inundados": 46.41,
+   "indice_vulnerabilidad": 36.85
+  },
+  "85410": {
+   "total_predios": 1259,
+   "predios_inundados": 27,
+   "pct_predios_inundados": 2.14,
+   "total_bovinos": 155446.0,
+   "bovinos_inundados": 20304.0,
+   "pct_bovinos_inundados": 13.06,
+   "valor_mensual_en_riesgo": 407248456.5820004,
+   "predios_productores": 979,
+   "produccion_en_predios_inundados": 203624.22829100015,
+   "indice_vulnerabilidad": 11.98
+  },
+  "85430": {
+   "total_predios": 843,
+   "predios_inundados": 372,
+   "pct_predios_inundados": 44.13,
+   "total_bovinos": 179129.0,
+   "bovinos_inundados": 106986.0,
+   "pct_bovinos_inundados": 59.73,
+   "indice_vulnerabilidad": 47.56
+  },
+  "85440": {
+   "total_predios": 485,
+   "predios_inundados": 17,
+   "pct_predios_inundados": 3.51,
+   "total_bovinos": 50822.0,
+   "bovinos_inundados": 4409.0,
+   "pct_bovinos_inundados": 8.68,
+   "indice_vulnerabilidad": 11.12
+  },
+  "85125": {
+   "total_predios": 1745,
+   "predios_inundados": 510,
+   "pct_predios_inundados": 29.23,
+   "total_bovinos": 386073.0,
+   "bovinos_inundados": 193686.0,
+   "pct_bovinos_inundados": 50.17,
+   "valor_mensual_en_riesgo": 2399857257.8228254,
+   "predios_productores": 938,
+   "produccion_en_predios_inundados": 1532018.3479192243,
+   "indice_vulnerabilidad": 41.16
+  },
+  "85250": {
+   "total_predios": 2515,
+   "predios_inundados": 1035,
+   "pct_predios_inundados": 41.15,
+   "total_bovinos": 537650.0,
+   "bovinos_inundados": 314787.0,
+   "pct_bovinos_inundados": 58.55,
+   "valor_mensual_en_riesgo": 2292961730.098644,
+   "predios_productores": 932,
+   "produccion_en_predios_inundados": 1359741.8102515142,
+   "indice_vulnerabilidad": 48.37
+  }
+ },
+ "departamentos": [
+  "ARAUCA",
+  "BOYACÁ",
+  "CASANARE",
+  "NORTE DE SANTANDER"
+ ]
+}

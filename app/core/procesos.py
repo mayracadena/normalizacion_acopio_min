@@ -546,6 +546,123 @@ REGISTRO: list[Proceso] = [
             "2M×560 float32) y use SSD. Polígonos: promedio zonal secuencial."
         ),
     ),
+    # ------------------------------------ Observatorio · cargue de eventos
+    #
+    # Estos cuatro procesos llegaron del sitio web publico del Observatorio en
+    # septiembre de 2026. Alli no debian estar: el sitio solo consulta la base,
+    # y todo lo que escribe en ella vive en esta herramienta.
+    #
+    # Escriben en la base que LEE EL SITIO, que no siempre es la misma de los
+    # demas procesos. Ver observatorio_bd.py y las variables OBS_DB_* del .env.
+    Proceso(
+        id="cargar_cicatrices",
+        titulo="Incendios · cargar cicatrices de quema (shapefile)",
+        descripcion=(
+            "Carga en observatorio.incendios los poligonos de area quemada que "
+            "produce el proceso de Google Earth Engine (S2_dNBR_NRT_v2). Es el "
+            "PRIMER paso de la publicacion de un incendio: las hectareas que "
+            "muestra el sitio salen de estos poligonos, no del Excel."
+        ),
+        categoria=CAT_OBSERVATORIO,
+        script="cargar_cicatrices.py",
+        tipo="cli",
+        escribe_bd=True,
+        tablas_bd=("observatorio.incendios",),
+        entrada=(
+            "Shapefile *_areas.shp del proceso GEE, la etiqueta de la ventana "
+            "(p. ej. 1-17) y sus fechas de inicio y fin."
+        ),
+        salida="Filas nuevas en observatorio.incendios, reproyectadas a EPSG:9377.",
+        notas=(
+            "Requiere ogr2ogr, que viene con PostgreSQL o con QGIS. Si el "
+            "departamento y las fechas ya estan cargados, se niega a duplicar "
+            "salvo que se use --reemplazar. En operativos de varias ventanas se "
+            "corre una vez por ventana."
+        ),
+    ),
+    Proceso(
+        id="cargar_incendios",
+        titulo="Incendios · publicar afectacion por municipio (Excel)",
+        descripcion=(
+            "Lee el Excel del cruce predial y publica la afectacion agregada a "
+            "municipio en las tablas de paso del Observatorio. El detalle "
+            "predial NO se sube: son ubicaciones de fincas concretas. Es el "
+            "SEGUNDO paso, despues de cargar las cicatrices."
+        ),
+        categoria=CAT_OBSERVATORIO,
+        script="cargar_incendios.py",
+        tipo="cli",
+        escribe_bd=True,
+        tablas_bd=(
+            "observatorio.incendios_municipio",
+            "observatorio.incendios_municipio_severidad",
+        ),
+        entrada=(
+            "Excel del cruce predial, el identificador del evento "
+            "(p. ej. incendios-narino-2026-08) y el codigo DANE del "
+            "departamento. Reconoce dos formatos: el libro formateado del "
+            "contrato y la salida directa del geoproceso."
+        ),
+        salida=(
+            "Una fila por municipio y ventana, mas la ventana 'acumulado' sin "
+            "doble conteo, y su apertura por severidad y rango."
+        ),
+        notas=(
+            "Cada corrida reemplaza el evento completo, asi que se puede "
+            "republicar una correccion sin borrar nada antes. Reglas de conteo "
+            "en docs/LEEME-incendios.md."
+        ),
+    ),
+    Proceso(
+        id="cargar_inundaciones",
+        titulo="Inundaciones · publicar reporte del Observatorio",
+        descripcion=(
+            "Publica en observatorio.reporte los bloques agregados que dibuja "
+            "el tablero de inundaciones. La geometria no va en el archivo: la "
+            "pone PostGIS al responder."
+        ),
+        categoria=CAT_OBSERVATORIO,
+        script="cargar_inundaciones.py",
+        tipo="cli",
+        escribe_bd=True,
+        tablas_bd=("observatorio.reporte",),
+        entrada=(
+            "JSON con un bloque por clave. Obligatorios: municipios_props "
+            "(metricas por divipola) y departamentos."
+        ),
+        salida="Un renglon por bloque en observatorio.reporte.",
+        notas=(
+            "Cada corrida reemplaza los bloques del evento. Para que el sitio "
+            "muestre un evento nuevo por defecto hay que cambiar "
+            "EVENTO_INUNDACIONES en el .env del sitio y reiniciarlo."
+        ),
+    ),
+    Proceso(
+        id="actualizar_afectaciones",
+        titulo="Afectaciones · actualizar el JSON de KoboToolbox",
+        descripcion=(
+            "Consulta los dos formularios de KoboToolbox, elimina los datos "
+            "personales -nombre, cedula, telefono, correo- y publica el JSON "
+            "que lee el tablero de afectaciones del sitio. El navegador nunca "
+            "habla con Kobo: Kobo no envia cabeceras CORS y sus datos crudos "
+            "traen datos personales."
+        ),
+        categoria=CAT_OBSERVATORIO,
+        script="actualizar_afectaciones.py",
+        tipo="cli",
+        escribe_bd=False,
+        entrada="Token de Kobo en el .env y la ruta del JSON de salida.",
+        salida=(
+            "afectaciones.json en la carpeta de datos del sitio web. El archivo "
+            "solo se reescribe cuando todas las consultas salieron bien: si "
+            "Kobo no responde se conserva el anterior."
+        ),
+        notas=(
+            "Es el unico proceso del Observatorio que no toca la base. Puede "
+            "correr continuo con --cada; en el servidor lo lanza la tarea "
+            "programada de servicio_afectaciones/."
+        ),
+    ),
 ]
 
 _POR_ID = {p.id: p for p in REGISTRO}

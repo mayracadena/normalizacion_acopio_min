@@ -80,6 +80,45 @@ Notas:
   paquete que distribuye debe llevar credenciales.
 - El respaldo de BD requiere `pg_dump` en el PATH del equipo del usuario.
 
+## Observatorio: cargue del sitio web publico
+
+En septiembre de 2026 llegaron aqui los procesos de cargue del **sitio web
+publico del Observatorio** (repositorio `mayracadena/pagina_usp`). Alli no
+debian estar: ese sitio solo consulta la base -sus conexiones se abren en modo
+solo lectura- y todo lo que escribe en ella pertenece a esta herramienta.
+
+| Proceso | Que hace |
+|---|---|
+| `cargar_cicatrices.py` | poligonos de area quemada del proceso GEE -> `observatorio.incendios` |
+| `cargar_incendios.py` | Excel del cruce predial -> tablas de paso por municipio |
+| `cargar_inundaciones.py` | JSON de bloques -> `observatorio.reporte` |
+| `actualizar_afectaciones.py` | KoboToolbox -> `afectaciones.json` del sitio (no toca la base) |
+| `cruce_secciones_intensidad.py` | modulo de apoyo; no se registra como proceso |
+
+Para publicar un incendio son **dos pasos y en este orden**: primero las
+cicatrices, despues las cifras. Las hectareas que muestra el sitio salen de los
+poligonos, no del Excel. El detalle esta en
+[docs/LEEME-incendios.md](docs/LEEME-incendios.md).
+
+- `observatorio_bd.py` es la conexion que usan estos procesos, y **apunta a una
+  base distinta de la del resto de la herramienta**.
+
+  Los demas procesos escriben en el servidor de pruebas (`DB_*`). Los del
+  Observatorio tienen que escribir en la base que lee el sitio web, que es la
+  local: es la base completa, la que se entrega, y la unica donde tiene sentido
+  publicar. Por eso se declara aparte con las variables `OBS_DB_*` del `.env`.
+
+  Si algun dia se borran esas variables, estos procesos caerian al servidor de
+  pruebas sin avisar y lo cargado no se veria en el sitio. Cada proceso deja en
+  el log a que base se conecto; conviene mirarlo.
+- `sql/` trae la estructura de las tablas del Observatorio que crean estos
+  cargadores.
+- `datos_iniciales/` trae el reporte de inundaciones de julio de 2026. **Contiene
+  predios identificados por CODIGO_SIT**: es una de las razones por las que este
+  repositorio es privado.
+- `servicio_afectaciones/` son los lanzadores de la tarea programada que
+  mantiene al dia el JSON de KoboToolbox en el servidor.
+
 ## Seguridad
 
 - Credenciales solo en `.env` (nunca en código). `backup_db.ps1` también lee
