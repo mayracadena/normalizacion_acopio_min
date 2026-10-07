@@ -92,8 +92,12 @@ solo lectura- y todo lo que escribe en ella pertenece a esta herramienta.
 | `cargar_cicatrices.py` | poligonos de area quemada del proceso GEE -> `observatorio.incendios` |
 | `cargar_incendios.py` | Excel del cruce predial -> tablas de paso por municipio |
 | `cargar_inundaciones.py` | JSON de bloques -> `observatorio.reporte` |
-| `actualizar_afectaciones.py` | KoboToolbox -> `afectaciones.json` del sitio (no toca la base) |
 | `cruce_secciones_intensidad.py` | modulo de apoyo; no se registra como proceso |
+
+`actualizar_afectaciones.py` (KoboToolbox -> `afectaciones.json`) es la
+excepcion: no toca la base, asi que el 2026-09-10 volvio a vivir DENTRO del
+sitio, en `app/servicios/`, para que la tarea programada del servidor no
+tenga que apuntar a otro repositorio. No esta registrado aqui.
 
 Para publicar un incendio son **dos pasos y en este orden**: primero las
 cicatrices, despues las cifras. Las hectareas que muestra el sitio salen de los

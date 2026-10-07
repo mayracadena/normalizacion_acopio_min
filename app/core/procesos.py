@@ -637,32 +637,12 @@ REGISTRO: list[Proceso] = [
             "EVENTO_INUNDACIONES en el .env del sitio y reiniciarlo."
         ),
     ),
-    Proceso(
-        id="actualizar_afectaciones",
-        titulo="Afectaciones · actualizar el JSON de KoboToolbox",
-        descripcion=(
-            "Consulta los dos formularios de KoboToolbox, elimina los datos "
-            "personales -nombre, cedula, telefono, correo- y publica el JSON "
-            "que lee el tablero de afectaciones del sitio. El navegador nunca "
-            "habla con Kobo: Kobo no envia cabeceras CORS y sus datos crudos "
-            "traen datos personales."
-        ),
-        categoria=CAT_OBSERVATORIO,
-        script="actualizar_afectaciones.py",
-        tipo="cli",
-        escribe_bd=False,
-        entrada="Token de Kobo en el .env y la ruta del JSON de salida.",
-        salida=(
-            "afectaciones.json en la carpeta de datos del sitio web. El archivo "
-            "solo se reescribe cuando todas las consultas salieron bien: si "
-            "Kobo no responde se conserva el anterior."
-        ),
-        notas=(
-            "Es el unico proceso del Observatorio que no toca la base. Puede "
-            "correr continuo con --cada; en el servidor lo lanza la tarea "
-            "programada de servicio_afectaciones/."
-        ),
-    ),
+    # "actualizar_afectaciones" se saco de este registro el 2026-09-10: el
+    # script se movio a app/servicios/actualizar_afectaciones.py, DENTRO del
+    # sitio (Pagina USP 2024), para que la tarea programada del servidor y
+    # este Centro de Procesos no compitan por la misma copia. No toca la
+    # base, asi que instalarlo ahi no rompe el sitio de solo lectura. Ver
+    # [[kobo-afectaciones-pecuarias]] en la memoria de Claude.
 ]
 
 _POR_ID = {p.id: p for p in REGISTRO}
