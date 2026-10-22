@@ -514,6 +514,15 @@ def guardar_resumen_administrativo(
             values=valor,
         ).reset_index()
         salida.columns.name = None
+        # pivot deja los meses en orden alfabético (abril, agosto…); se
+        # devuelven al orden cronológico.
+        claves = [c for c in ("anio", "mes") if c in largo.columns]
+        cronologico = (
+            largo.sort_values(claves, na_position="first", kind="stable")
+            .drop_duplicates("columna_mes")["columna_mes"]
+            .tolist()
+        )
+        salida = salida[ids + [c for c in cronologico if c in salida.columns]]
         salida.insert(len(ids), "metrica", valor)
         salida.insert(len(ids) + 1, "unidad", METRICAS[metrica]["unidad"])
     else:
@@ -1158,6 +1167,9 @@ class VentanaRadiacionSolarTerraClimate:
         self.var_archivo = tk.BooleanVar(value=False)
         self.var_ruta_archivo = tk.StringVar()
         self.var_modo = tk.StringVar(value="auto")
+        habitual = Path(r"D:\min noviembre\codigo chips raster\tif radiacion solar")
+        if habitual.is_dir():
+            self.var_destino.set(str(habitual))
 
         self._configurar_estilos()
         self._construir_ui()

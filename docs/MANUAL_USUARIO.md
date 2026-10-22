@@ -27,6 +27,8 @@ A la izquierda encontrará las pestañas:
 | **Cruces y validaciones** | Cruce liquidación–acopio y analizador de laboratorio |
 | **Reportes** | Reporte de diferencias y reportes de errores |
 | **Base de datos** | Todas las cargas a la base de datos |
+| **Clima mensual** | Descargar los meses nuevos de precipitación, temperatura y radiación solar y actualizar sus Excel |
+| **Observatorio** | Herramientas de clima a la medida y cargue de eventos (incendios, inundaciones) |
 | **Configuraciones** | Los archivos Excel que controlan las normalizaciones |
 | **Ejecuciones y logs** | Estado de cada proceso, su registro en vivo y el historial |
 | **Utilidades** | Respaldo de base de datos, verificador de nombres Kobo, carpetas |
@@ -76,13 +78,53 @@ En la pestaña **Configuraciones** están los Excel que usan los procesos
 > El archivo *REGISTRO HISTORICO DE REPORTES.xlsm* es muy grande y tiene
 > macros: solo se edita en Excel.
 
-## 6. Respaldo de base de datos
+## 6. Clima mensual (precipitación, temperatura y radiación solar)
+
+Una vez al mes, cuando las fuentes publican el mes anterior (alrededor del día 10):
+
+1. Abra la pestaña **Clima mensual**. La tabla **Qué hay y qué falta** muestra,
+   para cada variable, los meses que ya están en disco, el último que publicó
+   la fuente y cuántos faltan.
+2. Marque las variables y los Excel que necesita (municipal, departamental,
+   censo bovino) y pulse **Actualizar ahora**. Con la casilla de descarga
+   activa, primero baja solo los meses que faltan.
+3. Al terminar, **Abrir resultados** lleva a la carpeta de los Excel.
+
+Todo vive en una sola carpeta base (por defecto
+`D:\min noviembre\codigo chips raster`):
+
+| Carpeta | Contenido |
+|---------|-----------|
+| `tif precipitacionasters_colombia` | GeoTIFF CHIRPS (precipitación) |
+| `tif temperaturaasters_colombia	max` y `	min` | GeoTIFF CHIRTS-ERA5 (temperatura máxima y mínima) |
+| `tif radiacion solarasters_colombia\ssrd_era5land` | GeoTIFF ERA5-Land (radiación solar acumulada) |
+| `RESULTADOS CLIMA\Municipal`, `\Departamental`, `\Censo bovino` | Los Excel, siempre con el mismo nombre |
+
+Cada Excel trae las hojas **Último mes** (valor, normal y anomalía),
+**Serie mensual** (todos los meses en orden, columnas `AAAA_mes`), **Normal
+1991-2020**, **Anomalía 12 meses** y **Léame**. La versión anterior queda en la
+subcarpeta `anteriores` (se guardan las últimas 6). Si un Excel está abierto
+mientras se actualiza, el nuevo queda con la fecha en el nombre: ciérrelo y
+vuelva a actualizar.
+
+El censo bovino genera, por variable, un Excel con los últimos 12 meses por
+CODIGO SIT y un Parquet con la serie completa desde 2008. Tarda unos 3 minutos
+por variable.
+
+**Radiación solar:** viene de ERA5-Land (Copernicus), gratuita pero con cuenta.
+Una sola vez: cree la cuenta en cds.climate.copernicus.eu, pegue su token en la
+sección **Clave de Copernicus** de la pestaña y acepte la licencia de
+ERA5-Land en el formulario de descarga. La primera descarga trae la serie
+completa desde 1991 y puede tardar (las solicitudes quedan en cola en
+Copernicus).
+
+## 7. Respaldo de base de datos
 
 En **Utilidades → Respaldo de base de datos** puede generar un respaldo
 completo. Requiere que el equipo tenga instalada la herramienta `pg_dump`
 (consulte con el área técnica si aparece un error al respecto).
 
-## 7. Preguntas frecuentes
+## 8. Preguntas frecuentes
 
 **¿Puedo cerrar la aplicación mientras corre un proceso?**
 La app le avisará y le pedirá confirmación: si cierra, los procesos en curso se detienen.

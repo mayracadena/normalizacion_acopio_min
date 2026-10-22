@@ -24,12 +24,13 @@ class PanelObservatorio(QWidget):
         capa_raiz.addWidget(
             titulo_seccion(
                 "Observatorio",
-                "Las tres variables climáticas: temperatura CHIRTS-ERA5, "
-                "precipitación CHIRPS y radiación solar TerraClimate. Cada "
-                "herramienta trabaja sobre una carpeta base (rasters_colombia "
-                "para los GeoTIFF, estadisticas para los resultados), descarga "
-                "sola los meses que falten y analiza municipios, departamentos, "
-                "puntos, polígonos o bases híbridas de predios.",
+                "Para la actualización de cada mes use la pestaña «Clima "
+                "mensual»: descarga lo nuevo y deja al día los Excel municipal, "
+                "departamental y del censo bovino en un solo paso. Las "
+                "herramientas de abajo son para análisis a la medida (otros "
+                "puntos o polígonos, medianas, rangos de años, TerraClimate) y "
+                "trabajan sobre una carpeta base (rasters_colombia para los "
+                "GeoTIFF, estadisticas para los resultados).",
             )
         )
 

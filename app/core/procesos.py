@@ -28,6 +28,8 @@ CAT_REPORTES = "Reportes"
 CAT_BASEDATOS = "Base de datos"
 CAT_UTILIDADES = "Utilidades"
 CAT_OBSERVATORIO = "Observatorio"
+# Procesos con pestaña propia que no se listan como tarjetas en ninguna otra
+CAT_CLIMA = "Clima mensual"
 
 CATEGORIAS_PROCESOS = [
     CAT_NORMALIZACION,
@@ -421,6 +423,27 @@ REGISTRO: list[Proceso] = [
             "Requiere Microsoft Excel instalado. El filtro es por periodo de "
             "reporte: un mayo reportado tarde sale en acopio_mayo_…, no en junio. "
             "Si el archivo de salida ya existe, se reescribe."
+        ),
+    ),
+    # ------------------------------------------------------ Clima mensual
+    #
+    # Lo lanza la pestaña «Clima mensual» con sus propios argumentos; no tiene
+    # tarjeta. Reúne descarga + Excel municipal/departamental/censo de las
+    # cuatro variables, para no tener que abrir las ventanas de abajo cada mes.
+    Proceso(
+        id="clima_mensual",
+        titulo="Clima mensual (descarga y Excel)",
+        descripcion=(
+            "Descarga los meses nuevos de precipitación CHIRPS, temperatura "
+            "CHIRTS-ERA5 y radiación solar ERA5-Land y regenera los Excel "
+            "municipal, departamental y del censo bovino."
+        ),
+        categoria=CAT_CLIMA,
+        script="clima_mensual.py",
+        tipo="cli",
+        salida=(
+            "Excel con nombre fijo en <carpeta base>/RESULTADOS CLIMA: último "
+            "mes, serie mensual, normal 1991-2020 y anomalía."
         ),
     ),
     # ------------------------------------------------------ Observatorio

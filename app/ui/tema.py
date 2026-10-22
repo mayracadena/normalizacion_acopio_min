@@ -205,6 +205,17 @@ QPlainTextEdit#visorLog {{
     padding: 8px;
 }}
 
+/* ----- Barra de avance ----- */
+QProgressBar {{
+    background: #E3E9EE;
+    border: none;
+    border-radius: 4px;
+}}
+QProgressBar::chunk {{
+    background: {AZUL_CLARO};
+    border-radius: 4px;
+}}
+
 /* ----- Otros ----- */
 QScrollArea {{ border: none; background: transparent; }}
 QStatusBar {{

@@ -45,6 +45,12 @@ OCULTOS = [
     "affine",
     "pyarrow",
     "pyarrow.parquet",
+    # Clima mensual: descarga de radiación solar ERA5-Land (Copernicus)
+    "cdsapi",
+    "ecmwf.datastores",
+    "ecmwf.datastores.legacy_client",
+    "requests",
+    "tqdm",
     # Base de datos
     "psycopg2",
     "psycopg2.extras",
@@ -57,6 +63,7 @@ OCULTOS = [
 ]
 
 OCULTOS += collect_submodules("rasterio")
+OCULTOS += collect_submodules("ecmwf.datastores")
 
 DATOS = [
     ("app/assets", "app/assets"),

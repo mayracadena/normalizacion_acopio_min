@@ -24,6 +24,7 @@ from app.core import procesos as reg
 from app.core.ejecucion import GestorEjecuciones
 from app.ui.paneles.basedatos import PanelBaseDatos
 from app.ui.paneles.categoria import PanelCategoria
+from app.ui.paneles.clima import PanelClima
 from app.ui.paneles.configuraciones import PanelConfiguraciones
 from app.ui.paneles.ejecuciones import PanelEjecuciones
 from app.ui.paneles.inicio import PanelInicio
@@ -72,6 +73,7 @@ class VentanaPrincipal(QMainWindow):
             (reg.CAT_CRUCES, PanelCategoria(reg.CAT_CRUCES, self.gestor)),
             (reg.CAT_REPORTES, PanelCategoria(reg.CAT_REPORTES, self.gestor)),
             (reg.CAT_BASEDATOS, PanelBaseDatos(self.gestor)),
+            (reg.CAT_CLIMA, PanelClima(self.gestor)),
             (reg.CAT_OBSERVATORIO, PanelObservatorio(self.gestor)),
             ("Configuraciones", PanelConfiguraciones()),
             ("Ejecuciones y logs", self.panel_ejecuciones),

@@ -726,6 +726,15 @@ def guardar_administrativo(
             values="temperatura_c",
         ).reset_index()
         salida.columns.name = None
+        # pivot deja los meses en orden alfabético (abril, agosto…); se
+        # devuelven al orden cronológico.
+        claves = [c for c in ("anio", "mes") if c in largo.columns]
+        cronologico = (
+            largo.sort_values(claves, na_position="first", kind="stable")
+            .drop_duplicates("columna_periodo")["columna_periodo"]
+            .tolist()
+        )
+        salida = salida[ids + [c for c in cronologico if c in salida.columns]]
     else:
         salida = largo.drop(columns="columna_periodo")
     carpeta = destino / "resultados"
@@ -1330,6 +1339,12 @@ class VentanaAnalisisTemperatura:
         self._configurar_estilos()
         self._construir_ui()
         self._centrar()
+        # Carpeta habitual del Observatorio: así la ventana abre mostrando qué
+        # meses hay, en vez de una ruta vacía.
+        habitual = Path(r"D:\min noviembre\codigo chips raster\tif temperatura")
+        if habitual.is_dir():
+            self.var_carpeta.set(str(habitual))
+            self.root.after(200, self._escanear)
         self.root.after(120, self._procesar_cola)
         self.root.protocol("WM_DELETE_WINDOW", self._al_cerrar)
 
