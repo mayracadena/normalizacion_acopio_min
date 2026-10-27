@@ -446,6 +446,27 @@ REGISTRO: list[Proceso] = [
             "mes, serie mensual, normal 1991-2020 y anomalía."
         ),
     ),
+    # La lanza la misma pestaña, con su propio botón, para que una descarga
+    # larga de SWI no bloquee la de CHIRPS. Tampoco tiene tarjeta suelta.
+    Proceso(
+        id="sequia_mensual",
+        titulo="Sequía mensual SWI040",
+        descripcion=(
+            "Descarga los días que falten del Soil Water Index SWI040, calcula "
+            "la media del mes recortada a Colombia, el percentil del mismo mes "
+            "desde 2007 y los polígonos suavizados de las zonas de sequía, y regenera el Excel municipal "
+            "y departamental."
+        ),
+        categoria=CAT_CLIMA,
+        script="sequia_mensual.py",
+        tipo="cli",
+        salida=(
+            "GeoTIFF en <carpeta base>/tif sequia/rasters_colombia/{swi040,percentil,"
+            "clases,dias}, Excel en RESULTADOS CLIMA/Municipal/sequia_municipal.xlsx y "
+            "RESULTADOS CLIMA/Departamental/sequia_departamental.xlsx, y shapefile en "
+            "RESULTADOS CLIMA/Shapefile sequia/AAAA-MM."
+        ),
+    ),
     # ------------------------------------------------------ Observatorio
     Proceso(
         id="analizar_temperatura_geotiff",

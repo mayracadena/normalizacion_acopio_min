@@ -26,7 +26,8 @@ class PanelObservatorio(QWidget):
                 "Observatorio",
                 "Para la actualización de cada mes use la pestaña «Clima "
                 "mensual»: descarga lo nuevo y deja al día los Excel municipal, "
-                "departamental y del censo bovino en un solo paso. Las "
+                "departamental y del censo bovino en un solo paso. La sequía "
+                "mensual SWI040 se actualiza en esa misma pestaña. Las "
                 "herramientas de abajo son para análisis a la medida (otros "
                 "puntos o polígonos, medianas, rangos de años, TerraClimate) y "
                 "trabajan sobre una carpeta base (rasters_colombia para los "

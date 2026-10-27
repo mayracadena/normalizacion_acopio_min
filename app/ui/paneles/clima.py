@@ -97,10 +97,16 @@ class PanelClima(QWidget):
         self.gestor = gestor
         self.setObjectName("panelContenido")
         self.ejecucion: Ejecucion | None = None
+        self.ejecucion_sequia: Ejecucion | None = None
         self.estado: dict = {}
+        self.estado_sequia: dict = {}
         self._proc_estado: QProcess | None = None
+        self._proc_estado_sequia: QProcess | None = None
+        self._proc_cuenta: QProcess | None = None
         self._repetir_estado: bool | None = None
+        self._repetir_estado_sequia: bool | None = None
         self._resto_linea = ""
+        self._resto_linea_sequia = ""
         self._primera_vez = True
 
         capa_raiz = QVBoxLayout(self)
@@ -109,10 +115,10 @@ class PanelClima(QWidget):
         capa_raiz.addWidget(
             titulo_seccion(
                 "Clima mensual",
-                "Precipitación, temperatura máxima y mínima y radiación solar. "
-                "Revise qué falta, pulse «Actualizar ahora» y la herramienta "
-                "descarga los meses nuevos y deja al día los Excel municipal, "
-                "departamental y del censo bovino.",
+                "Precipitación, temperatura y radiación se actualizan en la "
+                "sección 3. La sequía del suelo (SWI040, media del mes) va en "
+                "la sección 4, con sus propios rásteres y Excel. Cada botón "
+                "descarga solo lo que falta.",
             )
         )
 
@@ -127,6 +133,7 @@ class PanelClima(QWidget):
         capa.addWidget(self._construir_carpeta())
         capa.addWidget(self._construir_estado())
         capa.addWidget(self._construir_actualizar())
+        capa.addWidget(self._construir_sequia())
         capa.addWidget(self._construir_copernicus())
         capa.addStretch(1)
         area.setWidget(contenido)
@@ -302,6 +309,126 @@ class PanelClima(QWidget):
         capa.addWidget(self.visor)
         return marco
 
+    def _construir_sequia(self) -> QWidget:
+        marco, capa = _tarjeta(
+            "4 · Sequía mensual (SWI040)",
+            "Media de los días del mes del Soil Water Index de 40 días, recortada "
+            "a Colombia. El percentil se calcula contra el mismo mes desde 2007 "
+            "y las clases son las del visor de sequías. Solo entran meses "
+            "cerrados y los Excel quedan en Municipal y Departamental, junto a "
+            "los de lluvia y temperatura. La primera vez baja el "
+            "histórico y se puede interrumpir: lo ya guardado no se repite. "
+            "La precipitación y la temperatura siguen en la sección 3.",
+        )
+        self.tabla_sequia = QTableWidget(1, 5)
+        self.tabla_sequia.setHorizontalHeaderLabels(
+            ["En disco", "Último día", "Publicado", "Por descargar", "Meses listos"]
+        )
+        self.tabla_sequia.verticalHeader().setVisible(False)
+        self.tabla_sequia.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tabla_sequia.setSelectionMode(QAbstractItemView.NoSelection)
+        self.tabla_sequia.setFocusPolicy(Qt.NoFocus)
+        self.tabla_sequia.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        cabecera = self.tabla_sequia.horizontalHeader()
+        cabecera.setSectionResizeMode(QHeaderView.Stretch)
+        for columna in range(5):
+            self.tabla_sequia.setItem(0, columna, QTableWidgetItem("…"))
+        self.tabla_sequia.setFixedHeight(32 + 30 + 6)
+        capa.addWidget(self.tabla_sequia)
+
+        self.etiqueta_sequia = QLabel("Revisando la sequía…")
+        self.etiqueta_sequia.setProperty("class", "descripcionTarjeta")
+        self.etiqueta_sequia.setWordWrap(True)
+        self.etiqueta_sequia.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        capa.addWidget(self.etiqueta_sequia)
+
+        self.casilla_sequia_descarga = QCheckBox(
+            "Descargar los días que faltan (solo baja lo que no está en disco)"
+        )
+        self.casilla_sequia_descarga.setChecked(bool(ajustes.obtener("sequia:descargar", True)))
+        self.casilla_sequia_curvas = QCheckBox(
+            "Polígonos suavizados de las zonas de sequía (shapefile, como el visor)"
+        )
+        self.casilla_sequia_curvas.setChecked(bool(ajustes.obtener("sequia:curvas", True)))
+        self.casilla_sequia_excel = QCheckBox("Excel municipal y departamental")
+        self.casilla_sequia_excel.setChecked(bool(ajustes.obtener("sequia:excel", True)))
+        capa.addWidget(self.casilla_sequia_descarga)
+        capa.addWidget(self.casilla_sequia_curvas)
+        capa.addWidget(self.casilla_sequia_excel)
+
+        fila_botones = QHBoxLayout()
+        boton_rasters = _boton("Abrir rásteres", secundario=True)
+        boton_rasters.clicked.connect(
+            lambda: _abrir_en_explorador(self, self.estado_sequia.get("carpeta_rasters", ""))
+        )
+        fila_botones.addWidget(boton_rasters)
+        boton_zonas = _boton("Abrir shapefile", secundario=True)
+        boton_zonas.clicked.connect(
+            lambda: _abrir_en_explorador(self, self.estado_sequia.get("carpeta_zonas", ""))
+        )
+        fila_botones.addWidget(boton_zonas)
+        boton_resultados = _boton("Abrir resultados", secundario=True)
+        boton_resultados.clicked.connect(
+            lambda: _abrir_en_explorador(self, self.estado_sequia.get("resultados", ""))
+        )
+        fila_botones.addWidget(boton_resultados)
+        fila_botones.addStretch(1)
+        self.boton_detener_sequia = _boton("Detener", secundario=True)
+        self.boton_detener_sequia.setProperty("class", "peligro")
+        self.boton_detener_sequia.setEnabled(False)
+        self.boton_detener_sequia.clicked.connect(self._detener_sequia)
+        fila_botones.addWidget(self.boton_detener_sequia)
+        self.boton_sequia = _boton("Actualizar sequía")
+        self.boton_sequia.clicked.connect(self._actualizar_sequia)
+        fila_botones.addWidget(self.boton_sequia)
+        capa.addLayout(fila_botones)
+
+        self.barra_sequia = QProgressBar()
+        self.barra_sequia.setRange(0, 100)
+        self.barra_sequia.setValue(0)
+        self.barra_sequia.setTextVisible(False)
+        self.barra_sequia.setFixedHeight(8)
+        self.barra_sequia.setVisible(False)
+        capa.addWidget(self.barra_sequia)
+        self.etiqueta_avance_sequia = QLabel("")
+        self.etiqueta_avance_sequia.setProperty("class", "descripcionTarjeta")
+        capa.addWidget(self.etiqueta_avance_sequia)
+        self.visor_sequia = QPlainTextEdit()
+        self.visor_sequia.setObjectName("visorLog")
+        self.visor_sequia.setReadOnly(True)
+        self.visor_sequia.setMinimumHeight(160)
+        self.visor_sequia.setPlaceholderText(
+            "Aquí aparece el avance de la sequía. La primera corrida, desde 2007, tarda."
+        )
+        capa.addWidget(self.visor_sequia)
+
+        self.etiqueta_cuenta = QLabel("")
+        self.etiqueta_cuenta.setWordWrap(True)
+        capa.addWidget(self.etiqueta_cuenta)
+        nota_cuenta = QLabel(
+            "Para bajar el SWI hace falta una cuenta gratuita de "
+            "<a href='https://dataspace.copernicus.eu/'>Copernicus Data Space</a>. "
+            "Es la misma del visor Sequías Colombia, y no sirve la clave de "
+            "radiación solar de más abajo."
+        )
+        nota_cuenta.setProperty("class", "descripcionTarjeta")
+        nota_cuenta.setOpenExternalLinks(True)
+        nota_cuenta.setWordWrap(True)
+        capa.addWidget(nota_cuenta)
+        self.campo_correo = QLineEdit()
+        self.campo_correo.setPlaceholderText("Correo de Copernicus Data Space")
+        capa.addWidget(self.campo_correo)
+        fila_clave = QHBoxLayout()
+        self.campo_clave_cdse = QLineEdit()
+        self.campo_clave_cdse.setEchoMode(QLineEdit.Password)
+        self.campo_clave_cdse.setPlaceholderText("Contraseña de Copernicus Data Space")
+        fila_clave.addWidget(self.campo_clave_cdse, 1)
+        self.boton_cuenta = _boton("Guardar cuenta", secundario=True)
+        self.boton_cuenta.clicked.connect(self._guardar_cuenta_cdse)
+        fila_clave.addWidget(self.boton_cuenta)
+        capa.addLayout(fila_clave)
+        return marco
+
     def _construir_copernicus(self) -> QWidget:
         marco, capa = _tarjeta(
             "Clave de Copernicus (solo para radiación solar)",
@@ -347,6 +474,7 @@ class PanelClima(QWidget):
         if self._primera_vez:
             self._primera_vez = False
             self._consultar_estado(con_red=False)
+            self._consultar_estado_sequia(con_red=False)
 
     def _base(self) -> str:
         return self.selector_base.ruta()
@@ -357,6 +485,7 @@ class PanelClima(QWidget):
             ajustes.guardar("clima:base", base)
         if not self._primera_vez:
             self._consultar_estado(con_red=False)
+            self._consultar_estado_sequia(con_red=False)
 
     def _consultar_estado(self, con_red: bool) -> None:
         """Pide el estado al script; primero local (rápido) y luego con red."""
@@ -606,6 +735,297 @@ class PanelClima(QWidget):
 
     def _abrir_resultados(self) -> None:
         _abrir_en_explorador(self, self.estado.get("resultados", ""))
+
+    # ------------------------------------------------------------ sequía
+    def _consultar_estado_sequia(self, con_red: bool) -> None:
+        if self._proc_estado_sequia is not None:
+            self._repetir_estado_sequia = con_red or bool(self._repetir_estado_sequia)
+            return
+        argumentos = ["--run", "sequia_mensual", "estado"]
+        if self._base():
+            argumentos += ["--base", self._base()]
+        if not con_red:
+            argumentos.append("--sin-red")
+        programa, args = entorno.comando_subproceso(argumentos)
+        proceso = QProcess(self)
+        proceso.setProcessChannelMode(QProcess.MergedChannels)
+        proceso.setWorkingDirectory(str(entorno.dir_scripts()))
+        ambiente = QProcessEnvironment.systemEnvironment()
+        for clave, valor in (("PYTHONIOENCODING", "utf-8"), ("PYTHONUTF8", "1")):
+            ambiente.insert(clave, valor)
+        proceso.setProcessEnvironment(ambiente)
+        proceso.finished.connect(
+            lambda *_a, p=proceso, r=con_red: self._estado_sequia_listo(p, r)
+        )
+        self._proc_estado_sequia = proceso
+        proceso.start(programa, args)
+
+    def _estado_sequia_listo(self, proceso: QProcess, con_red: bool) -> None:
+        texto = proceso.readAllStandardOutput().data().decode("utf-8", errors="replace")
+        proceso.deleteLater()
+        self._proc_estado_sequia = None
+        linea = next((l for l in texto.splitlines() if l.startswith("@@estado ")), None)
+        if linea is not None:
+            self.estado_sequia = json.loads(linea[len("@@estado "):])
+            self._pintar_sequia(con_red)
+        else:
+            self.etiqueta_sequia.setText(
+                "No se pudo leer el estado de la sequía. Detalle técnico:\n" + texto[-400:]
+            )
+        pendiente, self._repetir_estado_sequia = self._repetir_estado_sequia, None
+        if pendiente is not None:
+            self._consultar_estado_sequia(pendiente)
+        elif not con_red and linea is not None:
+            self._consultar_estado_sequia(con_red=True)
+
+    def _pintar_sequia(self, con_red: bool) -> None:
+        estado = self.estado_sequia
+        if estado.get("dias_en_disco"):
+            disco = (
+                f"{estado['primero']} a {estado['ultimo_local']}  "
+                f"({estado['dias_en_disco']} días)"
+            )
+            if estado.get("huecos"):
+                disco += f" · {estado['huecos']} huecos"
+        else:
+            disco = "Sin días todavía"
+        self._celda_sequia(0, disco)
+        self._celda_sequia(1, estado.get("ultimo_local") or "—")
+        if estado.get("ultimo_publicado"):
+            self._celda_sequia(2, estado["ultimo_publicado"])
+            faltan = estado.get("faltan_dias")
+            if faltan == 0:
+                self._celda_sequia(3, "Al día", tema.VERDE_OK)
+            elif faltan:
+                texto = f"{faltan} día(s)"
+                if not estado.get("cuenta_cdse"):
+                    texto += " · falta la cuenta"
+                self._celda_sequia(3, texto, tema.AMBAR)
+            else:
+                self._celda_sequia(3, "—")
+        elif estado.get("error_red"):
+            self._celda_sequia(2, "Sin conexión", tema.ROJO_ERROR)
+            self._celda_sequia(3, "—")
+        elif con_red:
+            self._celda_sequia(2, "No disponible", tema.ROJO_ERROR)
+            self._celda_sequia(3, "—")
+        else:
+            self._celda_sequia(2, "consultando…")
+            self._celda_sequia(3, "…")
+        if estado.get("meses_raster"):
+            meses = f"{estado['primer_mes']} a {estado['ultimo_mes']} ({estado['meses_raster']})"
+        else:
+            meses = "Sin meses todavía"
+        self._celda_sequia(4, meses)
+
+        objetivo = estado.get("mes_objetivo") or ""
+        marca = estado.get("mes_objetivo_estado") or ""
+        if estado.get("mes_objetivo_en_disco"):
+            texto_objetivo = f"El mes objetivo {objetivo} ({marca}) ya está en los rásteres."
+        else:
+            texto_objetivo = (
+                f"El mes objetivo {objetivo} ({marca}) todavía no está calculado."
+            )
+        hasta = estado.get("excel_hasta") or {}
+        excel = []
+        if estado.get("excel_municipal_existe"):
+            excel.append(f"municipal hasta {hasta.get('municipio') or '—'}")
+        if estado.get("excel_departamental_existe"):
+            excel.append(f"departamental hasta {hasta.get('departamento') or '—'}")
+        texto_excel = (
+            "Excel " + " y ".join(excel) + "."
+            if excel else "Los Excel de sequía aún no se han generado."
+        )
+        self.etiqueta_sequia.setText(
+            f"{texto_objetivo} {texto_excel}\n"
+            f"Rásteres: {estado.get('carpeta_rasters', '')}\n"
+            f"Excel: {estado.get('excel_municipal', '')} · {estado.get('excel_departamental', '')}\n"
+            f"Shapefile: {estado.get('carpeta_zonas', '')}"
+        )
+        self._pintar_cuenta()
+
+    def _celda_sequia(self, columna: int, texto: str, color: str | None = None) -> None:
+        item = self.tabla_sequia.item(0, columna)
+        item.setText(texto)
+        item.setForeground(QColor(color or tema.TEXTO))
+
+    def _pintar_cuenta(self) -> None:
+        estado = self.estado_sequia
+        if estado.get("cuenta_cdse"):
+            usuario = estado.get("usuario_cdse") or "correo guardado"
+            self.etiqueta_cuenta.setText(f"✓ Cuenta de Copernicus Data Space configurada ({usuario}).")
+            self.etiqueta_cuenta.setStyleSheet(f"color: {tema.VERDE_OK}; font-weight: 600;")
+        else:
+            self.etiqueta_cuenta.setText(
+                "Falta la cuenta de Copernicus Data Space. Sin ella no se descarga "
+                "el SWI; lo que ya esté en disco sí se puede recalcular."
+            )
+            self.etiqueta_cuenta.setStyleSheet(f"color: {tema.AMBAR}; font-weight: 600;")
+
+    def _actualizar_sequia(self) -> None:
+        if self.ejecucion_sequia is not None and self.ejecucion_sequia.en_curso():
+            return
+        base = self._base()
+        descargar = self.casilla_sequia_descarga.isChecked()
+        curvas = self.casilla_sequia_curvas.isChecked()
+        excel = self.casilla_sequia_excel.isChecked()
+        if not base or not Path(base).is_dir():
+            QMessageBox.warning(self, "Carpeta base", "Elija una carpeta base que exista.")
+            return
+        if not descargar and not curvas and not excel:
+            QMessageBox.warning(
+                self, "Nada que hacer",
+                "Marque la descarga, los polígonos o el Excel.",
+            )
+            return
+        if descargar and not self.estado_sequia.get("cuenta_cdse"):
+            respuesta = QMessageBox.question(
+                self,
+                "Falta la cuenta de Copernicus",
+                "Sin la cuenta de Copernicus Data Space no se pueden bajar días "
+                "nuevos de SWI040. Puede guardarla en esta misma sección.\n\n"
+                "¿Continuar de todas formas? Se usarán solo los días que ya estén en disco.",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if respuesta != QMessageBox.Yes:
+                return
+        ajustes.guardar("sequia:descargar", descargar)
+        ajustes.guardar("sequia:curvas", curvas)
+        ajustes.guardar("sequia:excel", excel)
+        argumentos = ["actualizar", "--base", base]
+        if not descargar:
+            argumentos.append("--sin-descarga")
+        if not curvas:
+            argumentos.append("--sin-curvas")
+        if not excel:
+            argumentos.append("--sin-excel")
+        self.visor_sequia.clear()
+        self._resto_linea_sequia = ""
+        self.barra_sequia.setValue(0)
+        self.barra_sequia.setVisible(True)
+        self.etiqueta_avance_sequia.setText("Iniciando…")
+        self.boton_sequia.setEnabled(False)
+        self.boton_detener_sequia.setEnabled(True)
+        self.ejecucion_sequia = self.gestor.lanzar(reg.obtener("sequia_mensual"), argumentos)
+        self.ejecucion_sequia.salida_recibida.connect(self._al_recibir_sequia)
+        self.ejecucion_sequia.finalizada.connect(self._al_terminar_sequia)
+
+    def _al_recibir_sequia(self, texto: str) -> None:
+        texto = self._resto_linea_sequia + texto
+        lineas = texto.split("\n")
+        self._resto_linea_sequia = lineas.pop()
+        for linea in lineas:
+            linea = linea.rstrip("\r")
+            if linea.startswith("@@progreso "):
+                _marca, valor, *descripcion = linea.split(" ", 2)
+                try:
+                    self.barra_sequia.setValue(int(valor))
+                except ValueError:
+                    pass
+                self.etiqueta_avance_sequia.setText(descripcion[0] if descripcion else "")
+            else:
+                self.visor_sequia.appendPlainText(linea)
+
+    def _al_terminar_sequia(self, ejecucion: Ejecucion) -> None:
+        if self._resto_linea_sequia:
+            self._al_recibir_sequia("\n")
+        self.boton_sequia.setEnabled(True)
+        self.boton_detener_sequia.setEnabled(False)
+        self._consultar_estado_sequia(con_red=True)
+        resultados = self.estado_sequia.get("resultados", "")
+        if ejecucion.estado == ESTADO_OK:
+            self.barra_sequia.setValue(100)
+            self.etiqueta_avance_sequia.setText(f"Terminado en {ejecucion.duracion_texto()}.")
+            caja = QMessageBox(self)
+            caja.setIcon(QMessageBox.Information)
+            caja.setWindowTitle("Sequía actualizada")
+            caja.setText(f"Los resultados quedaron en:\n{resultados}")
+            abrir = caja.addButton("Abrir carpeta", QMessageBox.AcceptRole)
+            caja.addButton("Cerrar", QMessageBox.RejectRole)
+            caja.exec()
+            if caja.clickedButton() is abrir:
+                _abrir_en_explorador(self, resultados)
+        else:
+            self.etiqueta_avance_sequia.setText(f"{ejecucion.estado}. Revise el registro de abajo.")
+            QMessageBox.warning(
+                self,
+                "Sequía con problemas",
+                "Algunos días o meses no terminaron bien. Lo que sí se guardó "
+                "queda en disco y la próxima corrida no lo vuelve a bajar.\n\n"
+                f"Log completo:\n{ejecucion.ruta_log}",
+            )
+
+    def _detener_sequia(self) -> None:
+        if self.ejecucion_sequia is None or not self.ejecucion_sequia.en_curso():
+            return
+        respuesta = QMessageBox.question(
+            self,
+            "Detener",
+            "¿Detener la sequía? Los días ya recortados se conservan y no se "
+            "vuelven a descargar.",
+            QMessageBox.Yes | QMessageBox.No,
+            QMessageBox.No,
+        )
+        if respuesta == QMessageBox.Yes:
+            self.ejecucion_sequia.detener()
+
+    def _guardar_cuenta_cdse(self) -> None:
+        if self._proc_cuenta is not None:
+            return
+        correo = self.campo_correo.text().strip()
+        clave = self.campo_clave_cdse.text()
+        if "@" not in correo or not clave.strip():
+            QMessageBox.warning(
+                self, "Cuenta",
+                "Escriba el correo y la contraseña de Copernicus Data Space.",
+            )
+            return
+        programa, args = entorno.comando_subproceso(
+            ["--run", "sequia_mensual", "guardar-cuenta"]
+        )
+        proceso = QProcess(self)
+        proceso.setProcessChannelMode(QProcess.MergedChannels)
+        proceso.setWorkingDirectory(str(entorno.dir_scripts()))
+        ambiente = QProcessEnvironment.systemEnvironment()
+        for nombre, valor in (
+            ("PYTHONIOENCODING", "utf-8"),
+            ("PYTHONUTF8", "1"),
+            ("PYTHONUNBUFFERED", "1"),
+        ):
+            ambiente.insert(nombre, valor)
+        proceso.setProcessEnvironment(ambiente)
+        self._proc_cuenta = proceso
+        self.boton_cuenta.setEnabled(False)
+        carga = json.dumps({"username": correo, "password": clave}).encode("utf-8")
+
+        def _enviar() -> None:
+            proceso.write(carga)
+            proceso.closeWriteChannel()
+
+        proceso.started.connect(_enviar)
+        proceso.finished.connect(lambda *_a, p=proceso: self._cuenta_guardada(p))
+        proceso.start(programa, args)
+
+    def _cuenta_guardada(self, proceso: QProcess) -> None:
+        texto = proceso.readAllStandardOutput().data().decode("utf-8", errors="replace")
+        proceso.deleteLater()
+        self._proc_cuenta = None
+        self.boton_cuenta.setEnabled(True)
+        if "@@cuenta guardada" in texto:
+            self.campo_clave_cdse.clear()
+            self.estado_sequia["cuenta_cdse"] = True
+            self.estado_sequia["usuario_cdse"] = self.campo_correo.text().strip()
+            self._pintar_cuenta()
+            QMessageBox.information(
+                self, "Cuenta guardada",
+                "La cuenta quedó protegida en este equipo, en el mismo lugar "
+                "que usa el visor Sequías Colombia.",
+            )
+            self._consultar_estado_sequia(con_red=False)
+            return
+        detalle = texto.strip()[-400:] or "No se pudo guardar la cuenta."
+        QMessageBox.critical(self, "Cuenta", detalle)
 
     # ------------------------------------------------------------ Copernicus
     def _refrescar_clave(self) -> None:

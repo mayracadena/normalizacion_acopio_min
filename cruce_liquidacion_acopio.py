@@ -296,6 +296,19 @@ def _normalizar_concepto(texto: str) -> str:
             normalizado = normalizado.replace(variante, canonico)
     return normalizado
 
+
+def _es_ppn(texto) -> bool:
+    """True si el concepto de pago es Precio Promedio Nacional (incluye variantes PPN, P.P.N…)."""
+    if texto is None:
+        return False
+    return 'PRECIO PROMEDIO NACIONAL' in _normalizar_concepto(str(texto))
+
+
+# En filas PPN no se validan composición, UFC ni transporte; si la fila trae
+# resultados de laboratorio se reporta con este texto.
+ALERTA_PPN_CON_LABORATORIO = 'TIENE RESULTADOS DE LABORATORIO PERO PAGO POR PRECIO PROMEDIO NACIONAL'
+NO_APLICA_PPN = 'NO APLICA (PPN)'
+
 # Columnas de salida para CONSOLIDADO_CRUCE y RESULTADO_CRUCE (orden definitivo).
 # Solo estas columnas aparecen en los archivos Excel de salida; cualquier columna
 # extra es descartada automáticamente.
@@ -1997,7 +2010,7 @@ class ProcesadorCruce:
             print("   ⚠ No se pudo calcular precio resolucion 017 calculado: falta PRECIO_CONCEPTO_CALCULADO")
         else:
             col_concepto = COLUMNAS['CONCEPTO_PAGO']
-            es_ppn = pl.col(col_concepto).cast(pl.Utf8).str.to_uppercase().str.contains('PRECIO PROMEDIO NACIONAL')
+            es_ppn = pl.col(col_concepto).cast(pl.Utf8).map_elements(_es_ppn, return_dtype=pl.Boolean).fill_null(False)
 
             # Fórmula PPN: PRECIO_CONCEPTO_CALCULADO + |BONIFICACION_VOLUNTARIA|
             precio_ppn_expr = (
@@ -2142,14 +2155,14 @@ class ProcesadorCruce:
             validaciones.append((
                 pl.col('diagnostico transporte').is_in(['descontó de más', 'descontó de menos', 'no descontó']),
                 pl.lit('TRANSPORTE'),
-                pl.col('diagnostico transporte') != 'SIN DATOS',
+                ~pl.col('diagnostico transporte').is_in(['SIN DATOS', NO_APLICA_PPN]),
             ))
         if 'COMPARACION_BONIF_UFC' in df_pl.columns:
             validaciones.append((
                 pl.col('COMPARACION_BONIF_UFC').is_in(
                     ['bonificó mas', 'bonificó menos', 'descontó mas', 'descontó menos', 'no descontó']),
                 pl.lit('BONIF HIGIÉNICA'),
-                ~pl.col('COMPARACION_BONIF_UFC').is_in(['SIN DATOS', 'ERROR']),
+                ~pl.col('COMPARACION_BONIF_UFC').is_in(['SIN DATOS', 'ERROR', NO_APLICA_PPN]),
             ))
         if 'diferencias precios resolucion 017' in df_pl.columns:
             validaciones.append((
@@ -2164,8 +2177,15 @@ class ProcesadorCruce:
                 pl.col('diferencia precio regulado').is_not_null(),
             ))
         if 'alerta datos calidad' in df_pl.columns:
+            # En filas PPN la única alerta posible es la de resultados de laboratorio
+            alerta_ppn_lab = (pl.col('alerta datos calidad') == pl.lit(ALERTA_PPN_CON_LABORATORIO)).fill_null(False)
             validaciones.append((
-                pl.col('alerta datos calidad').is_not_null(),
+                alerta_ppn_lab,
+                pl.lit(ALERTA_PPN_CON_LABORATORIO),
+                pl.lit(False),
+            ))
+            validaciones.append((
+                pl.col('alerta datos calidad').is_not_null() & ~alerta_ppn_lab,
                 pl.lit('DATOS CALIDAD'),
                 pl.lit(False),  # una alerta no cuenta como comparación con datos
             ))
@@ -2562,28 +2582,23 @@ class ProcesadorCruce:
             concepto_reconocido = False
 
             # CASO A: Precio Promedio Nacional
-            if 'PRECIO PROMEDIO NACIONAL' in concepto:
+            # No se calcula nada con los % de calidad; solo se reporta si la fila
+            # trae resultados de laboratorio (proteína, grasa, sólidos, UFC o RCS ≠ 0)
+            es_ppn = 'PRECIO PROMEDIO NACIONAL' in concepto
+            if es_ppn:
                 concepto_reconocido = True
-                proteina = fila.get(COLUMNAS['PROTEINA'])
-                grasa    = fila.get(COLUMNAS['GRASA'])
-                solidos  = fila.get(COLUMNAS['SOLIDOS'])
-                ufc      = fila.get(COLUMNAS['UFC'])
-                rcs      = fila.get(COLUMNAS['RCS'])
-
-                tiene_datos_calidad = any([
-                    proteina and not pd.isna(proteina) and proteina != 0,
-                    grasa    and not pd.isna(grasa)    and grasa    != 0,
-                    solidos  and not pd.isna(solidos)  and solidos  != 0,
-                    ufc      and not pd.isna(ufc)      and ufc      != 0,
-                    rcs      and not pd.isna(rcs)      and rcs      != 0,
-                ])
+                valores_lab = [_a_float(fila.get(COLUMNAS[c]))
+                               for c in ('PROTEINA', 'GRASA', 'SOLIDOS', 'UFC', 'RCS')]
+                tiene_datos_calidad = any(
+                    v is not None and not pd.isna(v) and v != 0 for v in valores_lab
+                )
 
                 if tiene_datos_calidad:
-                    alertas_calidad.append('PPN CON DATOS DE CALIDAD')
+                    alertas_calidad.append(ALERTA_PPN_CON_LABORATORIO)
                     errores_precio.append({
                         'Fila': idx + 1,
                         'Tipo_Error': 'PRECIO_NACIONAL_CON_CALIDAD',
-                        'Detalle': "ERROR: Precio Nacional con datos de calidad"
+                        'Detalle': f"ERROR: {ALERTA_PPN_CON_LABORATORIO}"
                     })
 
                 periodo_reporte = fila.get('PERIODO REPORTE')
@@ -2664,11 +2679,11 @@ class ProcesadorCruce:
                 })
 
             # Coherencia composicional: los sólidos totales incluyen proteína y grasa,
-            # por lo que nunca pueden ser menores que su suma
+            # por lo que nunca pueden ser menores que su suma (no aplica a PPN)
             prot_chk  = _a_float(fila.get(COLUMNAS['PROTEINA']))
             grasa_chk = _a_float(fila.get(COLUMNAS['GRASA']))
             sol_chk   = _a_float(fila.get(COLUMNAS['SOLIDOS']))
-            if prot_chk and grasa_chk and sol_chk and sol_chk < (prot_chk + grasa_chk):
+            if not es_ppn and prot_chk and grasa_chk and sol_chk and sol_chk < (prot_chk + grasa_chk):
                 alertas_calidad.append('SÓLIDOS < PROTEÍNA + GRASA')
 
             # ¿El precio pagado corresponde a las tarifas de la región calculada,
@@ -2729,18 +2744,24 @@ class ProcesadorCruce:
         ])
 
         # comparacion precios concepto:
-        #   Si concepto es Precio Promedio Nacional → PRECIO_RESOLUCION_017 - PRECIO_CONCEPTO_CALCULADO
+        #   Si concepto es Precio Promedio Nacional → PRECIO_RESOLUCION_017 - |BONIF_VOLUNTARIA| - PRECIO_CONCEPTO_CALCULADO
         #   Caso contrario                          → PRECIO_PAGADO_CALIDAD - PRECIO_CONCEPTO_CALCULADO
         col_precio_calidad   = COLUMNAS['PRECIO_PAGADO_CALIDAD']
         col_precio_resolucion = COLUMNAS['PRECIO_RESOLUCION_017']
         col_concepto         = COLUMNAS['CONCEPTO_PAGO']
+        col_bonif_vol        = COLUMNAS['BONIF_VOLUNTARIA']
+        bonif_vol_abs = (
+            pl.col(col_bonif_vol).cast(pl.Float64, strict=False).fill_null(0.0).abs()
+            if col_bonif_vol in df.columns else pl.lit(0.0)
+        )
         if col_precio_calidad in df.columns and col_precio_resolucion in df.columns and col_concepto in df.columns:
             df = df.with_columns([
                 pl.when(
-                    pl.col(col_concepto).cast(pl.Utf8).str.to_uppercase().str.contains('PRECIO PROMEDIO NACIONAL')
+                    pl.col(col_concepto).cast(pl.Utf8).map_elements(_es_ppn, return_dtype=pl.Boolean).fill_null(False)
                 )
                 .then(
                     pl.col(col_precio_resolucion).cast(pl.Float64, strict=False) -
+                    bonif_vol_abs -
                     pl.col('PRECIO_CONCEPTO_CALCULADO').cast(pl.Float64, strict=False)
                 )
                 .otherwise(
@@ -2784,6 +2805,13 @@ class ProcesadorCruce:
 
             distancia_total = rango_acopio + rango_planta
             distancias_totales.append(distancia_total)
+
+            # PPN: el precio no descuenta transporte, así que no se valida
+            if _es_ppn(fila.get(COLUMNAS['CONCEPTO_PAGO'])):
+                tarifas_transporte_calculadas.append(None)
+                diferencias_transporte.append(None)
+                diagnosticos_transporte.append(NO_APLICA_PPN)
+                continue
 
             vehiculo = fila.get('TIPO VEHICULO normalizado adoptado')
 
@@ -2886,6 +2914,7 @@ class ProcesadorCruce:
         registros_con_bonif_real = 0
         registros_bonif_real_none = 0
         registros_comparados = 0
+        registros_ppn = 0
 
         for idx, fila in enumerate(df.iter_rows(named=True)):
             registros_procesados += 1
@@ -2913,6 +2942,14 @@ class ProcesadorCruce:
             else:
                 registros_bonif_real_none += 1
 
+            # PPN: no se paga por calidad higiénica, así que no se valida la UFC
+            if _es_ppn(concepto_pago):
+                registros_ppn += 1
+                bonificaciones_ufc_norma.append(None)
+                comparaciones_bonif_ufc.append(NO_APLICA_PPN)
+                diferencias_bonif_ufc.append(None)
+                continue
+
             # Obtener bonificación UFC de la norma si hay UFC y región válidos
             # IMPORTANTE: UFC puede ser 0, y también debe procesarse
             if ufc is not None and not pd.isna(ufc):
@@ -2926,27 +2963,18 @@ class ProcesadorCruce:
                 if region and region != "SIN CLASIFICAR":
                     registros_con_region += 1
 
-                    # Regla especial: Si CONCEPTO DE PAGO es "Precio Promedio Nacional" y UFC es 0
-                    # entonces BONIFICACION_UFC_NORMA debe ser 0
-                    if concepto_pago == "PRECIO PROMEDIO NACIONAL" and ufc == 0:
-                        bonif_ufc_tabla = 0
-                        bonif_ufc_norma = 0
+                    cfg = self.gestor.obtener(fila.get('ANIO_TARIFARIO'))
+                    bonif_ufc_tabla, _ = cfg.buscar_bonificacion_higienica(ufc, region)
+                    bonif_ufc_norma = bonif_ufc_tabla
+
+                    if bonif_ufc_tabla is not None:
                         registros_con_bonif_tabla += 1
                         if idx < 5:
-                            print(f"      Bonif_Norma=0 (Precio Promedio Nacional con UFC=0)")
+                            print(f"      Bonif_Tabla={bonif_ufc_tabla}")
                     else:
-                        cfg = self.gestor.obtener(fila.get('ANIO_TARIFARIO'))
-                        bonif_ufc_tabla, _ = cfg.buscar_bonificacion_higienica(ufc, region)
-                        bonif_ufc_norma = bonif_ufc_tabla
-
-                        if bonif_ufc_tabla is not None:
-                            registros_con_bonif_tabla += 1
-                            if idx < 5:
-                                print(f"      Bonif_Tabla={bonif_ufc_tabla}")
-                        else:
-                            registros_bonif_tabla_none += 1
-                            if idx < 5:
-                                print(f"      Bonif_Tabla=None (no se encontró en tabla)")
+                        registros_bonif_tabla_none += 1
+                        if idx < 5:
+                            print(f"      Bonif_Tabla=None (no se encontró en tabla)")
 
                     # Calcular comparación solo si bonif_ufc_tabla existe
                     # bonif_ufc_real puede ser 0, None, NaN, o cualquier número (incluso negativo)
@@ -3047,12 +3075,13 @@ class ProcesadorCruce:
             'descontó mas': comparaciones_bonif_ufc.count('descontó mas'),
             'descontó menos': comparaciones_bonif_ufc.count('descontó menos'),
             'no descontó': comparaciones_bonif_ufc.count('no descontó'),
-            'sin datos': comparaciones_bonif_ufc.count('SIN DATOS')
+            'sin datos': comparaciones_bonif_ufc.count('SIN DATOS'),
         }
 
         # Estadísticas de diagnóstico detalladas
         print(f"\n   [DIAGNÓSTICO DETALLADO]")
         print(f"     - Registros procesados: {registros_procesados}")
+        print(f"     - PPN (no se valida UFC): {registros_ppn}")
         print(f"     - Con UFC válido (>0): {registros_con_ufc}")
         print(f"     - Con UFC = 0: {registros_con_ufc_cero}")
         print(f"     - Con región válida: {registros_con_region}")
