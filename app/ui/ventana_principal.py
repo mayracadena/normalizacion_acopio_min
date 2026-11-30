@@ -26,7 +26,9 @@ from app.ui.paneles.basedatos import PanelBaseDatos
 from app.ui.paneles.categoria import PanelCategoria
 from app.ui.paneles.clima import PanelClima
 from app.ui.paneles.configuraciones import PanelConfiguraciones
+from app.ui.paneles.cruce_catastro import PanelCruceCatastro
 from app.ui.paneles.ejecuciones import PanelEjecuciones
+from app.ui.paneles.georreferenciacion import PanelGeorreferenciacion
 from app.ui.paneles.inicio import PanelInicio
 from app.ui.paneles.observatorio import PanelObservatorio
 from app.ui.paneles.utilidades import PanelUtilidades
@@ -75,6 +77,8 @@ class VentanaPrincipal(QMainWindow):
             (reg.CAT_BASEDATOS, PanelBaseDatos(self.gestor)),
             (reg.CAT_CLIMA, PanelClima(self.gestor)),
             (reg.CAT_OBSERVATORIO, PanelObservatorio(self.gestor)),
+            (reg.CAT_GEORREFERENCIACION, PanelGeorreferenciacion(self.gestor)),
+            (reg.CAT_CRUCE_CATASTRO, PanelCruceCatastro(self.gestor)),
             ("Configuraciones", PanelConfiguraciones()),
             ("Ejecuciones y logs", self.panel_ejecuciones),
             (reg.CAT_UTILIDADES, PanelUtilidades(self.gestor)),

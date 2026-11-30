@@ -30,6 +30,10 @@ CAT_UTILIDADES = "Utilidades"
 CAT_OBSERVATORIO = "Observatorio"
 # Procesos con pestaña propia que no se listan como tarjetas en ninguna otra
 CAT_CLIMA = "Clima mensual"
+# La pestaña «Georreferenciación» lanza este proceso. No aparece como tarjeta.
+CAT_GEORREFERENCIACION = "Georreferenciación"
+# La pestaña «Cruce catastral» lanza este proceso. No aparece como tarjeta.
+CAT_CRUCE_CATASTRO = "Cruce catastral"
 
 CATEGORIAS_PROCESOS = [
     CAT_NORMALIZACION,
@@ -465,6 +469,51 @@ REGISTRO: list[Proceso] = [
             "clases,dias}, Excel en RESULTADOS CLIMA/Municipal/sequia_municipal.xlsx y "
             "RESULTADOS CLIMA/Departamental/sequia_departamental.xlsx, y shapefile en "
             "RESULTADOS CLIMA/Shapefile sequia/AAAA-MM."
+        ),
+    ),
+    # Lo abre la pestaña «Georreferenciación». No tiene tarjeta.
+    Proceso(
+        id="georreferenciacion_censo",
+        titulo="Georreferenciación del censo de vacunación",
+        descripcion=(
+            "Arma un padrón de una fila por CODIGO_SIT con una coordenada dentro "
+            "de Colombia y los animales del ciclo o de los ciclos elegidos."
+        ),
+        categoria=CAT_GEORREFERENCIACION,
+        script="georreferenciacion_censo.py",
+        tipo="cli",
+        entrada="Parquet del censo de vacunación, con CODIGO_SIT y la columna ciclo.",
+        salida=(
+            "Excel, CSV, Parquet o una capa de puntos en WGS84: "
+            "shapefile, GeoJSON, KML o geopaquete."
+        ),
+        notas=(
+            "La coordenada sale del histórico completo y tiene que caer en el "
+            "MGN 2024. Si la más reciente queda por fuera, se usa una anterior "
+            "o se corrige el signo de la longitud contra el departamento o "
+            "municipio del DANE. Los animales se suman por ciclo. No usa la "
+            "columna entera CICLO para ordenar."
+        ),
+    ),
+    # Lo abre la pestaña «Cruce catastral». No tiene tarjeta.
+    Proceso(
+        id="cruce_catastro",
+        titulo="Cruce de puntos del censo con la base catastral",
+        descripcion=(
+            "Ubica cada CODIGO_SIT dentro de un solo predio catastral. "
+            "Si los polígonos se solapan, se queda el de menor área de terreno."
+        ),
+        categoria=CAT_CRUCE_CATASTRO,
+        script="cruce_catastro.py",
+        tipo="cli",
+        entrada="Puntos con CODIGO_SIT y el geopaquete catastral.",
+        salida=(
+            "Tabla con CODIGO_SIT y codigo_catastral en Parquet, Excel, CSV "
+            "o una capa de puntos en WGS84."
+        ),
+        notas=(
+            "La unión es por ubicación. Un predio puede contener varios puntos. "
+            "Un punto no se asigna a más de un predio."
         ),
     ),
     # ------------------------------------------------------ Observatorio

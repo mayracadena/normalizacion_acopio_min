@@ -98,6 +98,8 @@ class PanelInicio(QWidget):
             "Consolidación",
             "Base de datos",
             "Observatorio",
+            "Georreferenciación",
+            "Cruce catastral",
             "Configuraciones",
             "Ejecuciones y logs",
         ):
