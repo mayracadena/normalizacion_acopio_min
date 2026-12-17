@@ -4,6 +4,12 @@ Depurador de liquidacion.
 Reglas aplicadas, en este orden:
 1. Eliminar filas totalmente duplicadas comparando todas las columnas.
 2. Conservar la ultima version disponible en el consolidado segun el historico.
+   a. Mismo nombre raiz (planta + periodo): gana la carga mas reciente.
+   b. Periodos traslapados de una misma planta (fechas mal digitadas,
+      correcciones con otro rango, mes partido en quincenas o quincenas
+      reemplazadas por el mes): se recorren las cargas de la mas reciente a la
+      mas antigua y una carga anterior se descarta cuando las cargas
+      posteriores ya conservadas cubren buena parte de su periodo.
 3. Conservar una sola fila por Identificacion Acopio, igual que la llave
    primaria de la base de datos.
 
@@ -44,6 +50,23 @@ PATRON_NOMBRE_RAIZ = re.compile(
     r"^(?P<raiz>\d+-\d+-[^-]+-LIQUID-\d{4}-\d{2}-\d{2}-\d{4}-\d{2}-\d{2})",
     re.IGNORECASE,
 )
+PATRON_PLANTA_PERIODO = re.compile(
+    r"^(?P<nit>\d+)-(?P<divipola>\d+)-(?P<codigo>[^-]+)-LIQUID-"
+    r"(?P<inicio>\d{4}-\d{2}-\d{2})-(?P<fin>\d{4}-\d{2}-\d{2})",
+    re.IGNORECASE,
+)
+
+# Traslape entre cargas de una misma planta. Una carga anterior se descarta si
+# las cargas posteriores conservadas cubren mas de DIAS_TOLERANCIA_TRASLAPE
+# dias de su periodo, o al menos PROPORCION_TRASLAPE_DESCARTE de el. Con 1 o 2
+# dias compartidos (p. ej. 01-15 y 15-31) se entiende que son periodos
+# contiguos y se conservan ambos con advertencia.
+DIAS_TOLERANCIA_TRASLAPE = 2
+PROPORCION_TRASLAPE_DESCARTE = 0.5
+# Al descartar por traslape, si quedan mas de estos dias del periodo sin
+# ninguna otra carga se emite advertencia para revision manual. Con 1 a 3 dias
+# suele tratarse de una fecha mal digitada (30 vs 31, 28 vs 30...).
+DIAS_FALTANTES_ADVERTENCIA = 3
 
 
 class GestorLogs:
@@ -121,6 +144,57 @@ class DepuradorLiquidacion:
             return ""
         return coincidencia.group("raiz")
 
+    @classmethod
+    def extraer_planta_periodo(
+        cls,
+        valor: object,
+    ) -> Tuple[str, Optional[pd.Timestamp], Optional[pd.Timestamp]]:
+        """Devuelve (clave de planta, inicio, fin) leidos del nombre del archivo.
+
+        La clave de planta ignora ceros a la izquierda en cada segmento para que
+        '00085' y '000085' se reconozcan como la misma planta.
+        """
+        nombre = cls.limpiar_nombre_archivo(valor)
+        coincidencia = PATRON_PLANTA_PERIODO.match(nombre)
+        if not coincidencia:
+            return "", None, None
+        partes = [
+            coincidencia.group(grupo).lstrip("0").casefold() or "0"
+            for grupo in ("nit", "divipola", "codigo")
+        ]
+        inicio = pd.to_datetime(coincidencia.group("inicio"), errors="coerce")
+        fin = pd.to_datetime(coincidencia.group("fin"), errors="coerce")
+        if pd.isna(inicio) or pd.isna(fin) or inicio > fin:
+            return "-".join(partes), None, None
+        return "-".join(partes), inicio.normalize(), fin.normalize()
+
+    @staticmethod
+    def _dias_periodo(inicio: pd.Timestamp, fin: pd.Timestamp) -> Set[int]:
+        return set(range(inicio.toordinal(), fin.toordinal() + 1))
+
+    @staticmethod
+    def _describir_dias(dias: Set[int]) -> str:
+        """Resume un conjunto de dias como rangos legibles (AAAA-MM-DD a ...)."""
+        if not dias:
+            return ""
+        ordenados = sorted(dias)
+        rangos: List[Tuple[int, int]] = []
+        inicio = previo = ordenados[0]
+        for dia in ordenados[1:]:
+            if dia != previo + 1:
+                rangos.append((inicio, previo))
+                inicio = dia
+            previo = dia
+        rangos.append((inicio, previo))
+        textos = []
+        for desde, hasta in rangos:
+            texto_desde = datetime.fromordinal(desde).date().isoformat()
+            texto_hasta = datetime.fromordinal(hasta).date().isoformat()
+            textos.append(
+                texto_desde if desde == hasta else f"{texto_desde} a {texto_hasta}"
+            )
+        return "; ".join(textos)
+
     @staticmethod
     def _parsear_fecha_hora(fecha: object, hora: object) -> pd.Timestamp:
         texto_fecha = DepuradorLiquidacion._texto(fecha)
@@ -159,8 +233,9 @@ class DepuradorLiquidacion:
     @staticmethod
     def _agregar_auditoria(
         filas: pd.DataFrame,
-        razon: str,
+        razon: object,
     ) -> pd.DataFrame:
+        """`razon` puede ser un texto fijo o una Serie alineada con `filas`."""
         detalle = filas.copy()
         detalle.insert(0, "fila_excel_origen", detalle.index.to_series() + 2)
         detalle.insert(1, "razon_eliminacion", razon)
@@ -289,12 +364,16 @@ class DepuradorLiquidacion:
             clave = self.clave_archivo(nombre_source)
             fila_historico = historico_por_archivo.get(clave)
             raiz = self.extraer_nombre_raiz(nombre_source)
+            clave_planta, inicio, fin = self.extraer_planta_periodo(nombre_source)
             registros_revision.append(
                 {
                     "archivo_source": nombre_source,
                     "clave_archivo": clave,
                     "nombre_raiz": raiz,
                     "clave_raiz": raiz.casefold(),
+                    "clave_planta": clave_planta,
+                    "periodo_inicio": inicio if inicio is not None else pd.NaT,
+                    "periodo_fin": fin if fin is not None else pd.NaT,
                     "end_fecha": (
                         fila_historico[COLUMNA_END_FECHA]
                         if fila_historico is not None
@@ -321,12 +400,17 @@ class DepuradorLiquidacion:
                         else ""
                     ),
                     "decision": "",
+                    "dias_traslapados": 0,
+                    "reemplazado_por": "",
+                    "dias_sin_otra_carga": "",
                 }
             )
 
         revision = pd.DataFrame(registros_revision)
         if revision.empty:
             return revision, set()
+        revision["periodo_inicio"] = pd.to_datetime(revision["periodo_inicio"])
+        revision["periodo_fin"] = pd.to_datetime(revision["periodo_fin"])
 
         for indice, fila in revision.loc[revision["nombre_raiz"] == ""].iterrows():
             revision.at[indice, "decision"] = "CONSERVAR - NOMBRE NO RECONOCIDO"
@@ -384,7 +468,128 @@ class DepuradorLiquidacion:
                 else:
                     revision.at[indice, "decision"] = "CONSERVAR - ULTIMA CARGA"
 
+        self._resolver_traslapes_periodo(revision, archivos_viejos)
         return revision, archivos_viejos
+
+    def _resolver_traslapes_periodo(
+        self,
+        revision: pd.DataFrame,
+        archivos_viejos: Set[str],
+    ) -> None:
+        """
+        Descarta cargas de una misma planta cuyo periodo ya esta cubierto por
+        cargas posteriores, aunque el nombre raiz sea distinto.
+
+        Casos tipicos: 2026-09-30 a 2026-10-30 corregido como 2026-10-01 a
+        2026-10-31; un mes reemplazado por dos quincenas (o al reves); una
+        correccion de 2 dias que en realidad trae el mes completo. Se recorren
+        las cargas de la mas reciente a la mas antigua; solo las conservadas
+        cuentan como cobertura, de modo que una carga descartada no elimina a
+        otras.
+        """
+        candidatas = revision.loc[
+            ~revision["decision"].str.startswith("ELIMINAR")
+            & revision["clave_planta"].ne("")
+        ]
+        for _, grupo in candidatas.groupby("clave_planta", sort=True):
+            if len(grupo) < 2:
+                continue
+
+            con_periodo = grupo.loc[
+                grupo["periodo_inicio"].notna() & grupo["periodo_fin"].notna()
+            ]
+            fechables = con_periodo.loc[con_periodo["fecha_hora_carga"].notna()]
+            sin_fecha = con_periodo.loc[con_periodo["fecha_hora_carga"].isna()]
+
+            # De la carga mas reciente a la mas antigua.
+            fechables = fechables.sort_values(
+                "fecha_hora_carga",
+                ascending=False,
+                kind="stable",
+            )
+            conservadas: List[Tuple[pd.Timestamp, Set[int], str]] = []
+            for indice, fila in fechables.iterrows():
+                dias = self._dias_periodo(fila["periodo_inicio"], fila["periodo_fin"])
+                posteriores = [
+                    (dias_otra, archivo_otra)
+                    for fecha_otra, dias_otra, archivo_otra in conservadas
+                    if fecha_otra > fila["fecha_hora_carga"]
+                ]
+                cubiertos: Set[int] = set()
+                reemplazos: List[str] = []
+                for dias_otra, archivo_otra in posteriores:
+                    comunes = dias & dias_otra
+                    if comunes:
+                        cubiertos |= comunes
+                        reemplazos.append(archivo_otra)
+
+                archivo = fila["archivo_source"]
+                traslape = len(cubiertos)
+                proporcion = traslape / len(dias)
+                revision.at[indice, "dias_traslapados"] = traslape
+
+                if traslape and (
+                    traslape > DIAS_TOLERANCIA_TRASLAPE
+                    or proporcion >= PROPORCION_TRASLAPE_DESCARTE
+                ):
+                    faltantes = dias - cubiertos
+                    revision.at[indice, "decision"] = (
+                        "ELIMINAR - PERIODO CUBIERTO POR CARGA POSTERIOR"
+                    )
+                    revision.at[indice, "reemplazado_por"] = " | ".join(reemplazos)
+                    revision.at[indice, "dias_sin_otra_carga"] = (
+                        self._describir_dias(faltantes)
+                    )
+                    archivos_viejos.add(revision.at[indice, "clave_archivo"])
+                    self.logs.info(
+                        f"Traslape de periodo ({traslape}/{len(dias)} dias): se "
+                        f"descarta {archivo} y prevalece {' | '.join(reemplazos)}"
+                    )
+                    if len(faltantes) > DIAS_FALTANTES_ADVERTENCIA:
+                        self._advertir(
+                            "Revisar traslape parcial: se descarto "
+                            f"{archivo} porque una carga posterior cubre "
+                            f"{traslape} de {len(dias)} dias, pero estos dias "
+                            "quedan sin otra carga: "
+                            f"{self._describir_dias(faltantes)}"
+                        )
+                    continue
+
+                if traslape:
+                    revision.at[indice, "reemplazado_por"] = " | ".join(reemplazos)
+                    self._advertir(
+                        f"Periodos contiguos con {traslape} dia(s) en comun; se "
+                        f"conservaron ambos: {archivo} y {' | '.join(reemplazos)}"
+                    )
+                conservadas.append((fila["fecha_hora_carga"], dias, archivo))
+
+            # Las cargas sin fecha no se pueden ordenar: se conservan, pero se
+            # avisa si chocan con otra carga de la misma planta.
+            for indice, fila in sin_fecha.iterrows():
+                dias = self._dias_periodo(fila["periodo_inicio"], fila["periodo_fin"])
+                choques = [
+                    archivo_otra
+                    for _, dias_otra, archivo_otra in conservadas
+                    if len(dias & dias_otra) > DIAS_TOLERANCIA_TRASLAPE
+                ]
+                if choques:
+                    self._advertir(
+                        "Periodo traslapado sin fecha confiable para decidir; se "
+                        f"conservo {fila['archivo_source']} junto a "
+                        f"{' | '.join(choques)}"
+                    )
+
+            # Empates exactos de fecha con periodos traslapados.
+            for posicion, (fecha_a, dias_a, archivo_a) in enumerate(conservadas):
+                for fecha_b, dias_b, archivo_b in conservadas[posicion + 1:]:
+                    if (
+                        fecha_a == fecha_b
+                        and len(dias_a & dias_b) > DIAS_TOLERANCIA_TRASLAPE
+                    ):
+                        self._advertir(
+                            "Cargas con la misma fecha y periodos traslapados; se "
+                            f"conservaron ambas: {archivo_a} y {archivo_b}"
+                        )
 
     def eliminar_archivos_viejos(self, df: pd.DataFrame) -> pd.DataFrame:
         historico = self._cargar_historico()
@@ -423,12 +628,35 @@ class DepuradorLiquidacion:
                         cierre_vigente.loc[cierre_valido].map(self._texto)
                     )
 
+        razon_por_clave: Dict[str, str] = {}
+        if not revision.empty:
+            for _, fila in revision.iterrows():
+                if fila["decision"] == "ELIMINAR - PERIODO CUBIERTO POR CARGA POSTERIOR":
+                    razon_por_clave[fila["clave_archivo"]] = (
+                        "Periodo traslapado: lo cubre la carga posterior "
+                        f"{fila['reemplazado_por']}"
+                    )
+        razon_eliminados = (
+            eliminados[COLUMNA_SOURCE]
+            .map(self.clave_archivo)
+            .map(razon_por_clave)
+            .fillna(
+                "Version antigua: otra revision posterior esta presente en el "
+                "consolidado"
+            )
+        )
         self.filas_archivos_viejos = self._agregar_auditoria(
             eliminados,
-            "Version antigua: otra revision posterior esta presente en el consolidado",
+            razon_eliminados,
         )
+        archivos_traslape = int(
+            (revision["decision"] == "ELIMINAR - PERIODO CUBIERTO POR CARGA POSTERIOR").sum()
+        ) if not revision.empty else 0
         self.estadisticas["archivos_source_revisados"] = len(revision)
         self.estadisticas["archivos_viejos_identificados"] = len(archivos_viejos)
+        self.estadisticas["archivos_descartados_por_traslape_periodo"] = (
+            archivos_traslape
+        )
         self.estadisticas["filas_archivos_viejos_eliminadas"] = len(eliminados)
         self.estadisticas["litros_archivos_viejos_eliminados"] = (
             self._sumar_litros(eliminados)
@@ -437,6 +665,9 @@ class DepuradorLiquidacion:
         self.estadisticas["advertencias"] = len(self.advertencias)
 
         self.logs.info(f"Archivos viejos identificados: {len(archivos_viejos):,}")
+        self.logs.info(
+            f"De ellos, descartados por traslape de periodo: {archivos_traslape:,}"
+        )
         self.logs.info(f"Filas de archivos viejos eliminadas: {len(eliminados):,}")
         return depurado
 
@@ -606,8 +837,8 @@ class VentanaDepuracion:
         ttk.Label(
             marco,
             text=(
-                "Duplicados exactos, versiones antiguas y llave primaria "
-                "Identificacion Acopio"
+                "Duplicados exactos, versiones antiguas, periodos traslapados "
+                "y llave primaria Identificacion Acopio"
             ),
         ).pack(anchor=tk.W, pady=(0, 12))
 
@@ -801,7 +1032,9 @@ class OrquestadorDepuracion:
             ventana.publicar(
                 "log",
                 "Filas de versiones antiguas eliminadas: "
-                f"{depurador.estadisticas['filas_archivos_viejos_eliminadas']:,}",
+                f"{depurador.estadisticas['filas_archivos_viejos_eliminadas']:,}"
+                " (archivos por traslape de periodo: "
+                f"{depurador.estadisticas['archivos_descartados_por_traslape_periodo']:,})",
             )
 
             ventana.publicar(

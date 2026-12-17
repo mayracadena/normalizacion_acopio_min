@@ -407,6 +407,37 @@ REGISTRO: list[Proceso] = [
         ),
     ),
     Proceso(
+        id="afectaciones_sequia",
+        titulo="Predios bovinos en zonas de sequía",
+        descripcion=(
+            "Cruza las zonas de sequía suavizadas del visor (shapefile de "
+            "isobandas de percentil) con la base georreferenciada de predios "
+            "bovinos, una fila por CODIGO_SIT. Para toda Colombia, un "
+            "departamento o algunos municipios. Arma el Excel de predios "
+            "afectados con su clase de sequía y los resúmenes por categoría, "
+            "departamento y municipio."
+        ),
+        categoria=CAT_UTILIDADES,
+        script="analisis_afectaciones_sequia.py",
+        tipo="ventana",
+        entrada=(
+            "zonas_sequia_suavizadas.shp (o su .zip o su carpeta), "
+            "georreferenciacion_censo_*.gpkg y carpeta de salida."
+        ),
+        salida=(
+            "Predios_bovinos_afectacion_sequia_<ámbito>_<ciclo>_<fecha>.xlsx con "
+            "el detalle y resúmenes calculados con fórmulas, y opcionalmente un "
+            "GeoPackage del mismo nombre con los puntos afectados para QGIS."
+        ),
+        notas=(
+            "Un predio está afectado si su punto cae dentro de un polígono, y "
+            "toma la clase de ese polígono; si dos se solapan, gana la más "
+            "severa. El filtro usa DEPARTAMENTO y MUNICIPIO de la base de "
+            "predios, no la geometría. Para todo el país tarda cerca de minuto "
+            "y medio y el Excel pesa unos 50 MB."
+        ),
+    ),
+    Proceso(
         id="exportar_acopio_mensual",
         titulo="Exportar acopio por mes",
         descripcion=(

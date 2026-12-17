@@ -31,7 +31,7 @@ A la izquierda encontrará las pestañas:
 | **Observatorio** | Herramientas de clima a la medida y cargue de eventos (incendios, inundaciones) |
 | **Configuraciones** | Los archivos Excel que controlan las normalizaciones |
 | **Ejecuciones y logs** | Estado de cada proceso, su registro en vivo y el historial |
-| **Utilidades** | Respaldo de base de datos, verificador de nombres Kobo, carpetas |
+| **Utilidades** | Afectaciones (inundación, incendio, sismo, sequía), respaldo de base de datos, verificador de nombres Kobo, carpetas |
 
 ## 3. Ejecutar un proceso
 
@@ -95,9 +95,12 @@ Todo vive en una sola carpeta base (por defecto
 
 | Carpeta | Contenido |
 |---------|-----------|
-| `tif precipitacionasters_colombia` | GeoTIFF CHIRPS (precipitación) |
-| `tif temperaturaasters_colombia	max` y `	min` | GeoTIFF CHIRTS-ERA5 (temperatura máxima y mínima) |
-| `tif radiacion solarasters_colombia\ssrd_era5land` | GeoTIFF ERA5-Land (radiación solar acumulada) |
+| `tif precipitacion
+asters_colombia` | GeoTIFF CHIRPS (precipitación) |
+| `tif temperatura
+asters_colombia	max` y `	min` | GeoTIFF CHIRTS-ERA5 (temperatura máxima y mínima) |
+| `tif radiacion solar
+asters_colombia\ssrd_era5land` | GeoTIFF ERA5-Land (radiación solar acumulada) |
 | `RESULTADOS CLIMA\Municipal`, `\Departamental`, `\Censo bovino` | Los Excel, siempre con el mismo nombre |
 
 Cada Excel trae las hojas **Último mes** (valor, normal y anomalía),
@@ -124,7 +127,32 @@ En **Utilidades → Respaldo de base de datos** puede generar un respaldo
 completo. Requiere que el equipo tenga instalada la herramienta `pg_dump`
 (consulte con el área técnica si aparece un error al respecto).
 
-## 8. Preguntas frecuentes
+## 8. Predios bovinos en zonas de sequía
+
+En **Utilidades → Predios bovinos en zonas de sequía** se abre una ventana para
+cruzar las zonas de sequía suavizadas del visor con la base de predios bovinos:
+
+1. **Zonas de sequía**: el `zonas_sequia_suavizadas.shp` que entrega el visor.
+   También sirve el `.zip` tal como llega, o la carpeta que lo contiene.
+2. **Base de predios**: el `georreferenciacion_censo_*.gpkg` (pestaña
+   Georreferenciación), con un punto por CODIGO_SIT.
+3. **Ámbito**: toda Colombia, un departamento o uno o varios municipios de un
+   departamento (Ctrl o Mayús para marcar varios). Al lado se ve cuántos
+   predios entran en el cruce.
+4. **Ejecutar cruce**. El resultado queda en la carpeta elegida como
+   `Predios_bovinos_afectacion_sequia_<ámbito>_<ciclo>_<fecha>.xlsx`.
+
+El Excel trae la hoja *Predios afectados* (todas las columnas del censo más la
+clase y la categoría de sequía, coloreada como en el visor) y los resúmenes
+por categoría, por departamento (si hay varios) y por municipio. Las cifras de
+los resúmenes son fórmulas sobre la hoja de detalle. La casilla del GeoPackage
+deja además los puntos afectados listos para abrir en QGIS.
+
+Un predio cuenta una sola vez: toma la clase del polígono en que cae su punto.
+Para todo el país el proceso tarda cerca de minuto y medio y el Excel pesa unos
+50 MB.
+
+## 9. Preguntas frecuentes
 
 **¿Puedo cerrar la aplicación mientras corre un proceso?**
 La app le avisará y le pedirá confirmación: si cierra, los procesos en curso se detienen.

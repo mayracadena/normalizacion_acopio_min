@@ -6,8 +6,9 @@ de Colombia (MGN 2024 del DANE). Si esa queda por fuera, se busca una
 anterior; si ninguna cae, se prueba el signo de la longitud y solo se
 acepta si el punto queda en el departamento o municipio del predio.
 La ficha del ganadero sale de la vacunación más reciente.
-Los animales se suman entre los RUV del ciclo elegido; si el predio no
-aparece en ese ciclo, los conteos quedan en cero.
+Solo se exportan predios presentes en al menos uno de los ciclos elegidos.
+Los animales se suman entre los RUV de cada ciclo elegido; para varios
+ciclos, un predio puede tener cero en uno si aparece en otro.
 
 El ciclo de negocio es la columna de texto ``ciclo`` (C1-2022, C2-2022…).
 La columna entera CICLO no sirve para ordenar: en 2022 el 2 es C1 y el 3
@@ -449,7 +450,21 @@ def _ajustar_nombres(nombres: list[str], esquema: pl.Schema) -> list[str]:
     return ajustados
 
 
-def _proyeccion_ficha(ruta: Path, esquema: pl.Schema) -> pl.DataFrame:
+def _codigos_ciclos(ruta: Path, ciclos: list[str]) -> pl.DataFrame:
+    """Predios con al menos un RUV en los ciclos solicitados."""
+    return _collect(
+        pl.scan_parquet(str(ruta))
+        .select(
+            pl.col("CODIGO_SIT").cast(pl.Utf8, strict=False).str.strip_chars().alias("CODIGO_SIT"),
+            pl.col("ciclo").cast(pl.Utf8, strict=False).str.strip_chars().alias("ciclo"),
+        )
+        .filter(pl.col("ciclo").is_in(ciclos) & pl.col("CODIGO_SIT").is_not_null() & (pl.col("CODIGO_SIT") != ""))
+        .select("CODIGO_SIT")
+        .unique()
+    )
+
+
+def _proyeccion_ficha(ruta: Path, esquema: pl.Schema, codigos: pl.DataFrame) -> pl.DataFrame:
     pedidas = [
         "CODIGO_SIT",
         "ciclo",
@@ -461,9 +476,9 @@ def _proyeccion_ficha(ruta: Path, esquema: pl.Schema) -> pl.DataFrame:
     ]
     presentes = [nombre for nombre in pedidas if nombre in esquema]
     return _collect(
-        _marcar_orden(pl.scan_parquet(str(ruta)).select(presentes)).sort(
-            ["CODIGO_SIT", "_orden", "_fecha", "_fila"]
-        )
+        _marcar_orden(pl.scan_parquet(str(ruta)).select(presentes))
+        .join(codigos.lazy(), on="CODIGO_SIT", how="semi")
+        .sort(["CODIGO_SIT", "_orden", "_fecha", "_fila"])
     )
 
 
@@ -1251,8 +1266,10 @@ def exportar(
         ]
     )
 
+    _informar("Identificando predios presentes en los ciclos elegidos…", 12)
+    codigos = _codigos_ciclos(ruta_parquet, ciclos)
     _informar("Armando la ficha del ganadero y la última coordenada…", 15)
-    ordenado = _proyeccion_ficha(ruta_parquet, esquema)
+    ordenado = _proyeccion_ficha(ruta_parquet, esquema, codigos)
     ficha = _ficha_de(ordenado)
     coordenadas, aviso_coordenadas = _coordenadas_de(ordenado)
     del ordenado

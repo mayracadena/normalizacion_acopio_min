@@ -64,7 +64,7 @@ class PanelUtilidades(QWidget):
                 "Utilidades",
                 "Herramientas de apoyo: organizar liquidación por periodo, "
                 "exportar acopio por mes, afectaciones por inundación, incendio "
-                "forestal y sismo, respaldos, verificación de nombres Kobo y "
+                "forestal, sismo y sequía, respaldos, verificación de nombres Kobo y "
                 "acceso a carpetas.",
             )
         )
@@ -107,6 +107,12 @@ class PanelUtilidades(QWidget):
         tarjeta_sismo.solicitada.connect(self._abrir_afectaciones_sismo)
         capa.addWidget(tarjeta_sismo)
 
+        # --- Predios bovinos en zonas de sequía ----------------------
+        proceso_sequia = reg.obtener("afectaciones_sequia")
+        tarjeta_sequia = TarjetaProceso(proceso_sequia, texto_boton="Abrir…")
+        tarjeta_sequia.solicitada.connect(self._abrir_afectaciones_sequia)
+        capa.addWidget(tarjeta_sequia)
+
         # --- Respaldo de base de datos -------------------------------
         proceso_backup = reg.obtener("backup_db")
         tarjeta_backup = TarjetaProceso(proceso_backup, texto_boton="Iniciar respaldo…")
@@ -138,6 +144,10 @@ class PanelUtilidades(QWidget):
 
     def _abrir_afectaciones_sismo(self, proceso) -> None:
         """Lanza la ventana de análisis de afectaciones por sismo."""
+        lanzador.lanzar_proceso(self, self.gestor, proceso)
+
+    def _abrir_afectaciones_sequia(self, proceso) -> None:
+        """Lanza la ventana del cruce de predios bovinos con zonas de sequía."""
         lanzador.lanzar_proceso(self, self.gestor, proceso)
 
     def _exportar_acopio_mensual(self, proceso) -> None:

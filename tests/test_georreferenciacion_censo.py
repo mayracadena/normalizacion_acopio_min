@@ -244,7 +244,7 @@ class Reglas(unittest.TestCase):
         self.assertEqual(predio_e["CICLO_GEOREFERENCIA"], "C1-2025")
         self.assertEqual(predio_e["GANADERO"], "E2")
 
-    def test_un_ciclo_agrega_anio_y_deja_ceros(self):
+    def test_un_ciclo_excluye_predios_ausentes(self):
         resultado = geo.exportar(
             self.parquet,
             ["C1-2025"],
@@ -260,13 +260,45 @@ class Reglas(unittest.TestCase):
         self.assertIn("ciclo", marco.columns)
         self.assertIn("AÑO", marco.columns)
         self.assertNotIn("TOTAL_BOVINOS__C1-2025", marco.columns)
-        predio_c = _predio(marco, "SIT-C")
-        self.assertEqual(predio_c["ciclo"], "C1-2025")
-        self.assertEqual(predio_c["AÑO"], 2025)
-        self.assertEqual(predio_c["TOTAL_BOVINOS"], 0)
-        self.assertEqual(predio_c["N_RUV"], 0)
-        self.assertIsNone(predio_c["clase_trayectoria"])
-        self.assertEqual(marco.height, 5)
+        self.assertNotIn("SIT-C", marco.get_column("CODIGO_SIT").to_list())
+        self.assertEqual(marco.height, 4)
+        self.assertEqual(_predio(marco, "SIT-B")["TOTAL_BOVINOS"], 14)
+
+    def test_cero_bovinos_con_bufalinos_si_pertenece_al_ciclo(self):
+        filas = [
+            _fila(CODIGO_SIT="FUERA", ciclo="C1-2024", TOTAL_BOVINOS=6),
+            _fila(CODIGO_SIT="ANTERIOR", ciclo="C2-2025", TOTAL_BOVINOS=8),
+            _fila(CODIGO_SIT="ACTUAL", ciclo="C1-2026", TOTAL_BOVINOS=3),
+            _fila(CODIGO_SIT="BUFALINOS", ciclo="C1-2026", TOTAL_BUFALINOS=4),
+        ]
+        ruta = self.salida / "muestra_2026.parquet"
+        pl.DataFrame(filas).write_parquet(ruta)
+        resultado = geo.exportar(
+            ruta,
+            ["C1-2026"],
+            columnas=["CODIGO_SIT", "TOTAL_BOVINOS", "TOTAL_BUFALINOS", "N_RUV"],
+            salida=self.salida / "muestra_2026_exportada.parquet",
+            formato="parquet",
+        )
+        marco = pl.read_parquet(resultado["archivos"][0])
+        self.assertEqual(set(marco.get_column("CODIGO_SIT")), {"ACTUAL", "BUFALINOS"})
+        self.assertEqual(_predio(marco, "BUFALINOS")["TOTAL_BOVINOS"], 0)
+        self.assertEqual(_predio(marco, "BUFALINOS")["TOTAL_BUFALINOS"], 4)
+        self.assertEqual(_predio(marco, "BUFALINOS")["N_RUV"], 1)
+
+        varios = geo.exportar(
+            ruta,
+            ["C2-2025", "C1-2026"],
+            columnas=["CODIGO_SIT", "TOTAL_BOVINOS", "N_RUV"],
+            salida=self.salida / "muestra_varios_exportada.parquet",
+            formato="parquet",
+        )
+        comparacion = pl.read_parquet(varios["archivos"][0])
+        self.assertEqual(
+            set(comparacion.get_column("CODIGO_SIT")),
+            {"ANTERIOR", "ACTUAL", "BUFALINOS"},
+        )
+        self.assertEqual(_predio(comparacion, "ANTERIOR")["N_RUV__C1-2026"], 0)
 
     def test_filtro_de_departamento_ignora_tildes(self):
         resultado = geo.exportar(
@@ -331,7 +363,7 @@ class Reglas(unittest.TestCase):
                 formato=formato,
             )
             capa = gpd.read_file(resultado["archivos"][0])
-            self.assertEqual(len(capa), 5, formato)
+            self.assertEqual(len(capa), 4, formato)
             self.assertEqual(capa.crs.to_epsg(), 4326)
             predio_a = capa.loc[capa["CODIGO_SIT"] == "SIT-A"].iloc[0]
             self.assertAlmostEqual(predio_a.geometry.x, -75.0)

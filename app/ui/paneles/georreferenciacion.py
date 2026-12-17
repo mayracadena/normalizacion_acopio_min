@@ -106,8 +106,9 @@ class PanelGeorreferenciacion(QWidget):
                 "anterior y, si no hay, se corrige el signo de la longitud cuando "
                 "el punto cae en el departamento o municipio del DANE. El nombre del ganadero es el de la "
                 "vacunación más reciente. Los bovinos, bufalinos y demás se "
-                "suman entre todos los ganaderos del predio en el ciclo elegido; "
-                "si el predio no aparece en ese ciclo, los conteos quedan en cero.",
+                "suman entre todos los ganaderos del predio en el ciclo elegido. "
+                "Solo se exportan predios presentes en al menos un ciclo marcado; "
+                "con varios ciclos, los conteos de un ciclo ausente quedan en cero.",
             )
         )
 
@@ -165,7 +166,8 @@ class PanelGeorreferenciacion(QWidget):
     def _construir_ciclos(self) -> QWidget:
         marco, capa = _tarjeta(
             "2 · Ciclos",
-            "Puede marcar uno o varios. Con uno solo, los animales salen sin "
+            "Solo entran predios presentes en los ciclos marcados. Puede marcar "
+            "uno o varios. Con uno solo, los animales salen sin "
             "sufijo. Con varios, cada conteo se repite con el sufijo del ciclo "
             "(TOTAL_BOVINOS__C1-2025) y la coordenada sigue siendo una sola.",
         )

@@ -2,7 +2,7 @@
 Descargador de rasters CHIRPS mensuales, recortados a Colombia.
 
 Fuente:
-  https://data.chc.ucsb.edu/products/CHIRPS-2.0/global_monthly/tifs/
+  https://data.chc.ucsb.edu/products/CHIRPS/v2.0/global_monthly/tifs/
 
 Descarga .tif.gz, descomprime y recorta al área de Colombia antes de guardar:
 el raster global (~57 MB) nunca queda en disco, solo su recorte (~0,3 MB) con
@@ -47,7 +47,7 @@ BANDERA_AMARILLO = "#FCD116"
 BANDERA_AZUL = "#003893"
 BANDERA_ROJO = "#CE1126"
 
-BASE_URL = "https://data.chc.ucsb.edu/products/CHIRPS-2.0/global_monthly/tifs/"
+BASE_URL = "https://data.chc.ucsb.edu/products/CHIRPS/v2.0/global_monthly/tifs/"
 ANIO_MINIMO = 1981
 ANIO_MAXIMO = datetime.now().year
 

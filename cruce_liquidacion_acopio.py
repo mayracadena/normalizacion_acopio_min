@@ -2211,45 +2211,40 @@ class ProcesadorCruce:
             print("   ✓ diagnostico liquidacion creado")
 
         # Corrección TIPO DE PROVEEDOR FINAL según CORECCION TIPO DE PROVEEDOR (acopio)
-        # Regla:
-        #   consolidado ya dice AGENTE COMPRADOR → se conserva (el proveedor es una
-        #     empresa que también reporta como comprador con litros > 0; el consolidado
-        #     ya empareja el NIT con y sin dígito de verificación)
-        #   acopio DIRECTO   → DIRECTO
-        #   acopio INDIRECTO → INDIRECTO
+        # Acopio manda SIEMPRE que traiga dato, aunque liquidación diga otra cosa
+        # (incluido AGENTE COMPRADOR):
+        #   acopio contiene INDIRECTO → INDIRECTO
+        #   acopio contiene DIRECTO   → DIRECTO
         #   acopio con cualquier otro valor (Centro de Acopio, Planta de proceso, etc.) → AGENTE COMPRADOR
-        #   acopio nulo/vacío/(EN BLANCO) → se conserva TIPO DE PROVEEDOR FINAL de liquidación
-        #     (el calculado en el consolidado, no el TIPO DE PROVEEDOR que reporta la empresa)
+        #   acopio sin dato (nulo, vacío, (EN BLANCO), NAN, 0…) → se conserva
+        #     TIPO DE PROVEEDOR FINAL de liquidación (el calculado en el consolidado)
+        # La comparación ignora mayúsculas, tildes y espacios sobrantes.
         col_correccion = 'CORECCION TIPO DE PROVEEDOR'
         col_tipo_final = 'TIPO DE PROVEEDOR FINAL'
         if col_correccion in df_pl.columns and col_tipo_final in df_pl.columns:
-            correccion_upper = pl.col(col_correccion).cast(pl.Utf8).str.strip_chars().str.to_uppercase()
-            acopio_con_valor = (
-                correccion_upper.is_not_null() &
-                (correccion_upper != pl.lit('')) &
-                (correccion_upper != pl.lit('(EN BLANCO)'))
+            correccion_norm = (
+                pl.col(col_correccion).cast(pl.Utf8)
+                .map_elements(
+                    lambda v: ' '.join(_quitar_tildes(v).upper().split()),
+                    return_dtype=pl.Utf8,
+                )
             )
-
-            fallback_expr = pl.col(col_tipo_final)
-
-            consolidado_agente = (
-                pl.col(col_tipo_final).cast(pl.Utf8).str.strip_chars().str.to_uppercase()
-                == pl.lit('AGENTE COMPRADOR')
+            acopio_con_valor = (
+                correccion_norm.is_not_null() &
+                ~correccion_norm.is_in(list(VALORES_TEXTO_VACIOS))
             ).fill_null(False)
 
             df_pl = df_pl.with_columns([
-                pl.when(consolidado_agente)
-                .then(pl.lit('AGENTE COMPRADOR'))
-                .when(correccion_upper == pl.lit('DIRECTO'))
-                .then(pl.lit('DIRECTO'))
-                .when(correccion_upper == pl.lit('INDIRECTO'))
+                pl.when(acopio_con_valor & correccion_norm.str.contains(r'\bINDIRECTO\b'))
                 .then(pl.lit('INDIRECTO'))
+                .when(acopio_con_valor & correccion_norm.str.contains(r'\bDIRECTO\b'))
+                .then(pl.lit('DIRECTO'))
                 .when(acopio_con_valor)
                 .then(pl.lit('AGENTE COMPRADOR'))
-                .otherwise(fallback_expr)
+                .otherwise(pl.col(col_tipo_final))
                 .alias(col_tipo_final)
             ])
-            print("   ✓ TIPO DE PROVEEDOR FINAL corregido: AGENTE COMPRADOR del consolidado respetado; DIRECTO/INDIRECTO de acopio respetados; acopio vacío → TIPO DE PROVEEDOR FINAL de liquidación")
+            print("   ✓ TIPO DE PROVEEDOR FINAL corregido: acopio manda (DIRECTO/INDIRECTO/otro → AGENTE COMPRADOR); acopio vacío → TIPO DE PROVEEDOR FINAL de liquidación")
 
         # Paso 6: Auditoría
         df_pl = self.paso6_auditoria(df_pl)
